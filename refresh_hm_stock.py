@@ -20,6 +20,12 @@ endpoints from inside that page:
 offer_id format: HM-<10-digit article>[-<size>] (also HM1-/1-HM- variants).
 No size in the offer_id = one-size product: in stock if any size of the article is.
 
+H&M cost (task #154): the same product page also carries each colour article's TRY price
+(variations/<article>/whitePriceValue, plus redPriceValue when on sale; checked on real pages
+2026-11-30). The lowest positive one (the sale price if there is one, like
+hm_catalog.summarize_hit) is appended per live offer to hm_price_history.jsonl, in dry run
+and --apply alike (recording a cost is read-only toward Ozon). No usable price -> no row.
+
 Safety: dry run by default (--apply pushes). Products whose page/availability
 could not be read are left untouched; if more than 20% of products fail to read
 (e.g. H&M blocked us), nothing is pushed at all.
@@ -41,6 +47,7 @@ from ozon_client import call
 from refresh_live_stock import push_stock_updates, snapshot_ozon_stock, FAILED_OFFER_IDS
 from warehouse_routing import build_routed_stock_updates
 from archive_helpers import archive_offer_ids, archive_offer_ids_individually
+from margin_pricing import HM_PRICE_HISTORY_FILE
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 PORT = 9333
@@ -90,9 +97,14 @@ JS_PAGE = """async (article) => {
   if (!m) return {status: r.status, error: 'no __NEXT_DATA__'};
   try {
     const v = JSON.parse(m[1]).props.pageProps.productPageProps.aemData.productArticleDetails.variations || {};
-    const out = {};
-    for (const [art, d] of Object.entries(v)) out[art] = (d.sizes || []).map(s => [s.sizeCode, s.name]);
-    return {status: 200, variations: out};
+    const out = {}, prices = {};
+    for (const [art, d] of Object.entries(v)) {
+      out[art] = (d.sizes || []).map(s => [s.sizeCode, s.name]);
+      // lowest current selling price (redPriceValue = sale price); not TRY / no positive number -> null
+      const ps = [d.redPriceValue, d.whitePriceValue].map(x => parseFloat(x)).filter(x => isFinite(x) && x > 0);
+      prices[art] = (ps.length && (!d.priceCurrency || d.priceCurrency === 'TRY')) ? Math.min(...ps) : null;
+    }
+    return {status: 200, variations: out, prices: prices};
   } catch (e) { return {status: 200, error: 'parse: ' + e}; }
 }"""
 
@@ -103,8 +115,18 @@ JS_AVAIL = """async (pn) => {
 }"""
 
 
+def clean_price(value):
+    """A positive finite TRY price as float, else None (skip, never guess)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if 0 < value < float("inf") else None
+
+
 def read_hm(products):
-    """products: {7-digit: [10-digit articles]} -> {7-digit: {"sizes": {article: {name: code}}, "avail": set, "few": set} | {"error": ...}}"""
+    """products: {7-digit: [10-digit articles]} ->
+    {7-digit: {"sizes": {article: {name: code}}, "prices": {article: TRY|None}, "avail": set, "few": set}
+     | {"error": ...}}"""
     from playwright.sync_api import sync_playwright
     PROFILE.mkdir(exist_ok=True)
     proc = subprocess.Popen([CHROME, f"--remote-debugging-port={PORT}", f"--user-data-dir={PROFILE}",
@@ -127,7 +149,7 @@ def read_hm(products):
             page.goto("https://www2.hm.com/tr_tr/index.html", wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(5000)
             for i, (pn, arts) in enumerate(sorted(products.items()), 1):
-                res = {"sizes": {}, "avail": set(), "few": set()}
+                res = {"sizes": {}, "prices": {}, "avail": set(), "few": set()}
                 try:
                     for art in arts:  # a delisted colour redirects; another colour may still have the page
                         pg = page.evaluate(JS_PAGE, art)
@@ -140,6 +162,7 @@ def read_hm(products):
                         res = {"error": f"page {pg['status']} {pg.get('error', '')}".strip()}
                     else:
                         res["sizes"] = {a: {norm_size(n): c for c, n in s} for a, s in pg["variations"].items()}
+                        res["prices"] = {a: clean_price(v) for a, v in (pg.get("prices") or {}).items()}
                     if "error" not in res:
                         av = page.evaluate(JS_AVAIL, pn)
                         if av["status"] == 404 and res.get("gone"):
@@ -191,6 +214,36 @@ def decide(oid, art, size, info):
     return STOCK_OUT, "sold_out"
 
 
+def hm_cost_rows(parsed, info, today):
+    """parsed: {offer_id: (article, size)}, info: read_hm() result -> hm_price_history.jsonl rows.
+    One row per live H&M offer whose product was read without error, is not gone, and whose own
+    10-digit article has a price. All sizes share the article's price (size_not_matched too)."""
+    rows = []
+    for oid, (art, _size) in parsed.items():
+        if not art:
+            continue
+        res = info.get(art[:7])
+        if not res or "error" in res or res.get("gone"):
+            continue
+        if art not in (res.get("sizes") or {}):
+            continue  # colour gone
+        price = clean_price((res.get("prices") or {}).get(art))
+        if price is None:
+            continue
+        rows.append({"date": str(today), "offer_id": oid,
+                     "url": f"https://www2.hm.com/tr_tr/productpage.{art}.html",
+                     "price": price, "currency": "TRY"})
+    return rows
+
+
+def append_cost_rows(rows, path=HM_PRICE_HISTORY_FILE):
+    if not rows:
+        return
+    with open(path, "a", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="push to Ozon (default: dry run)")
@@ -213,6 +266,15 @@ def main():
     info = read_hm(products)
     failed = [pn for pn, r in info.items() if "error" in r]
     print(f"Read {len(info) - len(failed):,} of {len(info):,} H&M product(s); {len(failed)} failed.")
+
+    cost_rows = hm_cost_rows(parsed, info, datetime.now().strftime("%Y-%m-%d"))
+    try:
+        append_cost_rows(cost_rows)
+    except OSError as e:
+        print(f"WARNING: could not write {HM_PRICE_HISTORY_FILE}: {e}")
+    cost_share = round(100 * len(cost_rows) / len(offers), 1) if offers else 0.0
+    print(f"H&M cost captured for {len(cost_rows):,} of {len(offers):,} live H&M offer(s) ({cost_share}%)"
+          f" -> {HM_PRICE_HISTORY_FILE}")
 
     decisions, reasons = {}, defaultdict(int)
     for o, (a, s) in parsed.items():
@@ -259,7 +321,8 @@ def main():
                "products_read": len(info) - len(failed), "products_read_failed": len(failed),
                "decisions": dict(reasons), "routing_skipped": len(skipped or []),
                "push_rows_ok": ok, "push_rows_failed": bad, "products_push_failed": len(FAILED_OFFER_IDS),
-               "stock_changed": changed, "archived_gone": archived, "archive_refused": len(archive_blocked)}
+               "stock_changed": changed, "archived_gone": archived, "archive_refused": len(archive_blocked),
+               "hm_cost_captured": len(cost_rows), "hm_cost_share": cost_share}
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(summary) + "\n")
     print("Done.", json.dumps(summary))

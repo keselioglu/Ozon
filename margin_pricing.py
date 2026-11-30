@@ -22,6 +22,7 @@ decision in this pipeline must go through get_real_stock, never trust a
 campaign endpoint's own stock field.
 """
 import json
+from datetime import date
 
 import requests
 
@@ -29,6 +30,8 @@ from ozon_client import call
 
 MARGIN_RATIO_THRESHOLD = 46.0  # qualifies when ratio <= this value
 PRICE_HISTORY_FILE = "price_history.jsonl"
+# H&M TR cost per live H&M offer, appended by refresh_hm_stock.py (same row shape as price_history.jsonl)
+HM_PRICE_HISTORY_FILE = "hm_price_history.jsonl"
 
 
 def fetch_usd_try_rate():
@@ -68,6 +71,47 @@ def load_ms_prices(path=PRICE_HISTORY_FILE):
     except FileNotFoundError:
         pass
     return prices
+
+
+def load_hm_costs(path=HM_PRICE_HISTORY_FILE):
+    """offer_id -> (price_try, url) from hm_price_history.jsonl; the latest row per
+    offer_id wins. Missing file -> {}; a bad line is skipped, never raises."""
+    costs = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    costs[entry["offer_id"]] = (float(entry["price"]), entry.get("url"))
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except FileNotFoundError:
+        pass
+    return costs
+
+
+def todays_hm_cost_offer_ids(path=HM_PRICE_HISTORY_FILE, today=None):
+    """offer_ids with an H&M cost row dated today (local date, like price_history.jsonl)."""
+    today = str(today or date.today().isoformat())
+    ids = set()
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    if entry.get("date") == today:
+                        ids.add(entry["offer_id"])
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+    except FileNotFoundError:
+        pass
+    return ids
 
 
 def resolve_offer_ids_and_names(product_ids):
