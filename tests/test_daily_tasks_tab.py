@@ -484,23 +484,26 @@ def test_daily_tab_renders_in_real_tk():
         cards = tab.sections.winfo_children()
         assert len(cards) == 5
         assert cards[2].winfo_children()[0].cget("text") == "H&M stock update"
-        assert len(tab.steps.get_children()) == 4
-        assert tab.banner.winfo_manager() == "pack"
+        # no latest-run panel, step table or stale banner (task #193), even when stale
+        for attr in ("steps", "banner", "summary", "attention"):
+            assert not hasattr(tab, attr)
         assert tab.errors.winfo_manager() == "pack"
         assert tab.collected_label.cget("text") == "collected 11:00:00"
-        tags = [tab.steps.item(i, "tags")[0] for i in tab.steps.get_children()]
-        assert tags == ["warning", "critical", "good", "critical"]
 
         def walk(w):
             yield w
             for c in w.winfo_children():
                 yield from walk(c)
 
+        assert not any(isinstance(w, ttk.Treeview) for w in walk(frame))
+        texts = [w.cget("text") for w in walk(frame) if isinstance(w, tkinter.Label)]
+        assert "Latest daily run" not in texts
+        assert not any("not from today" in t for t in texts)
         buttons = [w for w in walk(frame) if isinstance(w, tkinter.Button)]
         assert [b.cget("text") for b in buttons] == ["Refresh"]
         tab._apply({"collected_at": NOW.isoformat(), "today": "2026-11-24",
                     "daily_run": {"is_today": True, "stale": False}, "tasks": [], "errors": []})
-        assert tab.banner.winfo_manager() == "" and tab.errors.winfo_manager() == ""
+        assert tab.errors.winfo_manager() == ""
         tab._cancel_timer()
     finally:
         root.destroy()
@@ -519,6 +522,12 @@ def test_account_snapshot_step_is_warning_only():
 
 LABELS = ["URLs checked", "Prices checked", "SKU prices updated", "Campaign limit prices updated",
           "SKU stock checked", "SKU stock updated"]
+STOCK_LABELS = ["URLs checked", "SKU stock checked", "SKU stock updated"]
+STOCK_TASKS = {"OzonSales_DailyStockUpdate", "OzonSales_DailyHMStockUpdate"}
+
+
+def _labels_for(section):
+    return STOCK_LABELS if section["task_name"] in STOCK_TASKS else LABELS
 
 
 def test_task_display_name():
@@ -565,14 +574,16 @@ METRICS = {
 }
 
 
-def test_sections_six_metrics_in_fixed_order():
+def test_sections_metrics_in_fixed_order():
     secs = ui.build_task_sections(_section_status(METRICS), now=NOW)
     assert [s["title"] for s in secs] == ["MS stock update", "H&M stock update",
                                           "MandsOzonDailyRun", "Price update"]
     assert [s["title"] for s in secs] == [r["name"] for r in
                                           ui.build_task_rows(_section_status(METRICS), now=NOW)]
     for s in secs:
-        assert [m[0] for m in s["metrics"]] == LABELS
+        assert [m[0] for m in s["metrics"]] == _labels_for(s)
+        if s["task_name"] in STOCK_TASKS:
+            assert not any("price" in m[0].lower() for m in s["metrics"])
         assert set(s) >= {"title", "task_name", "next_run", "last_run", "result", "level",
                           "metrics", "note"}
         assert s["note"] is None
@@ -585,8 +596,11 @@ def test_ms_stock_section_values():
     assert vals["URLs checked"][0] == "2,254"
     assert vals["SKU stock checked"][0] == "12,838"
     assert vals["SKU stock updated"][0] == "1,760"
-    for lbl in ("Prices checked", "SKU prices updated", "Campaign limit prices updated"):
-        assert vals[lbl] == ("—", "muted")  # not applicable, even when the record has a value
+    assert list(vals) == STOCK_LABELS  # no price lines, even when the record has a price value
+    assert all(lv == "good" for _, lv in vals.values())
+    hm = ui.build_task_sections(_section_status(METRICS), now=NOW)[1]
+    assert [(l, v) for l, v, _ in hm["metrics"]] == [
+        ("URLs checked", "300"), ("SKU stock checked", "1,500"), ("SKU stock updated", "40")]
 
 
 def test_price_section_values():
@@ -605,7 +619,8 @@ def test_mandsozon_and_none_values_are_dash():
     assert all(v == "—" and lv == "muted" for _, v, lv in run["metrics"])
     assert run["note"] is None
     ms = secs[0]
-    assert [v for _, v, _ in ms["metrics"]] == ["10", "—", "—", "—", "—", "—"]
+    assert [v for _, v, _ in ms["metrics"]] == ["10", "—", "—"]
+    assert len(run["metrics"]) == 6
 
 
 def test_old_record_gives_warning_note():
@@ -627,7 +642,7 @@ def test_garbage_task_metrics_never_raises(garbage):
     secs = ui.build_task_sections(_section_status(garbage), now=NOW)
     assert len(secs) == 4
     for s in secs:
-        assert [m[0] for m in s["metrics"]] == LABELS
+        assert [m[0] for m in s["metrics"]] == _labels_for(s)
         assert all(v == "—" for _, v, _ in s["metrics"])
 
 
@@ -636,4 +651,4 @@ def test_sections_garbage_status(status):
     secs = ui.build_task_sections(status, now=NOW)
     assert isinstance(secs, list)
     for s in secs:
-        assert len(s["metrics"]) == 6
+        assert len(s["metrics"]) == len(_labels_for(s))

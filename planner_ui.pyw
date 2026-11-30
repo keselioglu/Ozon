@@ -14,13 +14,12 @@ Tabs, in order:
   * Daily tasks -- view-only status (DailyTasksTab): scheduled MandsOzon* /
     OzonSales_* tasks, one scrollable card per task (build_task_sections:
     display name via TASK_DISPLAY_NAMES, next run, last run, coloured result
-    and six metrics from task_status' task_metrics), the latest
-    daily_run card with its per-step list, a stale banner when
-    daily_run_status.json isn't today's, and collect errors. Data comes from
-    task_status.collect_status() on a worker thread; Refresh (the only
-    button) or the 60s auto-refresh, never two collects at once. A
-    recheck_stockouts timeout, and an account_snapshot failure or timeout
-    (warning-only step), are shown as warnings, not failures.
+    and metrics from task_status' task_metrics: three stock metrics on the
+    MS / H&M stock cards, six on the others), then collect errors and a
+    footnote. There is no latest-daily_run panel, per-step list or stale
+    banner. Data comes from task_status.collect_status() on a worker thread;
+    Refresh (the only button) or the 60s auto-refresh, never two collects at
+    once.
   * New Product Adding (opens first; class PrioritizationTab, alias
     NewProductAddingTab) -- the URL targets per brand x sub category from
     new_product_plan.json, plus the daily offer plan (daily_plan.json).
@@ -802,6 +801,12 @@ TASK_METRIC_APPLIES = {
     "hm_stock": ("urls_checked", "sku_stock_checked", "sku_stock_updated"),
     "price": ("urls_checked", "prices_checked", "sku_price_updated", "campaign_limit_updated"),
 }
+# task_metrics key -> the only fields its card shows (in TASK_SECTION_METRICS order);
+# keys not listed show all six. Decided by the task, not by whether data exists.
+TASK_SECTION_FIELDS = {
+    "ms_stock": ("urls_checked", "sku_stock_checked", "sku_stock_updated"),
+    "hm_stock": ("urls_checked", "sku_stock_checked", "sku_stock_updated"),
+}
 
 
 def _metric_date(key, entry):
@@ -895,7 +900,9 @@ def new_products_metrics(panel):
 def build_task_sections(status, now=None):
     """One section per status['tasks'] entry (build_task_rows order):
     {title, task_name, next_run, last_run, result, level,
-     metrics: [(label, value_text, level)] x6, note}. Pure, never raises."""
+     metrics: [(label, value_text, level)], note}. The MS / H&M stock cards
+    get the three TASK_SECTION_FIELDS stock metrics, every other card six.
+    Pure, never raises."""
     try:
         st = _as_dict(status)
         all_metrics = _as_dict(st.get("task_metrics"))
@@ -905,8 +912,11 @@ def build_task_sections(status, now=None):
             key = _metric_key(row.get("task_name"))
             entry = _as_dict(all_metrics.get(key)) if key in TASK_METRIC_APPLIES else {}
             applies = TASK_METRIC_APPLIES.get(key, ()) if entry else ()
+            shown = TASK_SECTION_FIELDS.get(key) if isinstance(key, str) else None
             metrics = []
             for label, field in TASK_SECTION_METRICS:
+                if shown is not None and field not in shown:
+                    continue
                 value = entry.get(field) if field in applies else None
                 text = fmt_num(value)
                 metrics.append((label, text, "muted" if text == DASH else "good"))
@@ -1453,12 +1463,13 @@ class _WidgetHelpers:
                               bd=0, cursor="hand2", disabledforeground=DIM)
 
 
-STEP_COLUMNS = (("name", "Step", 420), ("result", "Result", 260), ("seconds", "Duration", 120))
 DAILY_FOOTNOTE = "View only — scheduled tasks are managed in Windows Task Scheduler."
 
 
 class DailyTasksTab(_WidgetHelpers):
-    """View-only status of the scheduled tasks and the latest daily_run.
+    """View-only status of the scheduled tasks: header (title, collected
+    time, Refresh), one scrollable card per task, collect errors (only when
+    there are any) and a footnote. No latest-daily_run panel or stale banner.
 
     task_status.collect_status() runs on a daemon thread and its result comes
     back through app.post; collects never overlap (self.busy) and only one
@@ -1483,10 +1494,6 @@ class DailyTasksTab(_WidgetHelpers):
         self.collected_label = self.label(head, f"collected {DASH}", 9, MUTED)
         self.collected_label.pack(side="right", padx=(0, 10))
 
-        # packed (before the task sections) only while stale_banner() has text
-        self.banner = tk.Label(outer, text="", bg=STATUS["warning"], fg=BG, font=(FONT, 9, "bold"),
-                               anchor="w", padx=8, pady=4)
-
         # one card per scheduled task (build_task_sections), vertically scrollable
         self.sections_wrap = tk.Frame(outer, bg=BG)
         self.sections_wrap.pack(fill="both", expand=True, pady=(10, 0))
@@ -1508,38 +1515,12 @@ class DailyTasksTab(_WidgetHelpers):
             "<MouseWheel>", self._on_wheel))
         self.sections_canvas.bind("<Leave>", lambda e: self.sections_canvas.unbind_all("<MouseWheel>"))
 
-        card = tk.Frame(outer, bg=CARD, padx=10, pady=8)
-        card.pack(fill="x", pady=(10, 0))
-        self.label(card, "Latest daily run", 10, FG, True).pack(anchor="w")
-        self.summary = tk.Frame(card, bg=CARD)
-        self.summary.pack(fill="x", pady=(4, 0))
-        self.attention = self.label(card, "", 9, STATUS["warning"], wraplength=self.px(1000))
-        self.attention.pack(anchor="w", pady=(4, 0))
-
-        steps_wrap = tk.Frame(outer, bg=BG)
-        steps_wrap.pack(fill="both", expand=True, pady=(8, 0))
-        self.steps = self._tree(steps_wrap, STEP_COLUMNS, 8)
-
         # packed (before the footnote) only while there are errors
         self.errors = self.label(outer, "", 9, STATUS["critical"], wraplength=self.px(1000))
         self.footnote = self.label(outer, DAILY_FOOTNOTE, 8, MUTED)
         self.footnote.pack(anchor="w", pady=(6, 0))
 
         self._schedule(DAILY_FIRST_REFRESH_MS)
-
-    def _tree(self, parent, columns, height):
-        tree = self.ttk.Treeview(parent, columns=[c[0] for c in columns], show="headings",
-                                 selectmode="browse", height=height)
-        for key, heading, width in columns:
-            tree.heading(key, text=heading)
-            tree.column(key, width=self.px(width), anchor="w", stretch=True)
-        for level, color in STATUS.items():
-            tree.tag_configure(level, foreground=color)
-        sb = self.ttk.Scrollbar(parent, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=sb.set)
-        tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        return tree
 
     def _on_wheel(self, event):
         try:
@@ -1611,28 +1592,7 @@ class DailyTasksTab(_WidgetHelpers):
     def render(self, status):
         self.collected_label.configure(text=collected_text(status))
 
-        banner = stale_banner(status)
-        if banner:
-            self.banner.configure(text=banner)
-            self.banner.pack(fill="x", pady=(8, 0), before=self.sections_wrap)
-        else:
-            self.banner.pack_forget()
-
         self._render_sections(status)
-
-        dr = _as_dict(_as_dict(status).get("daily_run"))
-        for w in self.summary.winfo_children():
-            w.destroy()
-        for i, (lbl, value, level) in enumerate(build_run_summary(dr)):
-            r, c = divmod(i, 4)
-            self.label(self.summary, lbl, 8, MUTED).grid(row=r * 2, column=c, sticky="w", padx=(0, 24))
-            self.label(self.summary, value, 10, level_color(level), True).grid(
-                row=r * 2 + 1, column=c, sticky="w", padx=(0, 24))
-        self.attention.configure(text="\n".join(f"• {t}" for t in attention_items(dr)))
-
-        self.steps.delete(*self.steps.get_children())
-        for row in build_step_rows(dr):
-            self.steps.insert("", "end", values=[row[k] for k, _, _ in STEP_COLUMNS], tags=(row["level"],))
 
         lines = error_lines(status)
         if lines:

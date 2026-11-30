@@ -163,8 +163,10 @@ tkinter window with three tabs:
 - **Daily tasks**: `task_status.py` → `schtasks /query /fo CSV /v` +
   `daily_run_status.json` + the run-history files. One scrollable card per
   scheduled task (display names: "MS stock update", "H&M stock update",
-  "Price update"), each with next/last run, result and six counts from
-  its latest run. View-only (see Task status below).
+  "Price update"), each with next/last run, result and the counts from
+  its latest run (three stock counts on the two stock cards, six on the
+  others). No latest-daily-run panel, step table or stale banner.
+  View-only (see Task status below).
 - **New Product Adding** (the app opens on this tab; it was called
   "Prioritization", the class is still `PrioritizationTab`, alias
   `NewProductAddingTab`): the quota / today's plan / deferred / brand
@@ -288,17 +290,25 @@ English column position. Also reads `daily_run_status.json` (local date,
 can be slow.
 The app's Daily tasks tab (`planner_ui.DailyTasksTab`) is view-only: its
 only button is Refresh, it re-collects every 60s on a worker thread (never
-two collects at once), and it shows a `recheck_stockouts` timeout as a
-warning, not a failure, and an `account_snapshot` failure or timeout as a
-warning too (every other step failure/timeout is critical).
+two collects at once). Layout (task #193): header (title, collected time,
+Refresh), the scrollable task cards, the red collect-error lines (only when
+there are errors) and a footnote. It no longer shows the latest
+`daily_run.py` run (no "Latest daily run" card, attention text or per-step
+table) or a yellow stale banner; step failures/timeouts reach the owner
+through the daily report, Telegram and TASKS.md. The pure helpers
+(`stale_banner`, `build_run_summary`, `build_step_rows`, `step_level`, ...)
+still exist but the tab doesn't use them.
 
 **Per-task sections** (task #99). `collect_status()` also returns
 `task_metrics` (`load_task_metrics()`, from the last valid line of each
 run-history file). `planner_ui.build_task_sections()` (pure, Tk-free, never
 raises) turns these into one card per scheduled task, in the same order as
-`build_task_rows`. Each card shows six metrics in this fixed order: URLs
+`build_task_rows`. Cards show metrics in this fixed order: URLs
 checked, Prices checked, SKU prices updated, Campaign limit prices updated,
-SKU stock checked, SKU stock updated. Sources (`TASK_METRIC_KEYS`):
+SKU stock checked, SKU stock updated. The MS / H&M stock cards
+(`TASK_SECTION_FIELDS`, decided by the task, even with missing data) show
+only URLs checked, SKU stock checked and SKU stock updated; every other card
+shows all six. Sources (`TASK_METRIC_KEYS`):
 - `OzonSales_DailyStockUpdate`: `stock_update_history.jsonl` (written by
   `refresh_live_stock.py`): `pages_checked`, `products_checked`,
   `comparison.increased + decreased`. The 4am `daily_run.py` also runs this
