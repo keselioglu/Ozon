@@ -19,7 +19,36 @@ step after a partial failure is always safe. State lives in gitignored
 `*.json`/`*.jsonl`/`*.log`/`*.txt` files at the repo root (see `.gitignore`),
 never in a database.
 
-## Daily pipeline (`daily_run.py`, 4am via Task Scheduler)
+## Current daily jobs (owner decision 2026-11-30)
+
+Ozon Sales runs exactly these scheduled jobs (Task Scheduler, `OzonSales_*`, Interactive,
+start-when-available, no parallel instance):
+
+| Time | Task | Launcher | What |
+|---|---|---|---|
+| 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock |
+| 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 5/1/0, H&M cost capture |
+| 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers (daily plan) |
+| 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
+| tbd | content development | not built yet | waiting for the owner's spec (Dev Manager card) |
+
+`daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
+quota top-up/fill, today's stock check) are **retired**: not scheduled on this PC and not wanted.
+The section below describes that legacy pipeline.
+
+Rules shared by the jobs (2026-11-30):
+- **Live and for sale only.** Stock and price only touch offers Ozon created (`/v3/product/list`
+  `sku != 0`, `ozon_offers.py`). Never-created offers (failed import/moderation) are skipped and
+  counted as `skipped_not_created` in `stock_update_history.jsonl`, `hm_stock_update_history.jsonl`
+  and `price_update_history.jsonl` (there a per-brand dict).
+- **One user of the H&M Chrome at a time** (`hm_chrome_lock.py`, `hm_chrome.lock`): the H&M stock
+  job and the H&M part of new products wait for each other (90 min max; dead/3 h old locks are
+  taken over). After a power cut, Task Scheduler starts all missed jobs at once; this keeps them apart.
+- **One code version per run.** `run_new_products.py` imports all its lazily-used modules at start
+  (`PRELOAD`), because this folder is the live install and Dev Manager merges into it. An H&M
+  failure (including an import error) never stops the M&S part.
+
+## Daily pipeline (legacy `daily_run.py`, retired 2026-11-30)
 
 1. **Category discovery** (`category_priority.py`) — walks
    `category_priority.csv` (priority-ordered) queuing not-yet-live product

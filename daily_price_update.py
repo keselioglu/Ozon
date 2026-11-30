@@ -129,6 +129,12 @@ def brand_of(offer_id):
     return None
 
 
+def fetch_not_created_offer_ids():
+    """Live offer_ids Ozon never created (sku 0, see ozon_offers.py). Their prices are not pushed."""
+    import ozon_offers
+    return ozon_offers.split_created(ozon_offers.list_live_items())[1]
+
+
 def todays_price_offer_ids(path=PRICE_HISTORY_FILE):
     today = date.today().isoformat()
     ids = set()
@@ -340,13 +346,23 @@ def main():
     print(f"{len(costs['H&M']):,} offer_id(s) with a known H&M cost; {len(fresh['H&M']):,} captured today.")
 
     print("Fetching current Ozon prices...")
+    # Owner rule 2026-11-30: price only offers that are live AND created on Ozon (sku != 0).
+    not_created = fetch_not_created_offer_ids()
     live = {b: [] for b in BRANDS}
+    skipped_not_created = {b: 0 for b in BRANDS}
     for i in fetch_all_prices():
         b = brand_of(i.get("offer_id", ""))
-        if b:
-            live[b].append(i)
+        if not b:
+            continue
+        if i.get("offer_id") in not_created:
+            skipped_not_created[b] += 1
+            continue
+        live[b].append(i)
     print(f"{len(live['M&S']):,} live M&S-family product(s).")
     print(f"{len(live['H&M']):,} live H&M product(s).")
+    if any(skipped_not_created.values()):
+        print("Skipped, never created on Ozon (sku 0): "
+              + ", ".join(f"{b} {n:,}" for b, n in skipped_not_created.items() if n))
 
     # Freshness per brand: a stale brand is skipped, the other one still runs.
     fresh_share, skipped_brands, with_cost = {}, {}, {}
@@ -441,7 +457,8 @@ def main():
            **{k: total(k) for k in LADDER_COUNTERS if k not in ("skipped_no_cost", "skipped_non_usd")},
            "skipped_no_ms_price": skipped_no_ms_price, "skipped_non_usd": total("skipped_non_usd"),
            "price_changed_ok": price_changed_ok, "limit_changed_ok": limit_changed_ok,
-           "by_brand": by_brand, "skipped_brands": skipped_brands, "hm_pushed": "H&M" in by_brand}
+           "by_brand": by_brand, "skipped_brands": skipped_brands, "hm_pushed": "H&M" in by_brand,
+           "skipped_not_created": skipped_not_created}
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
     return exit_code

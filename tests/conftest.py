@@ -7,6 +7,16 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _no_created_check_paging(monkeypatch):
+    """daily_price_update pages /v3/product/list for sku-0 offers; tests must not call Ozon."""
+    try:
+        import daily_price_update
+    except Exception:
+        return
+    monkeypatch.setattr(daily_price_update, "fetch_not_created_offer_ids", lambda: set())
+
+
+@pytest.fixture(autouse=True)
 def _no_moderation_wait(monkeypatch, tmp_path):
     """run_new_products waits for Ozon moderation before checking refused cards; not in tests."""
     try:

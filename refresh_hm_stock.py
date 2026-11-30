@@ -44,6 +44,7 @@ if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 from ozon_client import call
+from ozon_offers import is_created
 from refresh_live_stock import push_stock_updates, snapshot_ozon_stock, FAILED_OFFER_IDS
 from warehouse_routing import build_routed_stock_updates
 from archive_helpers import archive_offer_ids, archive_offer_ids_individually
@@ -61,14 +62,27 @@ ARCHIVE_LOG = "archived_hm_gone.jsonl"
 PAUSE = 0.8
 
 
+# Live H&M offers that Ozon never created (sku 0): skipped, counted in the summary.
+NOT_CREATED_SKIPPED = set()
+
+
 def live_hm_offer_ids():
+    """Live H&M offer_ids that Ozon created (owner rule 2026-11-30: stock only for offers live
+    and created on Ozon; pushes to sku-0 offers fail with "Product is not created")."""
     ids, last = [], ""
+    NOT_CREATED_SKIPPED.clear()
     while True:
         params = {"filter": {"visibility": "ALL"}, "limit": 1000}
         if last:
             params["last_id"] = last
         res = call("/v3/product/list", params)["result"]
-        ids += [i["offer_id"] for i in res["items"] if not i.get("archived") and HM_RE.match(i["offer_id"])]
+        for i in res["items"]:
+            if i.get("archived") or not HM_RE.match(i["offer_id"]):
+                continue
+            if is_created(i):
+                ids.append(i["offer_id"])
+            else:
+                NOT_CREATED_SKIPPED.add(i["offer_id"])
         last = res.get("last_id")
         if not last or not res["items"]:
             return ids
@@ -128,7 +142,10 @@ def read_hm(products):
     {7-digit: {"sizes": {article: {name: code}}, "prices": {article: TRY|None}, "avail": set, "few": set}
      | {"error": ...}}"""
     from playwright.sync_api import sync_playwright
+    import hm_chrome_lock
     PROFILE.mkdir(exist_ok=True)
+    # The 03:00 new-products job uses the same Chrome profile/port: wait for it instead of clashing.
+    hm_chrome_lock.acquire("refresh_hm_stock")
     proc = subprocess.Popen([CHROME, f"--remote-debugging-port={PORT}", f"--user-data-dir={PROFILE}",
                              "--no-first-run", "--no-default-browser-check", "--window-size=1100,800",
                              "--window-position=40,40", "about:blank"])
@@ -184,6 +201,7 @@ def read_hm(products):
             b.close()
     finally:
         proc.terminate()
+        hm_chrome_lock.release()
     return out
 
 
@@ -251,6 +269,8 @@ def main():
     args = ap.parse_args()
 
     offers = live_hm_offer_ids()
+    if NOT_CREATED_SKIPPED:
+        print(f"{len(NOT_CREATED_SKIPPED)} live H&M offer(s) were never created on Ozon (sku 0) — skipped.")
     parsed = {o: parse_offer(o) for o in offers}
     no_article = [o for o, (a, _) in parsed.items() if not a]
     products = defaultdict(set)
@@ -318,6 +338,7 @@ def main():
         print(f"Archived {archived}; {len(archive_blocked)} refused by Ozon (e.g. Ozon-warehouse stock).")
 
     summary = {"date": datetime.now().strftime("%Y-%m-%d"), "offers_live": len(offers),
+               "skipped_not_created": len(NOT_CREATED_SKIPPED),
                "products_read": len(info) - len(failed), "products_read_failed": len(failed),
                "decisions": dict(reasons), "routing_skipped": len(skipped or []),
                "push_rows_ok": ok, "push_rows_failed": bad, "products_push_failed": len(FAILED_OFFER_IDS),

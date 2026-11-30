@@ -652,8 +652,9 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None):
     ms_found = ms_candidates(ms_labels, want, remaining, report)
     hm_found = {}
     if hm_labels:
-        from hm_site import HMBrowser
         try:
+            # Inside the try (2026-11-30: an ImportError here killed the M&S part of the day too).
+            from hm_site import HMBrowser
             if not wait_for_hm_port():
                 raise RuntimeError("H&M Chrome port still busy after 30 min")
             log(f"H&M: categories {hm_labels}")
@@ -895,6 +896,23 @@ def rejected_after_import(offer_ids):
     return out
 
 
+# Modules this job imports lazily (inside functions). They are all loaded once at the start, so
+# the whole run uses ONE version of the code. 2026-11-30: a merge into the live folder mid-run
+# swapped refresh_hm_stock.py under the running job; it then failed to import against the
+# already-loaded old margin_pricing.py.
+PRELOAD = ("margin_pricing", "ozon_client", "upload_to_ozon", "catalog_status", "warehouse_routing",
+           "ozon_translations", "refresh_hm_stock", "hm_site", "hm_chrome_lock", "auto_translate")
+
+
+def preload_modules(names=PRELOAD):
+    import importlib
+    for name in names:
+        try:
+            importlib.import_module(name)
+        except Exception as e:  # a broken optional module still fails later where it is used
+            log(f"! preload {name}: {type(e).__name__}: {str(e)[:200]}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Add new M&S + H&M products to Ozon (daily plan).")
     ap.add_argument("--dry-run", action="store_true")
@@ -910,6 +928,7 @@ def main(argv=None):
         ap.error("use either --test or --test-offers")
     if a.date and not a.dry_run:
         ap.error("--date only with --dry-run")
+    preload_modules()
     if os.path.exists(LOCK_FILE) and time.time() - os.path.getmtime(LOCK_FILE) < 6 * 3600:
         log(f"{LOCK_FILE} exists -- another run is active. Exiting.")
         return 3

@@ -47,7 +47,12 @@ class HMBrowser:
 
     def __enter__(self):
         from playwright.sync_api import sync_playwright
+        import hm_chrome_lock
         PROFILE.mkdir(exist_ok=True)
+        # The 02:00 H&M stock job uses the same Chrome profile/port: wait for it instead of clashing.
+        # ChromeBusy (waited too long) propagates; run_new_products reports it like any H&M failure.
+        hm_chrome_lock.acquire("hm_site.HMBrowser")
+        self._locked = True
         self._proc = subprocess.Popen([CHROME, f"--remote-debugging-port={PORT}", f"--user-data-dir={PROFILE}",
                                        "--no-first-run", "--no-default-browser-check", "--window-size=1100,800",
                                        "--window-position=40,40", "about:blank"])
@@ -76,6 +81,10 @@ class HMBrowser:
                 pass
         if self._proc:
             self._proc.terminate()
+        if getattr(self, "_locked", False):
+            import hm_chrome_lock
+            hm_chrome_lock.release()
+            self._locked = False
         return False
 
     def _next(self, url, retries=2):

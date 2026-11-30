@@ -221,3 +221,17 @@ def test_history_keeps_old_keys_and_adds_by_brand(env, monkeypatch):
         assert k in hm
     assert hm["skipped_no_cost"] == 1 and hm["pushed_ok"] == 2 and hm["new_at_4x"] == 2
     assert rec["by_brand"]["M&S"]["pushed_ok"] == 2
+
+
+def test_not_created_offers_are_not_priced(env, monkeypatch, capsys):
+    """Owner rule 2026-11-30: only live AND created (sku != 0) offers are priced."""
+    tmp_path, state, sent = env
+    monkeypatch.setattr(dpu, "fetch_not_created_offer_ids", lambda: {"MS-B-1", "HM-1-S"})
+    assert _run(monkeypatch, "--apply", "--include-hm") == 0
+    pushed = {u["offer_id"] for u in sent}
+    assert "MS-B-1" not in pushed and "HM-1-S" not in pushed
+    assert {"MS-A-1", "HM1-2-M", "1-HM-3-L"} <= pushed
+    assert "MS-B-1" not in _ladder(tmp_path)
+    rec = _read_jsonl(tmp_path / dpu.HISTORY_FILE)[0]
+    assert rec["skipped_not_created"] == {"M&S": 1, "H&M": 1}
+    assert "never created on Ozon" in capsys.readouterr().out

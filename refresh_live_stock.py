@@ -58,6 +58,7 @@ if sys.platform == "win32":
 
 from crawler import extract_product
 from ozon_client import call
+from ozon_offers import is_created
 from ozon_mapping import (extract_article_code_from_offer_id, extract_eu_size, extract_letter_size,
                           map_sock_size_to_offer_id_token)
 from category_priority import fetch_live_ms_identifiers
@@ -75,6 +76,8 @@ WRONG_URL_SUMMARY_FILE = "wrong_url_offer_ids.txt"
 # Ozon held just before the push. Read by the app's Daily tasks tab. Reporting only —
 # any failure building it is logged and never blocks the actual stock push.
 STOCK_SUMMARY_HISTORY = "stock_update_history.jsonl"
+# Offers with a known URL that Ozon never created (sku 0): skipped, counted in the summary.
+NOT_CREATED_SKIPPED = set()
 
 
 def snapshot_ozon_stock(offer_ids):
@@ -152,6 +155,7 @@ def fetch_live_offer_ids_matching(candidate_offer_ids):
     candidates = set(candidate_offer_ids)
     live_matches = set()
     total_live = 0
+    NOT_CREATED_SKIPPED.clear()
     cursor = ""
     while True:
         params = {"filter": {}, "limit": 1000}
@@ -164,7 +168,12 @@ def fetch_live_offer_ids_matching(candidate_offer_ids):
         for item in items:
             oid = item.get("offer_id", "")
             if oid in candidates:
-                live_matches.add(oid)
+                # Owner rule 2026-11-30: only offers Ozon actually created (sku != 0). Ozon
+                # rejects every stock push to the others ("Product is not created").
+                if is_created(item):
+                    live_matches.add(oid)
+                else:
+                    NOT_CREATED_SKIPPED.add(oid)
         cursor = page.get("last_id")
         if not cursor or not items:
             break
@@ -418,11 +427,12 @@ def main():
     url_for_offer_id = {**pipeline_map, **legacy_map}
     print("Confirming which of those offer_ids are actually live right now...")
     known_offer_ids, total_live = fetch_live_offer_ids_matching(url_for_offer_id.keys())
-    unknown_count = total_live - len(known_offer_ids)
+    unknown_count = total_live - len(known_offer_ids) - len(NOT_CREATED_SKIPPED)
 
     print(f"{total_live} product(s) live on the account in total.")
     print(f"{len(known_offer_ids)} of them have a resolvable M&S URL — will be refreshed today.")
-    print(f"{unknown_count} have no known source URL — left untouched.\n")
+    print(f"{unknown_count} have no known source URL — left untouched.")
+    print(f"{len(NOT_CREATED_SKIPPED)} have a URL but were never created on Ozon (sku 0) — skipped.\n")
 
     if not known_offer_ids:
         return print("Nothing to refresh.")
@@ -512,6 +522,7 @@ def main():
         "pages_failed": pages_failed,
         "products_checked": len(known_offer_ids),
         "products_untouched_no_url": unknown_count,
+        "skipped_not_created": len(NOT_CREATED_SKIPPED),
         "sizes_gone_set_to_zero": len(set(all_unmatched)),
         "wrong_url_set_to_zero": len(set(all_wrong_url)),
         "routing_skipped": len(skipped_ids),
