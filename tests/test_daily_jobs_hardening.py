@@ -135,3 +135,24 @@ def test_preload_survives_a_broken_module(monkeypatch):
         raise ImportError("x")
     monkeypatch.setattr("importlib.import_module", boom)
     run_new_products.preload_modules(("a",))  # logs, does not raise
+
+
+# --- hashtags: prohibited-goods words (FB_hashtag_prohibited, 2026-11-30) ---------------------
+
+def test_prohibited_goods_hashtag_dropped():
+    import ozon_mapping
+    out = ozon_mapping.clean_hashtags("#брюки #брюкисигареты #женскиебрюки #зауженныебрюки #хлопок")
+    assert "#брюкисигареты" not in out.split()
+    assert out.split() == ["#брюки", "#женскиебрюки", "#зауженныебрюки", "#хлопок"]
+
+
+def test_clothing_hashtags_kept():
+    import ozon_mapping
+    tags = "#кружевнаявставка #платье #пижама #носки #свитер"
+    assert ozon_mapping.clean_hashtags(tags) == tags
+
+
+def test_every_hashtag_error_code_counts():
+    for code in ("BR_hashtag_brand", "BR_hashtags_symbols_validation", "FB_hashtag_prohibited"):
+        assert run_new_products.is_hashtag_error(code)
+    assert not run_new_products.is_hashtag_error("SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT")

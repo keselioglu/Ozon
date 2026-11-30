@@ -772,7 +772,7 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None):
                 f"{sorted({c for v in rej.values() for c in v})}")
             # Refused only for the hashtags (real run 2026-11-27: BR_hashtag_brand on brand-free tags,
             # BR_hashtags_symbols_validation): send the same cards again without hashtags.
-            tag_only = [it for it in ok if it["offer_id"] in rej and all(c.startswith(HASHTAG_ERROR_PREFIX)
+            tag_only = [it for it in ok if it["offer_id"] in rej and all(is_hashtag_error(c)
                                                                          for c in rej[it["offer_id"]])]
             if tag_only:
                 fixed = resend_without_hashtags(tag_only)
@@ -811,6 +811,11 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None):
 
 
 HASHTAG_ERROR_PREFIX = "BR_hashtag"
+
+
+def is_hashtag_error(code):
+    """BR_hashtag_brand, BR_hashtags_symbols_validation, FB_hashtag_prohibited (2026-11-30), ..."""
+    return code.startswith(HASHTAG_ERROR_PREFIX) or "hashtag" in (code or "").lower()
 PRICE_WAIT_S, PRICE_POLL_S = 900, 30
 REJECT_CHECK_DELAY_S = 300
 

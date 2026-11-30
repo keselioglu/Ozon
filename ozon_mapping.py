@@ -20,6 +20,13 @@ ARTICLE_CODE_IN_OFFER_ID_RE = re.compile(r"T\d{5,9}[A-Z]{0,2}")
 # a cached tag "#трусысприн�ом" (broken character) got the card refused at moderation.
 HASHTAG_RE = re.compile(r"#[0-9_а-яё]+")
 _HASHTAG_BRAND_RE = re.compile(r"marks|spencer|марк|спенсер|эйчэндэм", re.IGNORECASE)
+# Ozon refuses a card whose hashtag mentions goods banned from sale (FB_hashtag_prohibited, real run
+# 2026-11-30: "#брюкисигареты" = cigarette trousers, a fashion term). Stems of such goods; a tag that
+# contains one is dropped. Stems are chosen not to hit clothing words (e.g. no "нож", "пиво" alone).
+_HASHTAG_PROHIBITED_RE = re.compile(
+    r"сигар|табак|табач|никотин|кальян|вейп|курени|курит|алкогол|водк|виски|коньяк|пивн|пиво"
+    r"|винн|вино|ликер|ликёр|наркот|марихуан|каннабис|конопл|оружи|пистолет|патрон|казино",
+    re.IGNORECASE)
 
 
 def clean_hashtags(hashtags):
@@ -29,7 +36,8 @@ def clean_hashtags(hashtags):
     out = []
     for tag in (hashtags or "").split():
         tag = tag.lower()
-        if HASHTAG_RE.fullmatch(tag) and not _HASHTAG_BRAND_RE.search(tag) and tag not in out:
+        if (HASHTAG_RE.fullmatch(tag) and not _HASHTAG_BRAND_RE.search(tag)
+                and not _HASHTAG_PROHIBITED_RE.search(tag) and tag not in out):
             out.append(tag)
     return " ".join(out)
 
