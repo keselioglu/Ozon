@@ -22,6 +22,7 @@ decision in this pipeline must go through get_real_stock, never trust a
 campaign endpoint's own stock field.
 """
 import json
+import re
 from datetime import date
 
 import requests
@@ -32,6 +33,9 @@ MARGIN_RATIO_THRESHOLD = 46.0  # qualifies when ratio <= this value
 PRICE_HISTORY_FILE = "price_history.jsonl"
 # H&M TR cost per live H&M offer, appended by refresh_hm_stock.py (same row shape as price_history.jsonl)
 HM_PRICE_HISTORY_FILE = "hm_price_history.jsonl"
+# H&M offer_ids (HM-, HM1-, 1-HM- ...); same pattern as daily_plan / refresh_hm_stock, kept here so
+# light callers (daily_price_update.py) don't have to import playwright via refresh_hm_stock.
+HM_RE = re.compile(r"^(HM\d?-|\d-HM-)")
 
 
 def fetch_usd_try_rate():

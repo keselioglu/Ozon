@@ -1,9 +1,9 @@
 """
-Daily Ozon price update for M&S-sourced products (Ozon Sales) — markdown ladder.
+Daily Ozon price update for M&S- and H&M-sourced products (Ozon Sales) — markdown ladder.
 
 PRICE POLICY (business instruction, 2026-11-23; worked example cost 100):
 
-    first price   = 4 x M&S cost  -> 400   set ONCE, when a product first enters
+    first price   = 4 x cost      -> 400   set ONCE, when a product first enters
                                            the ladder (all live products on the
                                            first run, afterwards only new uploads).
                                            Never re-derived from cost later.
@@ -12,7 +12,7 @@ PRICE POLICY (business instruction, 2026-11-23; worked example cost 100):
     not sold 2 wk -> x 0.90        -> 243   (final step; stays here)
 
     old_price (crossed-out) = first price, so a markdown shows 400 -> 300.
-    min_price (campaign limit) = current M&S cost / 0.48, refreshed daily.
+    min_price (campaign limit) = current cost / 0.48, refreshed daily.
 
 "Not sold for 2 weeks" = 14 days IN STOCK on Ozon without a single non-
 cancelled FBS/FBO order of that offer_id since the product reached its current
@@ -24,24 +24,40 @@ cost rises so far that cost / 0.48 > the ladder price, the price is held at
 cost / 0.48 (counted as "held_at_campaign_limit"); old_price is raised to match
 if needed, since Ozon rejects old_price < price.
 
+BRANDS (from the offer_id): M&S = MS_FAMILY_PREFIXES, cost (TRY) from
+price_history.jsonl (refresh_prices.py). H&M = HM-, HM1-, 1-HM- ... (HM_RE),
+cost (TRY) from hm_price_history.jsonl (written by the 02:00 refresh_hm_stock.py
+run). Both are converted with the live USD/TRY rate. Each brand is handled on
+its own: freshness is checked per brand, and a stale brand is skipped (logged,
+recorded in history.skipped_brands) while the other brand still runs.
+
 ONE-TIME START (2026-11-23): on the very first run (empty ladder file) every
-live product gets 4x AND a clock backdated 14 days, because they have been live
-for a long time. So on the second run, products with no order in the last 14
-days that are in stock drop straight to -25%. Products uploaded later start
-a normal, fresh 14-day clock.
+live M&S product gets 4x AND a clock backdated 14 days, because they have been
+live for a long time. So on the second run, products with no order in the last
+14 days that are in stock drop straight to -25%. Products uploaded later start
+a normal, fresh 14-day clock. H&M is NEVER backdated: every H&M entry starts a
+fresh 14-day clock, even when the ladder file is empty.
+
+H&M APPLY GATE: H&M is always planned and printed (dry run and apply), but on
+--apply its prices are only sent (and saved to the ladder) with --include-hm,
+which the owner adds once they approve. run_price_update.bat doesn't pass it.
 
 State lives in price_ladder_state.json (offer_id -> first_price, stage, ...),
 written only on --apply and only for products Ozon accepted.
 
 SAFETY — runs unattended at 05:00, so it refuses to push when inputs look wrong:
-  * USD/TRY moved > RATE_MAX_MOVE vs the last successful run -> abort.
-  * Fewer than MIN_FRESH_SHARE of live M&S products have a price captured
-    today (refresh_prices.py failed / M&S unreachable) -> abort.
+  * USD/TRY moved > RATE_MAX_MOVE vs the last successful run -> abort (exit 2).
+  * Per brand: fewer than MIN_FRESH_SHARE of that brand's live products with a
+    cost have a cost captured today (or no cost at all) -> that brand is skipped.
+    M&S skipped -> exit 3 (H&M may still have been pushed); H&M alone -> exit 0.
   * Sales or stock can't be read -> the API call raises -> nothing pushed.
   * Dry run by default. Only `--apply` writes to Ozon.
 
 Appends one JSON line per applied run to price_update_history.jsonl (read by
-the Ozon Sales app's Daily tasks tab via task_status.py).
+the Ozon Sales app's Daily tasks tab via task_status.py, and by an external
+dashboard: only add keys, never rename or remove them). Top-level counters are
+totals over the pushed brands (fresh_share is the M&S share); by_brand,
+skipped_brands and hm_pushed give the per-brand detail.
 """
 import argparse
 import json
@@ -54,7 +70,8 @@ if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-from margin_pricing import fetch_usd_try_rate, get_real_stock, load_ms_prices, PRICE_HISTORY_FILE
+import margin_pricing  # load_hm_costs / todays_hm_cost_offer_ids via the module, so tests can patch them
+from margin_pricing import HM_RE, fetch_usd_try_rate, get_real_stock, load_ms_prices, PRICE_HISTORY_FILE
 from ozon_client import call
 from set_margin_floor_prices import fetch_all_prices
 from warehouse_routing import MS_FAMILY_PREFIXES
@@ -72,6 +89,11 @@ LADDER_FILE = "price_ladder_state.json"
 HISTORY_FILE = "price_update_history.jsonl"
 CANCELLED_STATUSES = {"cancelled"}
 EPS = 0.01
+
+BRANDS = ("M&S", "H&M")
+COST_LABEL = {"M&S": "M&S price", "H&M": "H&M cost"}
+LADDER_COUNTERS = ("new_at_4x", "drop_to_3x", "drop_to_2_7x", "drop_to_2_43x", "sold_clock_reset",
+                   "waiting", "held_at_campaign_limit", "skipped_non_usd", "skipped_no_cost")
 
 
 def floor_price(cost_usd):
@@ -96,6 +118,15 @@ def step(entry, today, in_stock, last_sale):
         e.update(stage=e["stage"] + 1, stage_since=today, in_stock_days=0)
         return e, "drop"
     return e, None
+
+
+def brand_of(offer_id):
+    """'M&S', 'H&M' or None (not priced here) from the offer_id prefix."""
+    if offer_id.startswith(MS_FAMILY_PREFIXES):
+        return "M&S"
+    if HM_RE.match(offer_id):
+        return "H&M"
+    return None
 
 
 def todays_price_offer_ids(path=PRICE_HISTORY_FILE):
@@ -158,76 +189,69 @@ def load_json(path):
         return {}
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--apply", action="store_true", help="actually push prices to Ozon (default: dry run)")
-    ap.add_argument("--skip-freshness-check", action="store_true",
-                    help="allow running on older M&S prices (for manual dry runs only)")
-    args = ap.parse_args()
-    today = date.today().isoformat()
-    print(f"=== Daily price update — {'APPLY' if args.apply else 'DRY RUN'} — {datetime.now():%Y-%m-%d %H:%M} ===\n")
+def _push(updates):
+    """Send updates in batches of BATCH_SIZE. Returns (ok, failed, failed_ids)."""
+    ok = failed = 0
+    failed_ids = set()
+    for i in range(0, len(updates), BATCH_SIZE):
+        batch = updates[i:i + BATCH_SIZE]
+        for attempt in range(3):
+            try:
+                result = call("/v1/product/import/prices", {"prices": batch})
+                break
+            except RuntimeError as e:
+                if attempt == 2:
+                    raise
+                print(f"  ! batch {i // BATCH_SIZE + 1} failed (attempt {attempt + 1}/3): {e} — retrying in 10s")
+                time.sleep(10)
+        seen = set()
+        for r in result.get("result", []):
+            seen.add(r.get("offer_id"))
+            if r.get("updated"):
+                ok += 1
+            else:
+                failed += 1
+                failed_ids.add(r.get("offer_id"))
+                errs = "; ".join(e.get("message", str(e)) for e in r.get("errors", []))
+                print(f"  FAIL {r.get('offer_id')}: {errs}")
+        failed_ids |= {u["offer_id"] for u in batch} - seen
+    return ok, failed, failed_ids
 
-    rate = fetch_usd_try_rate()
-    last_rate = load_json(STATE_FILE).get("last_rate")
-    print(f"USD/TRY: {rate}" + (f" (last run: {last_rate})" if last_rate else ""))
-    if last_rate and abs(rate - last_rate) / last_rate > RATE_MAX_MOVE:
-        print(f"ABORT: USD/TRY moved more than {RATE_MAX_MOVE:.0%} since the last run — refusing to reprice on a suspicious rate.")
-        return 2
 
-    ms_prices = load_ms_prices()
-    fresh = todays_price_offer_ids()
-    print(f"{len(ms_prices):,} offer_id(s) with a known M&S price; {len(fresh):,} captured today.")
-
-    print("Fetching current Ozon prices...")
-    live = [i for i in fetch_all_prices() if i.get("offer_id", "").startswith(MS_FAMILY_PREFIXES)]
-    print(f"{len(live):,} live M&S-family product(s).")
-
-    with_price = [i for i in live if i["offer_id"] in ms_prices]
-    fresh_share = (sum(i["offer_id"] in fresh for i in with_price) / len(with_price)) if with_price else 0
-    print(f"Products with today's M&S price: {fresh_share:.0%} (need >= {MIN_FRESH_SHARE:.0%})")
-    if fresh_share < MIN_FRESH_SHARE and not args.skip_freshness_check:
-        print("ABORT: too few M&S prices refreshed today — refusing to price on stale costs.")
-        return 3
-
-    ladder = load_json(LADDER_FILE)
-    seeding = not ladder  # very first run: all long-live products get a backdated clock (see below)
-    print(f"{len(ladder):,} product(s) already on the price ladder."
-          + (" First run: clocks backdated 14 days, so unsold products drop 25% tomorrow." if seeding else ""))
-    print("Reading Ozon stock and the last {} days of orders...".format(SALES_LOOKBACK_DAYS))
-    stock = get_real_stock([i["offer_id"] for i in with_price if i["offer_id"] in ladder])
-    sales = last_sale_dates()
-    print(f"{len(sales):,} offer_id(s) ordered in that window.\n")
-
-    s = {"new_at_4x": 0, "drop_to_3x": 0, "drop_to_2_7x": 0, "drop_to_2_43x": 0, "sold_clock_reset": 0,
-         "waiting": 0, "held_at_campaign_limit": 0, "skipped_no_ms_price": 0, "skipped_non_usd": 0}
+def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, show=0):
+    """Ladder plan for one brand's live offers. Returns a dict with the counters,
+    the Ozon payloads, the pending ladder entries, change flags and example rows."""
     drop_keys = {1: "drop_to_3x", 2: "drop_to_2_7x", 3: "drop_to_2_43x"}
-    updates, pending, examples = [], {}, []
+    s = {k: 0 for k in LADDER_COUNTERS}
+    updates, pending, examples, rows = [], {}, [], []
     changed = {}  # offer_id -> (price_changed, limit_changed) vs. Ozon's current values; metrics only
     for item in live:
         oid = item["offer_id"]
-        if oid not in ms_prices:
-            s["skipped_no_ms_price"] += 1
+        if oid not in costs:
+            s["skipped_no_cost"] += 1
             continue
         p = item.get("price", {})
         if p.get("currency_code") != "USD":
             s["skipped_non_usd"] += 1
             continue
-        cost_usd = ms_prices[oid][0] / rate
+        cost_usd = costs[oid][0] / rate
         new_min = floor_price(cost_usd)
 
         if oid not in ladder:
             first = round(cost_usd * FIRST_MULTIPLIER, 2)
-            if seeding:
+            if seeding and brand == "M&S":
                 # ONE-TIME (business instruction 2026-11-23): these products have been
                 # live for a long time, so the very first run backdates the clock 14 days
                 # with 13 in-stock days already counted. Next day: no order in the last
                 # 14 days + in stock -> straight to -25%; an order -> clock restarts.
+                # M&S only: H&M entries always start a fresh clock.
                 entry = {"first_price": first, "first_date": today, "stage": 0,
                          "stage_since": (date.today() - timedelta(days=STEP_DAYS)).isoformat(),
-                         "in_stock_days": STEP_DAYS - 1, "counted_on": today, "backdated": True}
+                         "in_stock_days": STEP_DAYS - 1, "counted_on": today, "backdated": True,
+                         "brand": brand}
             else:
                 entry = {"first_price": first, "first_date": today, "stage": 0, "stage_since": today,
-                         "in_stock_days": 0, "counted_on": today}
+                         "in_stock_days": 0, "counted_on": today, "brand": brand}
             event = "new"
         else:
             entry, event = step(ladder[oid], today, stock.get(oid, 0) > 0, sales.get(oid))
@@ -256,9 +280,17 @@ def main():
         updates.append({"offer_id": oid, "price": f"{new_price:.2f}", "old_price": f"{new_old:.2f}",
                         "min_price": f"{new_min:.2f}", "currency_code": "USD"})
         changed[oid] = (round(new_price, 2) != round(cur[0], 2), round(new_min, 2) != round(cur[2], 2))
+        row = (oid, event, round(cost_usd, 2), cur[0], new_price, new_min, costs[oid][0])
         if event in ("new", "drop") and len(examples) < 8:
-            examples.append((oid, event, round(cost_usd, 2), cur[0], new_price, new_min))
+            examples.append(row)
+        if len(rows) < max(show, 0):
+            rows.append(row)
+    return {"s": s, "updates": updates, "pending": pending, "changed": changed,
+            "examples": examples, "rows": rows}
 
+
+def print_plan(brand, bp, show_rows=False):
+    s = bp["s"]
     print("Ladder:")
     print(f"  new at 4x cost        {s['new_at_4x']:,}")
     print(f"  dropped -25% (3x)     {s['drop_to_3x']:,}")
@@ -267,62 +299,149 @@ def main():
     print(f"  sold, clock restarted {s['sold_clock_reset']:,}")
     print(f"  waiting               {s['waiting']:,}")
     print(f"  held at campaign limit (ladder price was below cost/0.48) {s['held_at_campaign_limit']:,}")
-    print(f"  skipped: {s['skipped_no_ms_price']:,} no M&S price, {s['skipped_non_usd']:,} non-USD")
-    print(f"\n{len(updates):,} product(s) will be pushed (all of them, every day, so Ozon re-checks campaigns). Examples:")
-    for e in examples:
+    print(f"  skipped: {s['skipped_no_cost']:,} no {COST_LABEL[brand]}, {s['skipped_non_usd']:,} non-USD")
+    print(f"\n{len(bp['updates']):,} {brand} product(s) will be pushed (all of them, every day, "
+          f"so Ozon re-checks campaigns). Examples:")
+    for e in bp["examples"]:
         print(f"  {e[0]} [{e[1]}]: cost ${e[2]} · price {e[3]} -> {e[4]} · limit -> {e[5]}")
+    if show_rows and bp["rows"]:
+        print(f"First {len(bp['rows'])} {brand} row(s): offer_id, {COST_LABEL[brand]}, "
+              f"current -> planned price, min_price:")
+        for e in bp["rows"]:
+            print(f"  {e[0]} [{e[1]}]: {COST_LABEL[brand]} {e[6]:.2f} TRY = ${e[2]} · "
+                  f"price {e[3]} -> {e[4]} · min_price {e[5]:.2f}")
 
-    ok = failed = 0
-    failed_ids = set()
-    if args.apply:
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--apply", action="store_true", help="actually push prices to Ozon (default: dry run)")
+    ap.add_argument("--skip-freshness-check", action="store_true",
+                    help="allow running on older M&S / H&M costs (for manual dry runs only)")
+    ap.add_argument("--include-hm", action="store_true",
+                    help="with --apply, also push H&M prices (needs the owner's approval; "
+                         "H&M is always planned and printed)")
+    ap.add_argument("--show", type=int, default=8, metavar="N",
+                    help="list the first N planned H&M rows (H&M cost, planned price, min_price); default 8")
+    args = ap.parse_args()
+    today = date.today().isoformat()
+    print(f"=== Daily price update — {'APPLY' if args.apply else 'DRY RUN'} — {datetime.now():%Y-%m-%d %H:%M} ===\n")
+
+    rate = fetch_usd_try_rate()
+    last_rate = load_json(STATE_FILE).get("last_rate")
+    print(f"USD/TRY: {rate}" + (f" (last run: {last_rate})" if last_rate else ""))
+    if last_rate and abs(rate - last_rate) / last_rate > RATE_MAX_MOVE:
+        print(f"ABORT: USD/TRY moved more than {RATE_MAX_MOVE:.0%} since the last run — refusing to reprice on a suspicious rate.")
+        return 2
+
+    # Loaders are called with no arguments (tests patch them as zero-arg lambdas).
+    costs = {"M&S": load_ms_prices(), "H&M": margin_pricing.load_hm_costs()}
+    fresh = {"M&S": todays_price_offer_ids(), "H&M": margin_pricing.todays_hm_cost_offer_ids()}
+    print(f"{len(costs['M&S']):,} offer_id(s) with a known M&S price; {len(fresh['M&S']):,} captured today.")
+    print(f"{len(costs['H&M']):,} offer_id(s) with a known H&M cost; {len(fresh['H&M']):,} captured today.")
+
+    print("Fetching current Ozon prices...")
+    live = {b: [] for b in BRANDS}
+    for i in fetch_all_prices():
+        b = brand_of(i.get("offer_id", ""))
+        if b:
+            live[b].append(i)
+    print(f"{len(live['M&S']):,} live M&S-family product(s).")
+    print(f"{len(live['H&M']):,} live H&M product(s).")
+
+    # Freshness per brand: a stale brand is skipped, the other one still runs.
+    fresh_share, skipped_brands, with_cost = {}, {}, {}
+    for b in BRANDS:
+        with_cost[b] = [i for i in live[b] if i["offer_id"] in costs[b]]
+        n = len(with_cost[b])
+        fresh_share[b] = (sum(i["offer_id"] in fresh[b] for i in with_cost[b]) / n) if n else 0
+        if not live[b]:
+            continue  # nothing live: neither checked nor skipped
+        print(f"Products with today's {COST_LABEL[b]}: {fresh_share[b]:.0%} (need >= {MIN_FRESH_SHARE:.0%})")
+        if not n:
+            reason = f"no {b} costs known for any of the {len(live[b]):,} live {b} offer(s)"
+        elif fresh_share[b] < MIN_FRESH_SHARE and not args.skip_freshness_check:
+            reason = f"only {fresh_share[b]:.0%} of {b} costs captured today (need >= {MIN_FRESH_SHARE:.0%})"
+        else:
+            continue
+        skipped_brands[b] = reason
+        print(f"SKIP {b}: {reason} — {b} prices not changed")
+    active = [b for b in BRANDS if b not in skipped_brands]
+
+    ladder = load_json(LADDER_FILE)
+    seeding = not ladder  # very first run: long-live M&S products get a backdated clock (see plan_brand)
+    print(f"{len(ladder):,} product(s) already on the price ladder."
+          + (" First run: M&S clocks backdated 14 days, so unsold M&S products drop 25% tomorrow."
+             if seeding and "M&S" in active else ""))
+    print("Reading Ozon stock and the last {} days of orders...".format(SALES_LOOKBACK_DAYS))
+    stock = get_real_stock([i["offer_id"] for b in active for i in with_cost[b] if i["offer_id"] in ladder])
+    sales = last_sale_dates()
+    print(f"{len(sales):,} offer_id(s) ordered in that window.")
+
+    plan = {b: plan_brand(b, live[b], costs[b], rate, ladder, seeding, stock, sales, today,
+                          show=args.show if b == "H&M" else 0) for b in active}
+    for b in BRANDS:
+        if b in skipped_brands:
+            print(f"\n== {b} ==\nSKIPPED: {skipped_brands[b]} — {b} prices not changed")
+        elif live[b]:
+            print(f"\n== {b} ==")
+            print_plan(b, plan[b], show_rows=(b == "H&M"))
+
+    push_brands = [b for b in active if live[b] and (b != "H&M" or args.include_hm)]
+    if "H&M" in active and live["H&M"] and not args.include_hm:
+        print("\nH&M planned but not pushed (run with --include-hm once the owner approves)")
+
+    exit_code = 3 if "M&S" in skipped_brands else 0
+    if not args.apply:
+        print("\nDRY RUN — nothing was sent to Ozon. Re-run with --apply to push.")
+        return exit_code
+    if not push_brands:
+        print("\nNothing pushed: every brand was skipped.")
+        return exit_code
+
+    by_brand = {}
+    for b in push_brands:
+        updates = plan[b]["updates"]
         if updates:
-            print(f"\nPushing {len(updates):,} update(s) in batches of {BATCH_SIZE}...")
-        for i in range(0, len(updates), BATCH_SIZE):
-            batch = updates[i:i + BATCH_SIZE]
-            for attempt in range(3):
-                try:
-                    result = call("/v1/product/import/prices", {"prices": batch})
-                    break
-                except RuntimeError as e:
-                    if attempt == 2:
-                        raise
-                    print(f"  ! batch {i // BATCH_SIZE + 1} failed (attempt {attempt + 1}/3): {e} — retrying in 10s")
-                    time.sleep(10)
-            seen = set()
-            for r in result.get("result", []):
-                seen.add(r.get("offer_id"))
-                if r.get("updated"):
-                    ok += 1
-                else:
-                    failed += 1
-                    failed_ids.add(r.get("offer_id"))
-                    errs = "; ".join(e.get("message", str(e)) for e in r.get("errors", []))
-                    print(f"  FAIL {r.get('offer_id')}: {errs}")
-            failed_ids |= {u["offer_id"] for u in batch} - seen
+            print(f"\nPushing {len(updates):,} {b} update(s) in batches of {BATCH_SIZE}...")
+        ok, failed, failed_ids = _push(updates)
         # Only remember ladder changes Ozon actually accepted; failures retry tomorrow.
-        for oid, entry in pending.items():
+        for oid, entry in plan[b]["pending"].items():
             if oid not in failed_ids:
                 ladder[oid] = entry
-        with open(LADDER_FILE, "w", encoding="utf-8") as f:
-            json.dump(ladder, f)
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump({"last_rate": rate, "last_run": datetime.now().isoformat(timespec="seconds")}, f)
         # Metrics only: accepted offers whose price / campaign limit really changed
         # (every offer is re-pushed daily, so pushed_ok alone isn't "updated").
-        price_changed_ok = sum(1 for oid, (pc, _) in changed.items() if pc and oid not in failed_ids)
-        limit_changed_ok = sum(1 for oid, (_, lc) in changed.items() if lc and oid not in failed_ids)
-        print(f"\nDone. {ok:,} products updated, {failed:,} failed, "
-              f"{s['skipped_no_ms_price']:,} skipped (no M&S price).")
-        print(f"{price_changed_ok:,} price(s) changed, {limit_changed_ok:,} campaign limit(s) changed.")
-        rec = {"date": today, "finished_at": datetime.now().isoformat(timespec="seconds"),
-               "usd_try": rate, "fresh_share": round(fresh_share, 3), "on_ladder": len(ladder),
-               "needed_update": len(updates), "pushed_ok": ok, "push_failed": failed, **s,
-               "price_changed_ok": price_changed_ok, "limit_changed_ok": limit_changed_ok}
-        with open(HISTORY_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec) + "\n")
-    else:
-        print("\nDRY RUN — nothing was sent to Ozon. Re-run with --apply to push.")
-    return 0
+        changed = plan[b]["changed"]
+        by_brand[b] = {"fresh_share": round(fresh_share[b], 3), "needed_update": len(updates),
+                       "pushed_ok": ok, "push_failed": failed,
+                       "price_changed_ok": sum(1 for o, (pc, _) in changed.items() if pc and o not in failed_ids),
+                       "limit_changed_ok": sum(1 for o, (_, lc) in changed.items() if lc and o not in failed_ids),
+                       **plan[b]["s"]}
+    with open(LADDER_FILE, "w", encoding="utf-8") as f:
+        json.dump(ladder, f)
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump({"last_rate": rate, "last_run": datetime.now().isoformat(timespec="seconds")}, f)
+
+    def total(key):
+        return sum(v[key] for v in by_brand.values())
+
+    ok, failed = total("pushed_ok"), total("push_failed")
+    price_changed_ok, limit_changed_ok = total("price_changed_ok"), total("limit_changed_ok")
+    skipped_no_ms_price = by_brand["M&S"]["skipped_no_cost"] if "M&S" in by_brand else 0
+    print(f"\nDone. {ok:,} products updated, {failed:,} failed, "
+          f"{skipped_no_ms_price:,} skipped (no M&S price).")
+    print(f"{price_changed_ok:,} price(s) changed, {limit_changed_ok:,} campaign limit(s) changed.")
+    # Never rename or remove keys: an external dashboard reads this file. Top-level
+    # counters are totals over the pushed brands; fresh_share stays the M&S share.
+    rec = {"date": today, "finished_at": datetime.now().isoformat(timespec="seconds"),
+           "usd_try": rate, "fresh_share": round(fresh_share["M&S"], 3), "on_ladder": len(ladder),
+           "needed_update": total("needed_update"), "pushed_ok": ok, "push_failed": failed,
+           **{k: total(k) for k in LADDER_COUNTERS if k not in ("skipped_no_cost", "skipped_non_usd")},
+           "skipped_no_ms_price": skipped_no_ms_price, "skipped_non_usd": total("skipped_non_usd"),
+           "price_changed_ok": price_changed_ok, "limit_changed_ok": limit_changed_ok,
+           "by_brand": by_brand, "skipped_brands": skipped_brands, "hm_pushed": "H&M" in by_brand}
+    with open(HISTORY_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+    return exit_code
 
 
 if __name__ == "__main__":
