@@ -138,7 +138,9 @@ def test_brand_with_no_costs_is_skipped(env, monkeypatch, capsys):
     state["hm_costs"] = {}
     assert _run(monkeypatch, "--apply", "--include-hm") == 0
     assert {u["offer_id"] for u in sent} == set(MS_IDS)
-    assert "SKIP H&M: no H&M costs known" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "SKIP H&M: no H&M costs known" in out
+    assert "refresh_hm_stock.py run has not captured H&M costs yet" in out
 
 
 def test_brand_with_no_live_offers_neither_checked_nor_skipped(env, monkeypatch, capsys):

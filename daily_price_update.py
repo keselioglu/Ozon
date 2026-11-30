@@ -359,6 +359,9 @@ def main():
         print(f"Products with today's {COST_LABEL[b]}: {fresh_share[b]:.0%} (need >= {MIN_FRESH_SHARE:.0%})")
         if not n:
             reason = f"no {b} costs known for any of the {len(live[b]):,} live {b} offer(s)"
+            if b == "H&M" and not costs[b]:
+                reason += (f" ({margin_pricing.HM_PRICE_HISTORY_FILE} missing or empty: the 02:00 "
+                           "refresh_hm_stock.py run has not captured H&M costs yet)")
         elif fresh_share[b] < MIN_FRESH_SHARE and not args.skip_freshness_check:
             reason = f"only {fresh_share[b]:.0%} of {b} costs captured today (need >= {MIN_FRESH_SHARE:.0%})"
         else:
