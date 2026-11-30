@@ -2,6 +2,8 @@
 REM Daily 02:00 H&M stock refresh (Task Scheduler: OzonSales_DailyHMStockUpdate).
 REM refresh_hm_stock.py opens a normal Chrome window (own profile), reads H&M TR stock,
 REM pushes 5 / 1 / 0 to Ozon. Aborts without pushing if >20% of products can't be read.
+REM It also records each live H&M offer's TR cost (lowest current price, sale price if any)
+REM in hm_price_history.jsonl, read by the 05:00 daily_price_update.py run (H&M ladder).
 cd /d "%~dp0"
 set PYTHONUTF8=1
 set PY="C:\Users\Tugberk\AppData\Local\Programs\Python\Python314\python.exe"

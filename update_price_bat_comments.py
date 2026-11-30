@@ -1,0 +1,86 @@
+"""
+One-time helper: refresh the REM comment header of run_price_update.bat.
+
+run_price_update.bat lives untracked on the live PC (committing it would make
+the merge abort over the untracked copy), so its comments are updated by this
+script instead. Only the REM lines are rewritten: every other line (the
+commands) must stay byte-for-byte the same, otherwise nothing is written.
+Idempotent; it never adds --include-hm or changes any command.
+
+Usage:  python update_price_bat_comments.py [--bat PATH] [--dry-run]
+"""
+import argparse
+import os
+import sys
+
+BAT_FILE = "run_price_update.bat"
+
+HEADER = [
+    "REM Daily 05:00 price update (Task Scheduler: OzonSales_DailyPriceUpdate).",
+    "REM 1) refresh_prices.py      - re-reads today's M&S prices into price_history.jsonl (pushes nothing)",
+    "REM 2) find_missing_costs.py  - searches M&S for live products with no cost",
+    "REM 3) daily_price_update.py  - markdown ladder per brand (M&S and H&M): new products 4x cost (once);",
+    "REM                             unsold 14 in-stock days -> -25%, then -10%, then -10% (400/300/270/243);",
+    "REM                             campaign limit = cost / 0.48; aborts on a suspicious USD/TRY move.",
+    "REM                             Freshness per brand: a brand with < 80% of its costs captured today is",
+    "REM                             skipped (M&S skipped -> exit 3; H&M only -> exit 0), the other still runs.",
+    "REM                             H&M cost comes from hm_price_history.jsonl (02:00 refresh_hm_stock.py);",
+    "REM                             H&M clocks always start fresh (never backdated). H&M is planned and",
+    "REM                             logged but NOT pushed: that needs --include-hm, which is not passed here",
+    "REM                             until the owner approves it.",
+    "REM 4) archive_pending.py     - archives offers from archive_pending.txt once Ozon holds 0 units",
+    "REM All write to price_update_daily_YYYY-MM-DD.log (UTF-8).",
+]
+
+
+def rewrite(text):
+    """New file text with the leading REM block replaced, or None if the file
+    doesn't look like run_price_update.bat. Non-REM lines are kept as they are."""
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split(nl)
+    if not lines or lines[0].strip().lower() != "@echo off":
+        return None
+    i = 1
+    while i < len(lines) and lines[i].lstrip().upper().startswith("REM"):
+        i += 1
+    rest = lines[i:]
+    if not any("daily_price_update.py" in ln for ln in rest):
+        return None
+    return nl.join([lines[0]] + HEADER + rest)
+
+
+def commands(text):
+    return [ln for ln in text.splitlines() if not ln.lstrip().upper().startswith("REM")]
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    ap.add_argument("--bat", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), BAT_FILE))
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args(argv)
+    try:
+        with open(args.bat, encoding="utf-8", newline="") as f:
+            old = f.read()
+    except OSError as e:
+        print(f"Cannot read {args.bat}: {e}")
+        return 1
+    new = rewrite(old)
+    if new is None or commands(new) != commands(old):
+        print(f"{args.bat} doesn't look like the price update launcher; left unchanged.")
+        return 1
+    if new == old:
+        print(f"{args.bat}: comments already up to date.")
+        return 0
+    if args.dry_run:
+        print(new)
+        return 0
+    tmp = args.bat + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(new)
+    os.replace(tmp, args.bat)
+    print(f"{args.bat}: REM comments updated (commands unchanged).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -18,8 +18,10 @@ service; it only reads local state files that other scripts already write:
   stock_update_history.jsonl   (refresh_live_stock.py) -- one M&S stock run
                                summary per line (finished_at,
                                products_pushed_ok).
-  price_update_history.jsonl   (the M&S price job) -- one price run summary
-                               per line (finished_at, pushed_ok).
+  price_update_history.jsonl   (daily_price_update.py) -- one price run
+                               summary per line (finished_at, pushed_ok;
+                               newer lines also by_brand: {brand:
+                               {pushed_ok, ...}}, skipped_brands, hm_pushed).
   hm_stock_last_run.json       (the H&M stock job) -- {"date", "decisions":
                                {offer_id: {"stock", "why"}}}.
 
@@ -31,7 +33,7 @@ Output, account_snapshot.json (gitignored, written atomically):
    "brands": {"M&S"|"H&M"|"Other": {offers, for_sale, live_ids_count,
               stock_up_to_date, price_up_to_date}},
    "total": {same keys},
-   "up_to_date": {"hours": 24, "runs": {stock_ms, price_ms, stock_hm}},
+   "up_to_date": {"hours": 24, "runs": {stock_ms, price_ms, stock_hm, price_hm}},
    "notes": {"stock_up_to_date": {brand: text}, "price_up_to_date": {brand: text}},
    "warehouses": {label: {skus, by_brand: {brand: n}, price_count,
                           avg_price, min_price, max_price}} | null,
@@ -47,8 +49,17 @@ Output, account_snapshot.json (gitignored, written atomically):
   H&M stock: hm_stock_last_run.json's date within 24h -> number of live H&M
              offer_ids with a numeric "stock" in its decisions.
   M&S price: newest price_update_history line whose finished_at is within 24h
-             -> min(pushed_ok, M&S live).
-  H&M/Other price and Other stock: 0, because there is no such run (see
+             and that has an M&S count -> min(count, M&S live). The count is
+             by_brand["M&S"]["pushed_ok"] when the line has by_brand (a line
+             whose by_brand lacks M&S -- M&S skipped -- has no M&S count),
+             else the top-level pushed_ok (older, M&S-only lines; newer
+             top-level pushed_ok is the total over every pushed brand).
+  H&M price: the same rule with by_brand["H&M"]["pushed_ok"] -> min(count,
+             H&M live). Older lines (no by_brand), lines without
+             by_brand["H&M"] and lines with hm_pushed false have no H&M
+             count; none in the window -> 0 with a note
+             ("prices not pushed in the last 24h").
+  Other price and Other stock: 0, because there is no such run (see
   "notes"). Total = sum of the brands. A missing/corrupt source gives null
   (unknown); a readable source with no run inside the window gives 0. The
   jsonl files are read from their tail only; bad lines are skipped. A
@@ -98,6 +109,7 @@ UP_TO_DATE_HOURS = 24
 JSONL_TAIL_BYTES = 2_000_000
 NO_PRICE_RUN = "no price run"
 NO_STOCK_RUN = "no stock run"
+HM_PRICE_NOT_PUSHED = "prices not pushed in the last 24h"
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -214,12 +226,14 @@ def is_up_to_date(when, now, hours=UP_TO_DATE_HOURS):
 
 def newest_run_in_window(records, ok_key, now, hours=UP_TO_DATE_HOURS):
     """{finished_at, ok} of the newest line with finished_at inside the window
-    and a non-negative integer ok_key, else None. Bad lines are skipped."""
+    and a non-negative integer ok_key, else None. Bad lines are skipped.
+    ok_key is a key name or a function(record) -> count | None."""
+    get_ok = ok_key if callable(ok_key) else (lambda r: r.get(ok_key))
     best, best_t = None, None
     for r in records or ():
         if not isinstance(r, dict):
             continue
-        n = r.get(ok_key)
+        n = get_ok(r)
         when = r.get("finished_at")
         if not _is_count(n) or n < 0 or not is_up_to_date(when, now, hours):
             continue
@@ -227,6 +241,23 @@ def newest_run_in_window(records, ok_key, now, hours=UP_TO_DATE_HOURS):
         if best_t is None or t >= best_t:
             best, best_t = {"finished_at": when, "ok": n}, t
     return best
+
+
+def price_pushed_ok(record, brand):
+    """The brand's pushed_ok in one price_update_history line, or None.
+
+    Newer lines carry by_brand: {"M&S"|"H&M": {"pushed_ok", ...}}, and their
+    top-level pushed_ok is the total over every pushed brand. A brand missing
+    from by_brand (skipped, or H&M not pushed) -> None: that run didn't update
+    its prices. Older lines have no by_brand: their top-level pushed_ok is
+    M&S only, and they never pushed H&M."""
+    by_brand = record.get("by_brand")
+    if isinstance(by_brand, dict):
+        if brand == "H&M" and record.get("hm_pushed") is False:
+            return None
+        entry = by_brand.get(brand)
+        return entry.get("pushed_ok") if isinstance(entry, dict) else None
+    return record.get("pushed_ok") if brand == "M&S" else None
 
 
 def warehouse_label(wid):
@@ -389,9 +420,10 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
     if ms_live is None:
         ms_live = brands["M&S"]["live_ids_count"]
 
-    runs = {"stock_ms": None, "price_ms": None, "stock_hm": None}
+    runs = {"stock_ms": None, "price_ms": None, "stock_hm": None, "price_hm": None}
     for key, hist, ok_key, field in (("stock_ms", stock_hist, "products_pushed_ok", "stock_up_to_date"),
-                                     ("price_ms", price_hist, "pushed_ok", "price_up_to_date")):
+                                     ("price_ms", price_hist, lambda r: price_pushed_ok(r, "M&S"),
+                                      "price_up_to_date")):
         if hist is None:
             continue  # source missing/corrupt: unknown
         run = newest_run_in_window(hist, ok_key, now)
@@ -418,12 +450,24 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
         brands["H&M"]["stock_up_to_date"] = n
         runs["stock_hm"] = {"date": when if isinstance(when, str) else None, "fresh": fresh, "ok": n}
 
-    # No price run exists for H&M / Other, and no stock run for Other: 0, not a guess.
-    brands["Other"]["stock_up_to_date"] = 0
-    brands["H&M"]["price_up_to_date"] = 0
-    brands["Other"]["price_up_to_date"] = 0
+    # H&M price: the same newest-run-in-window rule over the record's by_brand["H&M"].
     notes = {"stock_up_to_date": {"Other": NO_STOCK_RUN},
-             "price_up_to_date": {"H&M": NO_PRICE_RUN, "Other": NO_PRICE_RUN}}
+             "price_up_to_date": {"Other": NO_PRICE_RUN}}
+    if price_hist is not None:
+        hm_live = brands["H&M"]["offers"]
+        if hm_live is None:
+            hm_live = brands["H&M"]["live_ids_count"]
+        run = newest_run_in_window(price_hist, lambda r: price_pushed_ok(r, "H&M"), now)
+        runs["price_hm"] = run
+        if run is None:
+            brands["H&M"]["price_up_to_date"] = 0
+            notes["price_up_to_date"]["H&M"] = HM_PRICE_NOT_PUSHED
+        elif hm_live is not None:
+            brands["H&M"]["price_up_to_date"] = min(run["ok"], hm_live)
+
+    # No price run exists for Other, and no stock run for Other: 0, not a guess.
+    brands["Other"]["stock_up_to_date"] = 0
+    brands["Other"]["price_up_to_date"] = 0
     for field in ("stock_up_to_date", "price_up_to_date"):
         total[field] = _sum_or_none([brands[b][field] for b in BRANDS])
 

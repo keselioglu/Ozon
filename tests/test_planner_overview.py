@@ -103,7 +103,7 @@ def test_kpi_cards_values_split_and_share():
     price = cards["price_up_to_date"]
     assert price["value"] == "6,419" and price["split"][1] == ("H&M", "0")
     assert price["share"] == "45.5%"
-    assert "H&M: no price run" in price["note"] and "Other: no price run" in price["note"]
+    assert "H&M: prices not pushed in the last 24h" in price["note"] and "Other: no price run" in price["note"]
     assert cards["offers"]["note"] is None
 
 

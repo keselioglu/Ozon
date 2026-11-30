@@ -87,10 +87,19 @@ never in a database.
     `hm_stock_last_run.json`. **24h up-to-date rule** (`UP_TO_DATE_HOURS`):
     M&S stock = the newest `stock_update_history.jsonl` run that finished in
     the last 24h → min(`products_pushed_ok`, M&S live); M&S price = the same
-    with `price_update_history.jsonl` / `pushed_ok`; H&M stock = live H&M
-    offer_ids with a numeric `stock` in `hm_stock_last_run.json` if its
-    `date` is within 24h. H&M/Other price and Other stock are 0 (no such
-    run exists). No run in the window → 0; a missing/corrupt source → null.
+    with `price_update_history.jsonl`, using the line's
+    `by_brand["M&S"]["pushed_ok"]` when it has `by_brand` (newer lines'
+    top-level `pushed_ok` is the all-brand total) and the top-level
+    `pushed_ok` for older M&S-only lines; H&M price = the same newest-run-
+    in-24h rule with `by_brand["H&M"]["pushed_ok"]`, capped at H&M live
+    (no longer always 0). A line without `by_brand["H&M"]`, or with
+    `hm_pushed` false, has no H&M count; none in the window → 0 with the
+    note `notes.price_up_to_date["H&M"]` = "prices not pushed in the last
+    24h". `up_to_date.runs` has `price_ms` and `price_hm`. H&M stock = live
+    H&M offer_ids with a numeric `stock` in `hm_stock_last_run.json` if its
+    `date` is within 24h. Other price and Other stock are 0 (no such run
+    exists, note "no price run" / "no stock run"). No run in the window →
+    0; a missing/corrupt source → null.
     These are approximate (run summaries, not per-SKU stamps). It never
     fails the run: a failure or timeout is an attention line, and the Daily
     tasks tab shows it as a warning. `catalog_status.json` and the two
@@ -144,7 +153,10 @@ tkinter window with three tabs:
   (from the 10:00 report's `overview_metrics.json`, copied in as
   `campaigns` / `sales` / `metrics_built_at`; warning colour past 26h, and
   "No sales/campaign data yet" until it has run), plus "data as of"
-  (warning past 26h) and any source that isn't ok. Products, articles,
+  (warning past 26h) and any source that isn't ok. Each KPI card shows the
+  snapshot's `notes` for it, e.g. "H&M: prices not pushed in the last 24h ·
+  Other: no price run" (H&M price is counted from the H&M part of the price
+  run, see step 15, so it reads 0 until H&M prices are pushed). Products, articles,
   unparsed, sizes and catalog freshness are no longer shown (snapshot v2).
   Its Refresh runs `account_snapshot.py`, which is offline and only writes
   that local file; fresh Ozon numbers arrive with the 10am job.
@@ -299,9 +311,14 @@ SKU stock checked, SKU stock updated. Sources (`TASK_METRIC_KEYS`):
   (`daily_price_update.py`). The "updated" counts come from the record's
   newer `price_changed_ok` / `limit_changed_ok` keys: offers Ozon accepted
   whose price / `min_price` really changed. They are not `pushed_ok`,
-  because every SKU is re-pushed daily. An external dashboard reads
-  `price_update_history.jsonl`, so only add keys there; never rename or
-  remove them.
+  because every SKU is re-pushed daily. Since task #155 each line also has
+  `by_brand` (`{"M&S"|"H&M": {pushed_ok, price_changed_ok,
+  limit_changed_ok, fresh_share, ...}}`, only the brands that were pushed),
+  `skipped_brands` (`{brand: reason}`) and `hm_pushed`; the top-level
+  counters are totals over the pushed brands (`fresh_share` stays the M&S
+  share), and the card's counts are those totals. An external dashboard
+  reads `price_update_history.jsonl`, so only add keys there; never rename
+  or remove them.
 
 A metric that doesn't apply to a task, or one that has no value (e.g. an
 older record), shows `—`. MandsOzon* tasks and unmapped tasks get all `—`.
@@ -426,6 +443,28 @@ re-confirming which behavior is wanted.
 - **R2 cleanup**: once every offer_id of a group is verified, the group's
   generated files are deleted locally AND on R2 (business instruction
   2026-08-27). A group with a failed offer keeps its files for the retry.
+
+## Daily price job: H&M coverage (`daily_price_update.py`)
+
+The 05:00 price job (`run_price_update.bat`, `OzonSales_DailyPriceUpdate`)
+plans M&S and H&M on the same markdown ladder (tasks #154/#155). The H&M
+cost (TRY, the article's lowest current price, the sale price if any) is
+captured by the 02:00 `refresh_hm_stock.py` run (`run_hm_stock_update.bat`)
+from the product pages it already opens, and appended to
+`hm_price_history.jsonl` (same row shape as `price_history.jsonl`; no second
+crawl). Freshness is checked **per brand**: a brand with too few of today's
+costs is skipped (logged, `skipped_brands`) and the other brand still runs;
+M&S skipped → exit 3, an H&M-only skip → exit 0. H&M ladder entries always
+start a fresh 14-day clock: the one-time backdated seeding is M&S only. H&M
+is planned and printed in every run, but on `--apply` it is only pushed
+with `--include-hm`, which is **pending owner approval**:
+`run_price_update.bat` doesn't pass it, so the scheduled job pushes M&S
+only until the owner adds the flag (the first H&M apply moves ~2,900 offers
+from ~1× to 4× cost in one day, which also moves many of them to the
+regular warehouse under the $60 rule). `run_price_update.bat` is untracked
+on the live PC; `python update_price_bat_comments.py` rewrites only its REM
+header to describe this (the commands must stay identical, or it writes
+nothing).
 
 ## Warehouse routing (`warehouse_routing.py`)
 

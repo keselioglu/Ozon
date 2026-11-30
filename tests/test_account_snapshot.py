@@ -148,7 +148,10 @@ def test_up_to_date_counts():
     assert hm["price_up_to_date"] == 0 and other["price_up_to_date"] == 0
     assert other["stock_up_to_date"] == 0
     assert total["stock_up_to_date"] == 5 and total["price_up_to_date"] == 7
-    assert s["notes"]["price_up_to_date"] == {"H&M": "no price run", "Other": "no price run"}
+    assert s["notes"]["price_up_to_date"] == {"H&M": "prices not pushed in the last 24h",
+                                              "Other": "no price run"}
+    assert s["up_to_date"]["runs"]["price_ms"] == {"finished_at": _ago(hours=3), "ok": 100}
+    assert s["up_to_date"]["runs"]["price_hm"] is None
     assert s["up_to_date"]["hours"] == snap_mod.UP_TO_DATE_HOURS == 24
     assert s["up_to_date"]["runs"]["stock_ms"] == {"finished_at": _ago(hours=5), "ok": 4}
     assert s["up_to_date"]["runs"]["stock_hm"]["fresh"] is True
@@ -183,6 +186,77 @@ def test_cap_at_live_count_and_fallback_to_live_ids():
                stock_history=[{"finished_at": _ago(hours=1), "products_pushed_ok": 3}])
     assert s["brands"]["M&S"]["stock_up_to_date"] is None  # can't cap: unknown
 
+
+
+def test_price_old_record_without_by_brand():
+    # Older lines: top-level pushed_ok is M&S only, and H&M was never pushed.
+    s = _build(price_history=[{"finished_at": _ago(hours=2), "pushed_ok": 5}])
+    assert s["brands"]["M&S"]["price_up_to_date"] == 5
+    assert s["brands"]["H&M"]["price_up_to_date"] == 0
+    assert s["notes"]["price_up_to_date"]["H&M"] == snap_mod.HM_PRICE_NOT_PUSHED
+    assert s["up_to_date"]["runs"]["price_hm"] is None
+    assert s["total"]["price_up_to_date"] == 5
+
+
+def test_price_new_record_with_by_brand():
+    # Top-level pushed_ok is the all-brand total; each brand reads its own part.
+    rec = {"finished_at": _ago(hours=2), "pushed_ok": 1003, "hm_pushed": True,
+           "by_brand": {"M&S": {"pushed_ok": 3}, "H&M": {"pushed_ok": 1000}}, "skipped_brands": {}}
+    s = _build(price_history=[rec])
+    assert s["brands"]["M&S"]["price_up_to_date"] == 3      # from by_brand, not the 1003 total
+    assert s["brands"]["H&M"]["price_up_to_date"] == 2      # capped at the 2 live H&M offers
+    assert "H&M" not in s["notes"]["price_up_to_date"]
+    assert s["notes"]["price_up_to_date"]["Other"] == snap_mod.NO_PRICE_RUN
+    assert s["brands"]["Other"]["price_up_to_date"] == 0
+    assert s["up_to_date"]["runs"]["price_hm"] == {"finished_at": _ago(hours=2), "ok": 1000}
+    assert s["total"]["price_up_to_date"] == 5
+    rec2 = dict(rec, by_brand={"M&S": {"pushed_ok": 3}, "H&M": {"pushed_ok": 1}})
+    assert _build(price_history=[rec2])["brands"]["H&M"]["price_up_to_date"] == 1
+
+
+def test_price_new_record_brand_not_pushed():
+    # M&S skipped as stale: the H&M-only total must not count as M&S.
+    rec = {"finished_at": _ago(hours=2), "pushed_ok": 2, "hm_pushed": True,
+           "by_brand": {"H&M": {"pushed_ok": 2}}, "skipped_brands": {"M&S": "stale"}}
+    s = _build(price_history=[rec])
+    assert s["brands"]["M&S"]["price_up_to_date"] == 0
+    assert s["brands"]["H&M"]["price_up_to_date"] == 2
+    # H&M planned but not pushed (no --include-hm): no H&M count.
+    rec = {"finished_at": _ago(hours=2), "pushed_ok": 4, "hm_pushed": False,
+           "by_brand": {"M&S": {"pushed_ok": 4}}, "skipped_brands": {}}
+    s = _build(price_history=[rec])
+    assert s["brands"]["M&S"]["price_up_to_date"] == 4
+    assert s["brands"]["H&M"]["price_up_to_date"] == 0
+    assert s["notes"]["price_up_to_date"]["H&M"] == snap_mod.HM_PRICE_NOT_PUSHED
+    # hm_pushed false wins over a stray by_brand entry.
+    rec["by_brand"] = {"M&S": {"pushed_ok": 4}, "H&M": {"pushed_ok": 9}}
+    assert _build(price_history=[rec])["brands"]["H&M"]["price_up_to_date"] == 0
+
+
+def test_price_stale_record_gives_zero():
+    rec = {"finished_at": _ago(hours=30), "pushed_ok": 6, "hm_pushed": True,
+           "by_brand": {"M&S": {"pushed_ok": 4}, "H&M": {"pushed_ok": 2}}}
+    s = _build(price_history=[rec])
+    assert s["brands"]["M&S"]["price_up_to_date"] == 0
+    assert s["brands"]["H&M"]["price_up_to_date"] == 0
+    assert s["notes"]["price_up_to_date"]["H&M"] == snap_mod.HM_PRICE_NOT_PUSHED
+    assert s["up_to_date"]["runs"]["price_ms"] is None and s["up_to_date"]["runs"]["price_hm"] is None
+    # An older in-window H&M push still counts when the newest run skipped H&M.
+    newer = {"finished_at": _ago(hours=1), "pushed_ok": 4, "hm_pushed": False,
+             "by_brand": {"M&S": {"pushed_ok": 4}}}
+    older = dict(rec, finished_at=_ago(hours=20))
+    s = _build(price_history=[older, newer])
+    assert s["brands"]["M&S"]["price_up_to_date"] == 4
+    assert s["brands"]["H&M"]["price_up_to_date"] == 2
+
+
+def test_price_hm_null_when_source_unknown():
+    s = _build(price_history=None)
+    assert s["brands"]["H&M"]["price_up_to_date"] is None
+    assert "H&M" not in s["notes"]["price_up_to_date"]
+    rec = {"finished_at": _ago(hours=2), "pushed_ok": 2, "by_brand": {"H&M": {"pushed_ok": 2}}}
+    s = _build(cs=None, live=MISSING_LIVE, price_history=[rec])
+    assert s["brands"]["H&M"]["price_up_to_date"] is None  # can't cap: unknown
 
 
 def test_up_to_date_null_vs_zero():
