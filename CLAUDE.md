@@ -239,7 +239,17 @@ tkinter window with three tabs:
 
 The app is read-only toward Ozon: only `/v4/product/info/limit`, plus the
 read-only `catalog_status.py` / `category_inventory.py` snapshots, and the
-upload only runs as `--dry-run`. It only *queries* Task Scheduler; it never
+upload only runs as `--dry-run`. **"Available" up to date** (task #202): the
+New Product Adding tab's Available leaves out what is on Ozon now, from
+`catalog_live_offer_ids.json` + today's `new_items_submitted.json`. Since
+the 10:00 `catalog_status.py` job is retired, that file is saved by the 03:00
+`run_new_products.py` (`live_offer_ids_now()`, a failed save is only logged)
+and by the app's data load (`product_rules.refresh_live_snapshot()`, worker
+thread only) when it is missing, corrupt or older than 6h
+(`LIVE_SNAPSHOT_MAX_AGE_HOURS`): read-only `/v3/product/list` paging via
+`catalog_status.live_offer_ids()`. A failed read keeps the old file. The
+data label shows "on Ozon: N offers (list YYYY-MM-DD HH:MM)", in the
+warning colour past 26h. It only *queries* Task Scheduler; it never
 creates, changes, runs or ends tasks. Keep it that way, including in new
 tabs; uploads belong to the scheduled runs. New tabs plug in through
 `planner_ui.register_tab(name, builder)` (`builder(app, parent_frame)`; tabs

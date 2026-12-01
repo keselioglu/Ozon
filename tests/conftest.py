@@ -35,3 +35,18 @@ def _no_moderation_wait(monkeypatch, tmp_path):
     if not hasattr(run_new_products, "_real_live_offer_ids_now"):
         run_new_products._real_live_offer_ids_now = run_new_products.live_offer_ids_now
     monkeypatch.setattr(run_new_products, "live_offer_ids_now", lambda: None)   # no Ozon paging
+
+
+@pytest.fixture(autouse=True)
+def _no_real_live_ids_snapshot(monkeypatch, tmp_path):
+    """Task #202: live_offer_ids_now() saves catalog_live_offer_ids.json; never the real one."""
+    try:
+        import catalog_status
+        monkeypatch.setattr(catalog_status, "LIVE_IDS_OUT", tmp_path / "catalog_live_offer_ids.json")
+    except Exception:
+        pass
+    try:
+        import run_new_products
+        monkeypatch.setattr(run_new_products, "LIVE_IDS_OUT", tmp_path / "catalog_live_offer_ids.json")
+    except Exception:
+        pass

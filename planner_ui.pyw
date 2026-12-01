@@ -95,7 +95,7 @@ if str(HERE) not in sys.path:
 import daily_plan  # noqa: E402  (pure logic + local JSON; never calls Ozon)
 import new_product_plan  # noqa: E402  (pure logic + local JSON; never calls Ozon)
 import new_sources  # noqa: E402  (offline: local JSON + TASKS.md; never fetches the URL)
-import product_rules  # noqa: E402  (pure logic + local JSON; never calls Ozon)
+import product_rules  # noqa: E402  (pure logic + local JSON; refresh_live_snapshot pages the Ozon product list via catalog_status, worker thread only)
 import task_status  # noqa: E402  (read-only: local JSON + a scheduler query, never changes a task)
 
 INVENTORY_FILE = "category_inventory.json"
@@ -2815,6 +2815,22 @@ PRODUCT_COLUMNS = (("level", "Priority", 70), ("brand", "Brand", 55), ("category
                    ("offers", "Offers", 55))
 
 
+def live_list_text(built, count, err=None, now=None, stale_hours=26):
+    """Task #202: data-label text + colour for the 'already on Ozon' list. Pure, never raises."""
+    now = now or datetime.now()
+    try:
+        dt = product_rules._parse_built(built)
+    except Exception:
+        dt = None
+    when = dt.strftime("%Y-%m-%d %H:%M") if dt else "?"
+    n = f"{count:,}" if isinstance(count, int) else "?"
+    text = f"on Ozon: {n} offers (list {when})"
+    old = dt is None or (now - dt).total_seconds() > stale_hours * 3600
+    if err and old:
+        return f"{text} · on Ozon list not refreshed: {err}", STATUS["warning"]
+    return text, (STATUS["warning"] if old else MUTED)
+
+
 class NewProductRulesTab(_WidgetHelpers):
     """New Product Adding (owner design 2026-11-26): offers per day, min sale price, max cost
     price, a priority per category -> the products the 03:00 job would add with these rules
@@ -2936,6 +2952,13 @@ class NewProductRulesTab(_WidgetHelpers):
     # ---------- data (worker threads) ----------
     def _load_data(self):
         def work():
+            # task #202: the 'on Ozon' list behind Available is refreshed here (read-only
+            # product list via catalog_status, only when older than 6h), never on the Tk thread
+            try:
+                ids, built, live_err = product_rules.refresh_live_snapshot(str(HERE))
+            except Exception as e:
+                ids, built, live_err = None, None, f"{type(e).__name__}: {e}"
+            live = (built, None if ids is None else len(ids), live_err)
             try:
                 cands = product_rules.load_candidates(str(HERE), str(HERE / "products.csv"))
             except Exception as e:
@@ -2943,14 +2966,14 @@ class NewProductRulesTab(_WidgetHelpers):
             else:
                 err = None
             q = read_quota()
-            self.app.post(self._data_loaded, cands, q, err)
+            self.app.post(self._data_loaded, cands, q, err, live)
         threading.Thread(target=work, daemon=True).start()
 
     def _periodic_reload(self):
         self._load_data()
         self.app.root.after(15 * 60_000, self._periodic_reload)
 
-    def _data_loaded(self, cands, quota, err):
+    def _data_loaded(self, cands, quota, err, live=None):
         self.candidates, self.quota = cands, quota
         inv = load_json(HERE / HM_INVENTORY_FILE, {}) or {}
         hm_when = _text(inv.get("walked_at"))[:16].replace("T", " ") or "?"
@@ -2959,8 +2982,10 @@ class NewProductRulesTab(_WidgetHelpers):
         except OSError:
             ms_when = "?"
         n_ms = sum(1 for c in cands if c["brand"] == MS)
+        text, fg = live_list_text(*(live or (None, None, None)))
         self.data_label.configure(text=(f"product data: {n_ms:,} M&S (crawl {ms_when}) · {len(cands) - n_ms:,} H&M "
-                                        f"(site read {hm_when})") if not err else f"product data failed: {err}")
+                                        f"(site read {hm_when}) · {text}") if not err
+                                  else f"product data failed: {err}", fg=fg if not err else STATUS["critical"])
         self.replan()
 
     # ---------- plan ----------

@@ -318,6 +318,62 @@ def build_plan(rules, candidates):
             "allocation": {cat: used.get(cat, 0) for cat in order if used.get(cat, 0)}}
 
 
+LIVE_SNAPSHOT_FILE = "catalog_live_offer_ids.json"
+LIVE_SNAPSHOT_MAX_AGE_HOURS = 6
+
+
+def _parse_built(built):
+    """'built' ISO text -> naive local datetime, or None."""
+    try:
+        dt = datetime.fromisoformat(str(built))
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt
+
+
+def _read_live_snapshot(repo):
+    """-> (offer_ids or None, built or None); None ids when missing/corrupt."""
+    try:
+        with open(os.path.join(repo, LIVE_SNAPSHOT_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+        ids = data.get("offer_ids")
+        if not isinstance(ids, list):
+            return None, None
+        return ids, data.get("built")
+    except (OSError, ValueError, AttributeError):
+        return None, None
+
+
+def live_snapshot_info(repo="."):
+    """-> (built_iso or None, count or None) of catalog_live_offer_ids.json, for display."""
+    ids, built = _read_live_snapshot(repo)
+    return (built, None if ids is None else len(ids))
+
+
+def refresh_live_snapshot(repo=".", max_age_hours=LIVE_SNAPSHOT_MAX_AGE_HOURS, now=None, fetch=None):
+    """Task #202: keep the 'already on Ozon' list behind 'Available' fresh. catalog_status.py (the
+    old 10:00 job, retired 2026-11-30) no longer writes it every day. If the snapshot is missing,
+    corrupt or older than max_age_hours, page Ozon read-only (/v3/product/list via
+    catalog_status.live_offer_ids, or `fetch`) and rewrite it atomically.
+    -> (offer_ids or None, built_iso or None, error or None). Never raises; on a failed read the
+    old file stays as it is and its ids come back with the error."""
+    now = now or datetime.now()
+    ids, built = _read_live_snapshot(repo)
+    dt = _parse_built(built) if ids is not None else None
+    if dt is not None and (now - dt).total_seconds() < max_age_hours * 3600:
+        return ids, built, None
+    try:
+        import catalog_status
+        fresh = list((fetch or catalog_status.live_offer_ids)())
+        new_built = now.isoformat(timespec="seconds")
+        catalog_status.write_live_ids(os.path.join(repo, LIVE_SNAPSHOT_FILE), fresh, new_built)
+        return sorted(fresh), new_built, None
+    except Exception as e:
+        return ids, built, f"{type(e).__name__}: {e}"
+
+
 def load_candidates(repo=".", products_csv="products.csv", live_offer_ids=None):
     """Cached candidates for the plan preview (M&S products.csv + H&M hm_inventory.json), minus
     the products already on Ozon. live_offer_ids: a fresh list from Ozon (the 03:00 job) --
@@ -328,7 +384,7 @@ def load_candidates(repo=".", products_csv="products.csv", live_offer_ids=None):
     live = list(live_offer_ids or [])
     if live_offer_ids is None:
         try:
-            with open(os.path.join(repo, "catalog_live_offer_ids.json"), encoding="utf-8") as f:
+            with open(os.path.join(repo, LIVE_SNAPSHOT_FILE), encoding="utf-8") as f:
                 live = json.load(f).get("offer_ids") or []
         except (OSError, ValueError, AttributeError):
             pass

@@ -77,6 +77,9 @@ def log(msg=""):
 
 # --- 1. what is left to create today -------------------------------------------------------
 
+LIVE_IDS_OUT = None   # None = catalog_status.LIVE_IDS_OUT (repo-root catalog_live_offer_ids.json)
+
+
 def live_offer_ids_now():
     """Every offer on Ozon now (read-only paging), so the plan does not count products uploaded
     since the cached files were built. None if Ozon can't be read (the cached files are used)."""
@@ -84,10 +87,18 @@ def live_offer_ids_now():
         from catalog_status import live_offer_ids
         ids = live_offer_ids()
         log(f"Ozon: {len(ids)} offer(s) on the account (left out of the plan)")
-        return ids
     except Exception as e:
         log(f"Ozon offer list not read ({e}) -- plan uses the cached list")
         return None
+    # task #202: save it, so the app's 'Available' number counts today's account (the old 10:00
+    # catalog_status.py job that wrote this file is retired). Never changes the result.
+    try:
+        import catalog_status
+        catalog_status.write_live_ids(LIVE_IDS_OUT or catalog_status.LIVE_IDS_OUT, ids,
+                                      datetime.now().isoformat(timespec="seconds"))
+    except Exception as e:
+        log(f"! live id snapshot not saved: {e}")
+    return ids
 
 
 def targets_for_today(today, test_products=None, test_offers=None):
