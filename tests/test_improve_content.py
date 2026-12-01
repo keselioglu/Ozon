@@ -445,3 +445,34 @@ def test_no_media_actions_without_usable_host_and_r2dev_links_count_as_missing()
     assert ic.r2_object_missing("https://pub-x.r2.dev/videos/a/video.mp4") is True
     assert ic.r2_object_missing("https://example.com/video.mp4") is False
     assert ic.r2_object_missing(None) is False
+
+
+def test_only_keeps_just_the_named_actions(env, monkeypatch):
+    api = FakeOzon()
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    stats = ic.run(env["args"]("--only", "rich"), api_call=api, today=TODAY, products_rows=ROWS)
+    assert len(env["calls"]["push"]) == 3
+    for item in env["calls"]["push"]:
+        ids = {a["id"] for a in item["attributes"]}
+        assert cm.ATTR_RICH_CONTENT in ids and cm.ATTR_VIDEO_LINK not in ids and cm.ATTR_SIZE_TABLE not in ids
+    assert env["calls"]["crops"] == 0 and env["calls"]["video"] == 0
+    assert stats["rich"] == 3 and stats["photos"] == 0 and stats["video"] == 0
+
+
+def test_only_rejects_unknown_action():
+    with pytest.raises(SystemExit):
+        ic.parse_args(["--only", "descriptions"])
+
+
+def test_limit_offers_never_passes_the_cap(env, monkeypatch):
+    api = FakeOzon()
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    ic.run(env["args"]("--limit-offers", "2"), api_call=api, today=TODAY, products_rows=ROWS)
+    assert [p["offer_id"] for p in env["calls"]["push"]] == ["MS-T1-BLACK-40", "MS-T1-BLACK-42"]
+
+
+def test_limit_offers_skips_a_group_that_would_pass_it(env, monkeypatch):
+    api = FakeOzon()
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    ic.run(env["args"]("--limit-offers", "1"), api_call=api, today=TODAY, products_rows=ROWS)
+    assert [p["offer_id"] for p in env["calls"]["push"]] == ["MS-T2-RED-40"]

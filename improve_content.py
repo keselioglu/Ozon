@@ -683,9 +683,12 @@ def process_group(group, ctx):
     records = cm.fetch_attributes(offer_ids, api_call=api_call)
     notes = []
     media = GroupMedia(group, dry_run, notes)
-    group["_size_available"] = bool(media.size_table())
+    only = ctx.get("only")
+    group["_size_available"] = bool(media.size_table()) if not only or "size_table" in only else False
     group["_media_ok"] = ctx.get("media_ok", True)
     planned = plan_group(group, snapshot, records, ctx["photo_default"], ctx["photo_cap"])
+    if only:  # --only: keep just those actions (e.g. descriptions only)
+        planned = [(o, a) for o, a in ((o, {k: v for k, v in a.items() if k in only}) for o, a in planned) if a]
 
     def log_group(status, extra=None):
         if dry_run:
@@ -699,6 +702,11 @@ def process_group(group, ctx):
     if not planned:
         log_group("nothing_to_do")
         return "nothing_to_do"
+
+    cap = ctx.get("offer_cap")
+    if cap is not None and stats["offers"] + stats["failed"] + len(planned) > cap:
+        print(f"  {group['key']}: {len(planned)} offer(s) would pass the --limit-offers {cap} cap -- skipped")
+        return "offer_cap"
 
     budget = ctx["budget"]
     available = budget.available()
@@ -890,11 +898,17 @@ def run(args, api_call=None, today=None, products_rows=None):
         print("Photos/videos OFF: no media host Ozon can download from (set MEDIA_S3_* in .env).")
     ctx = {"media_ok": media_ok, "api_call": api_call, "dry_run": args.dry_run, "snapshot": snapshot, "stats": stats,
            "today": today, "budget": budget, "log_path": args.log,
-           "photo_default": args.photo_target, "photo_cap": MAX_PHOTO_COUNT}
+           "photo_default": args.photo_target, "photo_cap": MAX_PHOTO_COUNT,
+           "only": set(args.only) if args.only else None, "offer_cap": args.limit_offers}
+    if args.only:
+        print(f"Only: {', '.join(sorted(args.only))}")
 
     attempted = 0
     for group in ranked:
         if attempted >= args.limit_groups:
+            break
+        if args.limit_offers is not None and stats["offers"] + stats["failed"] >= args.limit_offers:
+            print(f"Offer limit ({args.limit_offers}) reached -- stopping.")
             break
         if time.monotonic() >= deadline:
             print(f"Time budget ({args.max_minutes} min) reached -- stopping cleanly.")
@@ -933,12 +947,20 @@ def parse_args(argv=None):
                          f"max {MAX_PHOTO_COUNT})")
     ap.add_argument("--update-share", type=float, default=CONTENT_UPDATE_SHARE,
                     help=f"max share of the remaining daily_update quota (default {CONTENT_UPDATE_SHARE})")
+    ap.add_argument("--only", type=lambda v: [x.strip() for x in v.split(",") if x.strip()], default=None,
+                    help=f"comma list of actions to do, others are left alone ({', '.join(ACTION_KEYS)}); "
+                         f"e.g. --only annotation = longer descriptions only")
+    ap.add_argument("--limit-offers", type=int, default=None,
+                    help="max offers pushed (or failed) per run; a group that would pass it is skipped")
     ap.add_argument("--snapshot", default=SNAPSHOT_FILE, help=argparse.SUPPRESS)
     ap.add_argument("--log", default=LOG_FILE, help=argparse.SUPPRESS)
     ap.add_argument("--products", default=PRODUCTS_CSV, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     args.photo_target = max(1, min(args.photo_target, MAX_PHOTO_COUNT))
     args.update_share = max(0.0, min(args.update_share, CONTENT_UPDATE_SHARE))
+    bad = [a for a in (args.only or []) if a not in ACTION_KEYS]
+    if bad:
+        ap.error(f"--only: unknown action(s) {bad}; choose from {', '.join(ACTION_KEYS)}")
     return args
 
 

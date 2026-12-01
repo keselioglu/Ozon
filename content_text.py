@@ -24,6 +24,9 @@ Rules -- a listing that breaks them is rejected:
 - Describe only this product: cut, fabric, details, how and when to wear it, care. Use ONLY facts
   from the material you are given. Never invent fibre percentages, certifications, measurements,
   country of origin or warranty. If a fact isn't given, don't state it; describe style and use instead.
+- Do not name construction details that are not in the material: neckline shape, collar, cuffs,
+  ribbing, hems, pockets, buttons, zips, lining, waistband, straps. If the material doesn't
+  mention one, leave it out.
 - No brand names, no links, no contact details, no calls to action, no other marketplaces, no
   comparisons with other brands.
 Respond with only the description text."""
