@@ -82,6 +82,8 @@ PROTECTED_ATTR_IDS = frozenset({
     4496,   # material
     4191,   # annotation / description
     23171,  # hashtags
+    10097,  # colour name -- variant aspect, source text only (task #223)
+    9533,   # maker size -- variant aspect, source size label only (task #223)
 })
 
 # Filled by content_media.py's generators, not by this filler.

@@ -61,6 +61,15 @@ Rules shared by the jobs (2026-11-30):
 - **One code version per run.** `run_new_products.py` imports all its lazily-used modules at start
   (`PRELOAD`), because this folder is the live install and Dev Manager merges into it. An H&M
   failure (including an import error) never stops the M&S part.
+- **Variant aspects on every new upload** (task #223, after the #197 report: offers sharing one
+  8292 page must differ in an aspect). H&M (`hm_catalog.build_items`) and M&S
+  (`upload_to_ozon.build_ozon_item`) items now also carry colour name **10097** (source colour text
+  as written, e.g. "Koyu kırmızı/Puantiyeli", "DARK GREEN MIX") and maker size **9533** (source size
+  label, e.g. "36/38", "42 (UK 14REG)"), via `variant_aspects.py` (pure; empty/NaN/>100 chars → not
+  set). 8292 stays `HM-<7 digits>` / `mands-<article>`. Both ids are in
+  `content_attributes.PROTECTED_ATTR_IDS`. `run_new_products.py` refuses a product whose
+  `variant_key` (8292, type, colour id, colour name, RU size, maker size) matches an item already
+  built in the same run ("variant clash with an item already built in this run").
 
 ## Daily pipeline (legacy `daily_run.py`, retired 2026-11-30)
 

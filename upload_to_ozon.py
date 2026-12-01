@@ -29,6 +29,7 @@ from ozon_mapping import (
     map_sock_size_to_ozon, resolve_category_and_type, resolve_gender,
 )
 from ozon_translations import BRAND_PREFIX, COLLECTION_ID, WARRANTY_ID, get_translation
+from variant_aspects import colour_name_attribute, maker_size_attribute
 
 ATTR_MATERIAL = 4496
 ATTR_PLANTING_TYPE = 4619
@@ -221,6 +222,9 @@ def build_ozon_item(row, offer_id_suffix=""):
         # dictionary value id equals the type_id itself for both (confirmed
         # live, 2026-09-01).
         attributes.append({"id": ATTR_TYPE, "values": [{"dictionary_value_id": type_id}]})
+    # Task #223 (after #197): colour name (10097) / maker size (9533) are variant aspects --
+    # offers on one 8292 page must differ in one. Source text as written; empty/NaN -> not set.
+    attributes += colour_name_attribute(row.get("color")) + maker_size_attribute(row.get("size_label"))
 
     item = {
         "offer_id": f"{sku}{offer_id_suffix}",

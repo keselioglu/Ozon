@@ -25,6 +25,7 @@ from ozon_mapping import (
     LETTER_TO_RU_SIZE, RU_SIZE_UNIVERSAL_ID, TYPE_ID_SOCKS, _load_color_dict, _load_size_dict,
     hashtag_attribute, resolve_category_and_type,
 )
+from variant_aspects import colour_name_attribute, maker_size_attribute
 
 BRAND_HM_ID = 5097273          # Ozon brand dictionary "H&M" (as on the live H&M listings)
 BRAND_PREFIX = "H&M "
@@ -195,6 +196,8 @@ def build_items(rec, detail, translation, usd_rate, dims):
             attrs.append({"id": ATTR_PLANTING_TYPE, "values": [{"dictionary_value_id": translation["planting_type_id"]}]})
         if rec["category_id"] == CATEGORY_ID_CLOTHING:
             attrs.append({"id": ATTR_TYPE, "values": [{"dictionary_value_id": rec["type_id"]}]})
+        # Task #223: colour name / maker size are variant aspects -> the H&M text as written.
+        attrs += colour_name_attribute(rec.get("color_name")) + maker_size_attribute(s.get("name"))
         items.append({
             "offer_id": offer_id(rec["article"], s["token"]),
             "name": BRAND_PREFIX + translation["name"],

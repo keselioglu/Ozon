@@ -96,3 +96,22 @@ def test_build_items_offer_ids_and_attributes():
     assert attrs[31] == {"dictionary_value_id": hc.BRAND_HM_ID}
     assert attrs[8292] == {"value": "HM-1375249"}
     assert hc.build_items(rec, {"variation": {"images": []}}, tr, 0.083, {"weight": 1, "depth": 1, "width": 1, "height": 1}) == []
+    # task #223: colour name (10097) / maker size (9533) = the H&M text as written
+    assert attrs[10097] == {"value": "Siyah"} and attrs[9533] == {"value": "XS"}
+
+
+def test_build_items_colour_name_and_maker_size(monkeypatch):
+    # task #223, acceptance (2): full H&M colour text in 10097, size name in 9533, 8292 unchanged
+    rec = hc.summarize_hit(_hit(articleCode="1346497012", productColor={"colorName": "Koyu kırmızı/Puantiyeli"},
+                                sizes=[{"name": "L", "stock": 2}]))
+    assert rec["ozon_color"] == "deep red"
+    monkeypatch.setattr(hc, "_load_color_dict", lambda: {"deep red": 5})
+    detail = {"variation": {"images": [{"baseUrl": "https://image.hm.com/a.jpg"}]}}
+    tr = {"name": "Платье", "description": "Описание", "care_text": "Уход", "material_composition": "Хлопок",
+          "hashtags": "#a"}
+    items = hc.build_items(rec, detail, tr, 0.083, {"weight": 100, "depth": 15, "width": 12, "height": 2})
+    assert [i["offer_id"] for i in items] == ["HM-1346497012-L"]
+    attrs = {a["id"]: a for a in items[0]["attributes"]}
+    assert attrs[10097] == {"id": 10097, "complex_id": 0, "values": [{"value": "Koyu kırmızı/Puantiyeli"}]}
+    assert attrs[9533]["values"] == [{"value": "L"}]
+    assert attrs[8292]["values"] == [{"value": "HM-1346497"}]

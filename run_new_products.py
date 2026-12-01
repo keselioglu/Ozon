@@ -401,6 +401,7 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
     -> (chosen, spares), both lists of (brand, label, items, source)."""
     import hm_catalog as hc
     import upload_to_ozon as u
+    import variant_aspects as va
     from upload_to_ozon import find_existing_offer_ids
     total_left = remaining["total"]
     reserve_left = daily_plan.reserve_for(remaining.get("plan_total") or remaining["total"])
@@ -420,6 +421,7 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
     chosen, spares, skipped = [], [], Counter()
     later, overflow = [], []   # not built yet / built but too big for its category's share
     built_ids = set()
+    built_variants = set()   # variant_aspects.variant_key of every item built in this run
 
     def build(brand, label, p):
         """-> (entry, None) or (None, reason)."""
@@ -448,7 +450,11 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
         # -> the same offer_id was built twice, sent twice and counted twice.
         if built_ids.intersection(ids):
             return None, "same offer_id already built in this run (product on another page)"
+        # Task #223 (after #197): same 8292 page + same colour/size aspects -> Ozon flags the clash.
+        if va.find_clash(items, built_variants):
+            return None, "variant clash with an item already built in this run"
         built_ids.update(ids)
+        built_variants.update(va.keys_for(items))
         return (brand, label, items, p.get("url") or p.get("rec", {}).get("article")), None
 
     for brand, label, products in queues:
@@ -917,7 +923,8 @@ def rejected_after_import(offer_ids):
 # swapped refresh_hm_stock.py under the running job; it then failed to import against the
 # already-loaded old margin_pricing.py.
 PRELOAD = ("margin_pricing", "ozon_client", "upload_to_ozon", "catalog_status", "warehouse_routing",
-           "ozon_translations", "refresh_hm_stock", "hm_site", "hm_chrome_lock", "auto_translate")
+           "ozon_translations", "refresh_hm_stock", "hm_site", "hm_chrome_lock", "auto_translate",
+           "variant_aspects")
 
 
 def preload_modules(names=PRELOAD):
