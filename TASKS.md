@@ -29,6 +29,12 @@ How this works: add new tasks under **Todo**. When we start one, it moves to **I
     B) fill 10097 colour name (H&M 199, M&S 345 offers) + 9533 maker size (H&M 128, M&S 361) and put
     8292 back; C) remove the 565 later duplicates (all for sale now); D) guard future uploads
     (184 H&M candidate colour groups / 92 sock articles would clash). Recommended: B + D.
+- #224 (owner choice B): `fix_variant_conflicts.py` built, **dry run only** (2026-12-01, 18,067 offers read;
+  nothing changed on Ozon). Planned: H&M 10097 fills 323, 9533 fills 148, 8292 restores 122, needs_owner 60,
+  missing source 23, generic/other not covered 50; M&S 10097 fills 569, 9533 fills 361, 8292 restores 399,
+  needs_owner 8, missing source 14, generic/other not covered 29. HM-1346497: 10097 on all 12 offers,
+  8292 back to HM-1346497 on 012-L / 012-XL. Pilot (owner or a later run, check the import result and
+  the offers' errors first): `python fix_variant_conflicts.py --apply --only HM-1346497006-L`
 
 ---
 

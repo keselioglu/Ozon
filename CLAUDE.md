@@ -573,6 +573,34 @@ stock) — **`save_warehouse_assignments()` must merge into the existing file,
 never overwrite** (different daily scripts call it with different-sized
 subsets of the catalog; overwriting caused an earlier data-loss bug).
 
+## Variant clashes (task #197, owner choice B + D)
+
+Offers with the same 8292 ("Merge on One PDP") share one product page and must differ in at least
+one aspect attribute (colour 10096, RU size 4295, colour name 10097, maker size 9533). When they
+don't, Ozon warns `double_without_merger_offer`, keeps the later offer for sale on its own page and
+rewrites its 8292 to `<group>_<offer_id>`. `variant_conflicts_report.py` (#197) is the read-only
+report. The owner chose **D** (new uploads always carry 10097/9533, task #223, see "Current daily
+jobs") and **B**: `fix_variant_conflicts.py` (task #224, not scheduled, no `.bat`) backfills the
+existing clashes.
+- Per merge group (split values mapped back to `<group>`): colour clash → 10097 on every offer of
+  the group from the source colour text; size clash (socks "universal") → 9533 from the source size
+  label. Generic groups (SET1...) and mixed groups are skipped and reported. An existing non-empty
+  10097/9533 is never overwritten (reported if it differs). Only filled where Ozon marks the
+  attribute `is_aspect` and free text (`dictionary_id == 0`) for that type.
+- Re-check: an offer whose variant tuple is still not unique is `needs_owner` (no change, no 8292
+  restore); a split offer whose tuple is unique gets 8292 = `<group>` back.
+- Sources only (missing → reported): H&M `hm_inventory.json` candidates (`color_name`, the size
+  `name` matching the offer_id token; letter tokens as is); M&S `products.csv` rows with
+  `upload_to_ozon.build_sku(article, color, EU token) == offer_id` (`color`, `size_label`). A locked
+  products.csv stops only the M&S part. Text goes through `variant_aspects`, same as uploads.
+- Dry run by default → `variant_fix_report.json` / `.txt` (per-brand counts + the HM-1346497 group
+  before/after). `--apply` re-imports each changed offer once via `/v3/product/import`
+  (`fix_product_errors.build_item(live record, live price)` + only 10097/9533/8292), batches of 100,
+  ≤50% of the remaining `daily_update` re-checked per batch (the rest waits), logged with before
+  values and task_id to `variant_fix_log.jsonl` (undo = re-import the before values). `--only
+  OFFER_ID` (expands to its merge group) and `--limit-groups N` for pilots. Idempotent. It uses no
+  other write endpoint (a test checks this).
+
 ## Color-based duplicate prevention (`color_dedup.py`)
 
 Business rule: if a product's color is clearly different from what's already

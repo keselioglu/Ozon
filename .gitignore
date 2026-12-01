@@ -78,3 +78,7 @@ fix_product_errors_daily_*.log
 # variant_conflicts_report.py (task #197) read-only report
 variant_conflicts_report.json
 variant_conflicts_report.txt
+# fix_variant_conflicts.py (task #224) report + undo log
+variant_fix_report.json
+variant_fix_report.txt
+variant_fix_log.jsonl
