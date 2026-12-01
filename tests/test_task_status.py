@@ -400,3 +400,41 @@ def test_collect_status_includes_task_metrics(tmp_path, monkeypatch):
     st = ts.collect_status(NOW, repo_dir=tmp_path, run_schtasks=False)
     assert st["task_metrics"]["hm_stock"]["sku_stock_checked"] == 1800
     assert any("stock_update_history.jsonl" in e for e in st["errors"])
+
+
+def test_task_metrics_stock_examples_cleaned(tmp_path):
+    examples = [
+        {"offer_id": "MS-1-42", "sku": 111, "url": "https://www.marksandspencer.com.tr/p/x",
+         "stock_before": 5, "stock_after": 0},
+        {"offer_id": "MS-2-M", "sku": None, "url": "javascript:alert(1)",
+         "stock_before": None, "stock_after": "lots"},
+        "not a dict",
+        {"offer_id": "MS-3-S", "sku": "222", "url": 7, "stock_before": 0, "stock_after": 20},
+        {"offer_id": "MS-4-L", "sku": 333, "url": "http://x.example/a", "stock_before": 1,
+         "stock_after": 2},
+    ]
+    _jsonl(tmp_path / "stock_update_history.jsonl", dict(MS_REC, examples=examples))
+    _jsonl(tmp_path / "hm_stock_update_history.jsonl",
+           dict(HM_REC, examples=[{"offer_id": "HM-9", "sku": 9,
+                                   "url": "https://www2.hm.com/tr_tr/productpage.1.html",
+                                   "stock_before": 1, "stock_after": 5}]))
+    m, errors = ts.load_task_metrics(tmp_path)
+    assert errors == []
+    ms = m["ms_stock"]["examples"]
+    assert len(ms) == 3
+    assert ms[0] == {"offer_id": "MS-1-42", "sku": 111,
+                     "url": "https://www.marksandspencer.com.tr/p/x",
+                     "stock_before": 5, "stock_after": 0}
+    assert ms[1] == {"offer_id": "MS-2-M", "sku": None, "url": None,
+                     "stock_before": None, "stock_after": None}
+    assert ms[2]["offer_id"] == "MS-3-S" and ms[2]["sku"] == "222" and ms[2]["url"] is None
+    assert m["hm_stock"]["examples"][0]["url"].startswith("https://www2.hm.com/")
+
+
+def test_task_metrics_stock_examples_old_and_garbage(tmp_path):
+    _jsonl(tmp_path / "stock_update_history.jsonl", MS_REC)
+    _jsonl(tmp_path / "hm_stock_update_history.jsonl", dict(HM_REC, examples="bad"))
+    m, _ = ts.load_task_metrics(tmp_path)
+    assert m["ms_stock"]["examples"] == [] and m["hm_stock"]["examples"] == []
+    for bad in (None, 5, {"a": 1}, [1, "x", None]):
+        assert ts._clean_examples(bad) == []

@@ -652,3 +652,55 @@ def test_sections_garbage_status(status):
     assert isinstance(secs, list)
     for s in secs:
         assert len(s["metrics"]) == len(_labels_for(s))
+
+
+# --- stock examples panel (task #201) ------------------------------------------------
+
+EXAMPLES = [
+    {"offer_id": "MS-1-42", "sku": 1234567, "stock_before": 5, "stock_after": 0,
+     "url": "https://www.marksandspencer.com.tr/tr-tr/some-very-long-product-name-that-goes-on-p-123456"},
+    {"offer_id": "MS-2-M", "sku": None, "url": None, "stock_before": None, "stock_after": 2000},
+]
+
+
+def test_build_stock_examples_formats_rows():
+    rows = ui.build_stock_examples({"examples": EXAMPLES})
+    assert rows[0]["sku_text"] == "1234567"
+    assert rows[0]["url"] == EXAMPLES[0]["url"]
+    assert len(rows[0]["url_text"]) <= ui.URL_TEXT_MAX
+    assert rows[0]["url_text"].endswith("p-123456") and "://" not in rows[0]["url_text"]
+    assert (rows[0]["last_text"], rows[0]["current_text"]) == ("5", "0")
+    assert rows[1] == {"sku_text": "MS-2-M", "url": None, "url_text": "—",
+                       "last_text": "—", "current_text": "2,000"}
+    short = ui.build_stock_examples({"examples": [
+        {"offer_id": "HM-1", "sku": 9, "url": "https://www2.hm.com/tr_tr/productpage.1.html",
+         "stock_before": 1, "stock_after": 5}]})[0]
+    assert short["url_text"] == "productpage.1.html"
+
+
+@pytest.mark.parametrize("bad", [None, "x", 5, [], [1, 2], {"examples": "x"},
+                                 {"examples": [None, "a", 3]}, {"examples": None}])
+def test_build_stock_examples_never_raises(bad):
+    assert ui.build_stock_examples(bad) == []
+
+
+def test_build_stock_examples_missing_everything_is_dash():
+    row = ui.build_stock_examples({"examples": [{"url": "ftp://x"}]})[0]
+    assert row == {"sku_text": "—", "url": None, "url_text": "—", "last_text": "—",
+                   "current_text": "—"}
+
+
+def test_sections_examples_only_on_stock_cards():
+    m = dict(METRICS, ms_stock=dict(METRICS["ms_stock"], examples=EXAMPLES),
+             hm_stock=dict(METRICS["hm_stock"], examples=EXAMPLES[:1]),
+             price=dict(METRICS["price"], examples=EXAMPLES))
+    secs = {s["task_name"]: s for s in ui.build_task_sections(_section_status(m), now=NOW)}
+    assert len(secs["OzonSales_DailyStockUpdate"]["examples"]) == 2
+    assert len(secs["OzonSales_DailyHMStockUpdate"]["examples"]) == 1
+    assert secs["OzonSales_DailyStockUpdate"]["examples_title"] == "3 random stock updates (2026-11-25)"
+    assert secs["OzonSales_DailyPriceUpdate"]["examples"] == []
+    assert secs["MandsOzonDailyRun"]["examples"] == []
+    assert secs["OzonSales_DailyPriceUpdate"]["examples_title"] == ""
+    # no examples key (older records) -> [] but still a stock-card title
+    secs = ui.build_task_sections(_section_status(METRICS), now=NOW)
+    assert secs[0]["examples"] == [] and secs[0]["examples_title"].startswith("3 random")

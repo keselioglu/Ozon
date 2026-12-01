@@ -897,11 +897,62 @@ def new_products_metrics(panel):
     return metrics, note, ("muted" if split else "warning")
 
 
+# task_metrics keys whose cards show the "examples" side panel (task #201).
+STOCK_EXAMPLE_KEYS = ("ms_stock", "hm_stock")
+STOCK_EXAMPLES_TITLE = "3 random stock updates"
+STOCK_EXAMPLES_EMPTY = "no stock changes recorded in the latest run"
+STOCK_EXAMPLE_COLUMNS = ("SKU", "URL", "Last stock in Ozon", "Current stock in Ozon")
+URL_TEXT_MAX = 45
+
+
+def _short_url(url):
+    """Display text for a product URL: the path tail, at most URL_TEXT_MAX chars."""
+    text = _text(url)
+    if not text:
+        return DASH
+    body = text.split("://", 1)[-1].split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    parts = [p for p in body.split("/") if p]
+    tail = parts[-1] if len(parts) > 1 else (parts[0] if parts else text)
+    if len(tail) > URL_TEXT_MAX:
+        tail = "…" + tail[-(URL_TEXT_MAX - 1):]
+    return tail
+
+
+def build_stock_examples(entry):
+    """task_metrics entry -> [{sku_text, url, url_text, last_text, current_text}] for the
+    stock cards' examples panel. sku_text is the Ozon SKU, else the offer_id; missing
+    values show DASH. Pure, Tk-free, never raises."""
+    try:
+        items = _as_dict(entry).get("examples")
+        if not isinstance(items, list):
+            return []
+        rows = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            sku = _text(item.get("sku"))
+            url = item.get("url")
+            url = url.strip() if isinstance(url, str) and url.strip().lower().startswith(
+                ("http://", "https://")) else None
+            rows.append({
+                "sku_text": sku or _text(item.get("offer_id")) or DASH,
+                "url": url,
+                "url_text": _short_url(url) if url else DASH,
+                "last_text": fmt_num(item.get("stock_before")),
+                "current_text": fmt_num(item.get("stock_after")),
+            })
+        return rows
+    except Exception:
+        return []
+
+
 def build_task_sections(status, now=None):
     """One section per status['tasks'] entry (build_task_rows order):
     {title, task_name, next_run, last_run, result, level,
-     metrics: [(label, value_text, level)], note}. The MS / H&M stock cards
-    get the three TASK_SECTION_FIELDS stock metrics, every other card six.
+     metrics: [(label, value_text, level)], note, examples, examples_title}. The
+    MS / H&M stock cards get the three TASK_SECTION_FIELDS stock metrics, every
+    other card six; only they get `examples` (build_stock_examples) and an
+    examples_title, every other card [] / "".
     Pure, never raises."""
     try:
         st = _as_dict(status)
@@ -938,6 +989,10 @@ def build_task_sections(status, now=None):
                 "metrics": metrics,
                 "note": note,
                 "note_level": note_level,
+                "examples": build_stock_examples(entry) if key in STOCK_EXAMPLE_KEYS else [],
+                "examples_title": (STOCK_EXAMPLES_TITLE + (f" ({_metric_date(key, entry)})"
+                                                           if entry and _metric_date(key, entry) else "")
+                                   if key in STOCK_EXAMPLE_KEYS else ""),
             })
         return sections
     except Exception:
@@ -1538,8 +1593,12 @@ class DailyTasksTab(_WidgetHelpers):
             self.label(card, sec["title"], 11, level_color(sec["level"]), True).pack(anchor="w")
             self.label(card, f"next run {sec['next_run']} · last run {sec['last_run']} · "
                              f"result {sec['result']}", 9, MUTED).pack(anchor="w", pady=(2, 0))
-            grid = self.tk.Frame(card, bg=CARD)
-            grid.pack(fill="x", pady=(4, 0))
+            body = self.tk.Frame(card, bg=CARD)
+            body.pack(fill="x", pady=(4, 0))
+            grid = self.tk.Frame(body, bg=CARD)
+            grid.pack(side="left", anchor="nw")
+            if sec.get("examples_title"):
+                self._render_examples(body, sec)
             for i, (lbl, value, level) in enumerate(sec["metrics"]):
                 r, c = divmod(i, 3)
                 self.label(grid, lbl, 8, MUTED).grid(row=r * 2, column=c, sticky="w", padx=(0, 24))
@@ -1549,6 +1608,39 @@ class DailyTasksTab(_WidgetHelpers):
                 self.label(card, sec["note"], 9, level_color(sec.get("note_level") or "warning")
                            ).pack(anchor="w", pady=(4, 0))
         self.sections_canvas.yview_moveto(0)
+
+    def _render_examples(self, parent, sec):
+        """Stock cards' side panel: up to 3 example rows (UI thread only, no network)."""
+        box = self.tk.Frame(parent, bg=CARD)
+        box.pack(side="right", anchor="ne", padx=(16, 0))
+        self.label(box, sec["examples_title"], 8, MUTED).grid(
+            row=0, column=0, columnspan=len(STOCK_EXAMPLE_COLUMNS), sticky="w")
+        rows = sec.get("examples") or []
+        if not rows:
+            self.label(box, STOCK_EXAMPLES_EMPTY, 9, MUTED).grid(
+                row=1, column=0, columnspan=len(STOCK_EXAMPLE_COLUMNS), sticky="w", pady=(2, 0))
+            return
+        for c, head in enumerate(STOCK_EXAMPLE_COLUMNS):
+            self.label(box, head, 8, MUTED, True).grid(row=1, column=c, sticky="w", padx=(0, 12))
+        for r, ex in enumerate(rows, start=2):
+            self.label(box, ex["sku_text"], 9).grid(row=r, column=0, sticky="w", padx=(0, 12))
+            if ex.get("url"):
+                link = self.tk.Label(box, text=ex["url_text"], bg=CARD, fg=STATUS["running"],
+                                     font=(FONT, 9, "underline"), cursor="hand2", anchor="w")
+                link.bind("<Button-1>", lambda e, u=ex["url"]: self._open_url(u))
+            else:
+                link = self.label(box, ex["url_text"], 9, MUTED)
+            link.grid(row=r, column=1, sticky="w", padx=(0, 12))
+            self.label(box, ex["last_text"], 9).grid(row=r, column=2, sticky="w", padx=(0, 12))
+            self.label(box, ex["current_text"], 9).grid(row=r, column=3, sticky="w", padx=(0, 12))
+
+    @staticmethod
+    def _open_url(url):
+        try:
+            import webbrowser
+            webbrowser.open(url)
+        except Exception as e:
+            print(f"could not open {url}: {e}")
 
     # ---------- refresh (worker thread -> app.post -> UI thread) ----------
     def _cancel_timer(self):

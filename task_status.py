@@ -436,6 +436,43 @@ def _num(value):
     return value
 
 
+STOCK_EXAMPLES_MAX = 3
+
+
+def _clean_url(value):
+    if isinstance(value, str) and value.strip().lower().startswith(("http://", "https://")):
+        return value.strip()
+    return None
+
+
+def _clean_examples(value):
+    """Run-history `examples` (task #200) -> at most STOCK_EXAMPLES_MAX cleaned dicts
+    {offer_id, sku, url, stock_before, stock_after}. Anything else -> []. Never raises."""
+    try:
+        if not isinstance(value, list):
+            return []
+        out = []
+        for item in value:
+            if len(out) >= STOCK_EXAMPLES_MAX:
+                break
+            if not isinstance(item, dict):
+                continue
+            oid = item.get("offer_id")
+            sku = item.get("sku")
+            if isinstance(sku, bool) or not isinstance(sku, (int, str)) or sku in ("", 0):
+                sku = None
+            out.append({
+                "offer_id": oid.strip() if isinstance(oid, str) else "",
+                "sku": sku,
+                "url": _clean_url(item.get("url")),
+                "stock_before": _num(item.get("stock_before")),
+                "stock_after": _num(item.get("stock_after")),
+            })
+        return out
+    except Exception:
+        return []
+
+
 def _blank_metrics():
     return {k: None for k in TASK_METRIC_FIELDS}
 
@@ -452,6 +489,7 @@ def _ms_stock_metrics(rec):
         m["sku_stock_updated"] = inc + dec if inc is not None and dec is not None else None
     m["pages_failed"] = _num(rec.get("pages_failed"))
     m["products_pushed_ok"] = _num(rec.get("products_pushed_ok"))
+    m["examples"] = _clean_examples(rec.get("examples"))
     return m
 
 
@@ -462,6 +500,7 @@ def _hm_stock_metrics(rec):
     m["urls_checked"] = _num(rec.get("products_read"))
     m["sku_stock_checked"] = _num(rec.get("offers_live"))
     m["sku_stock_updated"] = _num(rec.get("stock_changed"))
+    m["examples"] = _clean_examples(rec.get("examples"))
     return m
 
 
