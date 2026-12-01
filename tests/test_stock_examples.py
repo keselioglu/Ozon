@@ -93,3 +93,44 @@ def test_hm_examples_url_format_and_sku(monkeypatch):
     assert rh.build_hm_examples(before, stock_map, parsed, [{"offer_id": "HM-1185566013-S"}]) == []
     assert rh.build_hm_examples(None, stock_map, parsed, []) == []
     assert rh.build_hm_examples(before, stock_map, None, []) == []
+
+
+def test_ms_main_writes_history_line_with_examples(tmp_path, monkeypatch):
+    """Runs refresh_live_stock.main() end to end with every Ozon/M&S call mocked,
+    so an undefined name in the summary path can't regress (task #200 retry)."""
+    path = tmp_path / "hist.jsonl"
+    monkeypatch.setattr(rls, "STOCK_SUMMARY_HISTORY", str(path))
+    monkeypatch.setattr(rls, "fetch_live_ms_identifiers", lambda: {"MS-A", "MS-B", "MS-C", "MS-D"})
+    monkeypatch.setattr(rls, "load_legacy_url_map", lambda: {"MS-A": "https://ms/1", "MS-B": "https://ms/1"})
+    monkeypatch.setattr(rls, "load_pipeline_url_map",
+                        lambda live: {"MS-C": "https://ms/2", "MS-D": "https://ms/2"})
+
+    def fake_live(oids):
+        rls.NOT_CREATED_SKIPPED.clear()
+        rls.SKU_BY_OFFER_ID.clear()
+        rls.SKU_BY_OFFER_ID.update({"MS-A": 1, "MS-B": 2, "MS-C": 3, "MS-D": 4})
+        return {"MS-A", "MS-B", "MS-C", "MS-D"}, 4
+    monkeypatch.setattr(rls, "fetch_live_offer_ids_matching", fake_live)
+    after = {"MS-A": 3, "MS-B": 0, "MS-C": 5, "MS-D": 2}
+    monkeypatch.setattr(rls, "build_stock_updates_for_url",
+                        lambda url, oids: ([{"offer_id": o, "stock": after[o]} for o in oids], [], [], None))
+    monkeypatch.setattr(rls.time, "sleep", lambda s: None)
+    monkeypatch.setattr(rls, "build_routed_stock_updates",
+                        lambda m: ([{"offer_id": o, "stock": s, "warehouse_id": 1}
+                                    for o, s in m.items() if o != "MS-D"], ["MS-D"]))
+    monkeypatch.setattr(rls, "snapshot_ozon_stock", lambda oids: {"MS-A": 1, "MS-B": 4, "MS-C": 5, "MS-D": 9})
+
+    def fake_push(updates):
+        rls.FAILED_OFFER_IDS.clear()
+        rls.FAILED_OFFER_IDS.add("MS-B")
+        return len(updates) - 1, 1
+    monkeypatch.setattr(rls, "push_stock_updates", fake_push)
+    monkeypatch.setattr(rls, "call", lambda *a, **k: (_ for _ in ()).throw(AssertionError("live call")))
+
+    rls.main()
+    line = json.loads(path.read_text(encoding="utf-8").strip())
+    # MS-B failed, MS-C unchanged, MS-D routing-skipped -> only MS-A qualifies
+    assert line["examples"] == [{"offer_id": "MS-A", "sku": 1, "url": "https://ms/1",
+                                 "stock_before": 1, "stock_after": 3}]
+    assert line["products_pushed_ok"] == 2 and line["products_push_failed"] == 1
+    assert line["routing_skipped"] == 1 and "comparison" in line

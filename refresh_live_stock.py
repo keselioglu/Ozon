@@ -556,6 +556,13 @@ def main():
     total_ok, total_failed = push_stock_updates(routed_updates)
     print(f"\nDone. {total_ok} updated, {total_failed} failed, {unknown_count} skipped (no known URL).")
 
+    try:
+        examples = pick_stock_examples(before, offer_id_to_stock, url_for_offer_id, SKU_BY_OFFER_ID,
+                                       exclude=FAILED_OFFER_IDS | skipped_ids)
+    except Exception as e:  # never let the examples stop the summary
+        print(f"(summary) couldn't pick stock examples: {e}")
+        examples = []
+
     write_stock_summary({
         "date": datetime.now().strftime("%Y-%m-%d"),
         "pages_checked": len(offer_ids_by_url),
