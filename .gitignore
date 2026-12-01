@@ -69,3 +69,9 @@ new_products_daily_*.log
 hm_chrome_profile/
 content_rating_snapshot_hm.json
 hm_chrome.lock
+
+# fix_product_errors.py (daily 06:30) state, report and logs
+product_error_fixes.json
+product_error_fixes.tmp
+product_errors_report.json
+fix_product_errors_daily_*.log
