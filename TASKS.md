@@ -12,6 +12,23 @@ How this works: add new tasks under **Todo**. When we start one, it moves to **I
   - Sales/revenue view
   - Editing the `category_priority.csv` order from the app
   - H&M add pipeline (crawl + upload, separate task)
+- #197 findings (variant conflict, read-only `variant_conflicts_report.py`, live run 2026-12-01; report in
+  `variant_conflicts_report.txt` / `.json`). **Owner to pick an option; nothing was changed on Ozon.**
+  - Ozon warning `double_without_merger_offer` ("Не удалось объединить ... вариативные характеристики"):
+    offers with the same 8292 must differ in a variant attribute. Aspects for our clothing types:
+    10096 colour, 4295 RU size, 10097 colour name, 9533 maker size (some types add a pack count).
+    The later offer stays **for sale** on its own page; Ozon rewrites its 8292 to `<group>_<offer_id>`.
+  - The case: HM-1346497012 "Koyu kırmızı/Puantiyeli" (polka dot) → `hm_color()` drops the pattern →
+    same "глубокий красный" (972075613) as HM-1346497006 "Koyu kırmızı"; its L and XL clash with 006's
+    L and XL (012 created 2026-12-01, split off by Ozon). 008 (black) is fine.
+  - Account-wide: 477 offers flagged (all still for sale: H&M 153, M&S 324); 465 clash groups / 1,030
+    offers. Causes: different colours → same Ozon colour (H&M 162, M&S 300 offers); one colour, sock
+    shoe-size ranges → RU "universal" with 9533 empty (H&M 128, M&S 361); old generic 8292 values like
+    SET1 shared by unrelated products (H&M 50, M&S 26). 248 more clashes aren't flagged yet.
+  - Options: A) per-colour 8292 (splits ~3,000 H&M + ~5,800 M&S offers' pages, no size fix);
+    B) fill 10097 colour name (H&M 199, M&S 345 offers) + 9533 maker size (H&M 128, M&S 361) and put
+    8292 back; C) remove the 565 later duplicates (all for sale now); D) guard future uploads
+    (184 H&M candidate colour groups / 92 sock articles would clash). Recommended: B + D.
 
 ---
 

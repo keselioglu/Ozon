@@ -75,3 +75,6 @@ product_error_fixes.json
 product_error_fixes.tmp
 product_errors_report.json
 fix_product_errors_daily_*.log
+# variant_conflicts_report.py (task #197) read-only report
+variant_conflicts_report.json
+variant_conflicts_report.txt
