@@ -30,6 +30,7 @@ start-when-available, no parallel instance):
 | 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 5/1/0, H&M cost capture |
 | 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers (daily plan) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
+| 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors (see below) |
 | tbd | content development | not built yet | waiting for the owner's spec (Dev Manager card) |
 
 `daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
@@ -44,6 +45,19 @@ Rules shared by the jobs (2026-11-30):
 - **One user of the H&M Chrome at a time** (`hm_chrome_lock.py`, `hm_chrome.lock`): the H&M stock
   job and the H&M part of new products wait for each other (90 min max; dead/3 h old locks are
   taken over). After a power cut, Task Scheduler starts all missed jobs at once; this keeps them apart.
+- **Card errors are fixed daily** (`fix_product_errors.py`, owner rules 2026-12-01, Dev Manager #190).
+  Only offers Ozon shows as "Не продаётся" with an ERROR_LEVEL_ERROR code; "Убран из продажи"
+  (taken off sale on purpose) is never touched. `ML_INCORRECT_VOLUME_WEIGHT` → re-import with
+  `upload_to_ozon.TYPE_DIMS` size and **weight × 0.7** (no rule for the type → reported, not guessed);
+  `SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT` → archive only if every named duplicate is ours (848091) and
+  one of them is for sale/ready, otherwise reported; `DESCRIPTION_DECLINE` → #hashtags removed from
+  4191; `BR_hashtags_symbols_validation` / `BR_hashtag_brand` → hashtags (23171) removed;
+  `error_attribute_values_out_of_range` → archive; no error but stuck (>7 days old, status unchanged
+  >3 days) → small description change, still stuck 3 days later (or no price) → archive. A fixed offer
+  waits 2 days; a code back after 2 fixes is reported as needs_owner. FBO-blocked archives go to
+  `archive_pending.txt`. Dry run without `--apply`; state `product_error_fixes.json`, log
+  `product_error_fixes_log.jsonl`, run history `product_error_fixes_history.jsonl`. Undo an archive
+  with `/v1/product/unarchive`. The script is in Dev Manager's merge guard (`busy_check.scripts`).
 - **One code version per run.** `run_new_products.py` imports all its lazily-used modules at start
   (`PRELOAD`), because this folder is the live install and Dev Manager merges into it. An H&M
   failure (including an import error) never stops the M&S part.
