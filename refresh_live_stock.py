@@ -46,6 +46,7 @@ just once at upload, since a special-offer price change can move a product
 in or out of eligibility.
 """
 import json
+import random
 import sys
 import time
 from datetime import datetime
@@ -78,6 +79,42 @@ WRONG_URL_SUMMARY_FILE = "wrong_url_offer_ids.txt"
 STOCK_SUMMARY_HISTORY = "stock_update_history.jsonl"
 # Offers with a known URL that Ozon never created (sku 0): skipped, counted in the summary.
 NOT_CREATED_SKIPPED = set()
+# offer_id -> Ozon's numeric SKU, from the same /v3/product/list pass. Only used for the
+# run-history `examples` (task #200).
+SKU_BY_OFFER_ID = {}
+# How many stock-updated examples each run records in its history line.
+STOCK_EXAMPLES_COUNT = 3
+
+
+def pick_stock_examples(before, after, url_for, sku_for, exclude=(), k=STOCK_EXAMPLES_COUNT, rng=None):
+    """Up to k random offers whose stock changed in this run (before[oid] != after[oid]),
+    leaving out `exclude` (failed / routing-skipped offers). Each one is
+    {"offer_id", "sku", "url", "stock_before", "stock_after"}. Reporting only: returns []
+    when `before` is None and never raises."""
+    try:
+        if before is None or not after:
+            return []
+        excluded = set(exclude or ())
+        url_for = url_for or {}
+        sku_for = sku_for or {}
+        changed = sorted(oid for oid, new in after.items()
+                         if oid not in excluded and before.get(oid) is not None and before[oid] != new)
+        if not changed:
+            return []
+        picked = (rng or random).sample(changed, min(int(k), len(changed)))
+        examples = []
+        for oid in picked:
+            sku = sku_for.get(oid)
+            try:
+                sku = int(sku) if sku not in (None, "", 0, "0") else None
+            except (TypeError, ValueError):
+                sku = None
+            examples.append({"offer_id": oid, "sku": sku, "url": url_for.get(oid) or None,
+                             "stock_before": before[oid], "stock_after": after[oid]})
+        return examples
+    except Exception as e:
+        print(f"(summary) couldn't pick stock examples: {e}")
+        return []
 
 
 def snapshot_ozon_stock(offer_ids):
@@ -156,6 +193,7 @@ def fetch_live_offer_ids_matching(candidate_offer_ids):
     live_matches = set()
     total_live = 0
     NOT_CREATED_SKIPPED.clear()
+    SKU_BY_OFFER_ID.clear()
     cursor = ""
     while True:
         params = {"filter": {}, "limit": 1000}
@@ -168,6 +206,8 @@ def fetch_live_offer_ids_matching(candidate_offer_ids):
         for item in items:
             oid = item.get("offer_id", "")
             if oid in candidates:
+                if item.get("sku"):
+                    SKU_BY_OFFER_ID[oid] = item.get("sku")
                 # Owner rule 2026-11-30: only offers Ozon actually created (sku != 0). Ozon
                 # rejects every stock push to the others ("Product is not created").
                 if is_created(item):
@@ -530,6 +570,7 @@ def main():
         "push_rows_failed": total_failed,
         "products_pushed_ok": len({u["offer_id"] for u in routed_updates} - FAILED_OFFER_IDS),
         "products_push_failed": len(FAILED_OFFER_IDS),
+        "examples": examples,
     }, before, offer_id_to_stock, skipped_ids)
 
 

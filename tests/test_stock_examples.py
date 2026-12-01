@@ -1,0 +1,95 @@
+"""Task #200: each stock run records up to 3 random stock-updated examples in its history line."""
+import json
+import random
+import re
+
+import refresh_live_stock as rls
+import refresh_hm_stock as rh
+
+BEFORE = {"A": 0, "B": 5, "C": 3, "D": 7, "E": 1, "F": 2}
+AFTER = {"A": 4, "B": 0, "C": 3, "D": 9, "E": 6, "F": 0, "G": 5}  # C unchanged, G no prior value
+URLS = {"A": "https://ms/a", "B": "https://ms/b", "D": "https://ms/d", "E": "https://ms/e", "F": "https://ms/f"}
+SKUS = {"A": 111, "B": "222", "D": 444, "E": 0}
+
+
+def test_picks_at_most_three_changed_not_excluded():
+    ex = rls.pick_stock_examples(BEFORE, AFTER, URLS, SKUS, exclude={"F"}, rng=random.Random(1))
+    assert len(ex) == 3
+    oids = {e["offer_id"] for e in ex}
+    assert oids <= {"A", "B", "D", "E"}
+    for e in ex:
+        assert set(e) == {"offer_id", "sku", "url", "stock_before", "stock_after"}
+        oid = e["offer_id"]
+        assert e["stock_before"] == BEFORE[oid] and e["stock_after"] == AFTER[oid]
+        assert e["stock_before"] != e["stock_after"]
+        assert e["url"] == URLS[oid]
+        assert e["sku"] == {"A": 111, "B": 222, "D": 444, "E": None}[oid]
+
+
+def test_all_when_fewer_than_three_and_empty_cases():
+    ex = rls.pick_stock_examples({"A": 1, "B": 2}, {"A": 2, "B": 2, "X": 3}, {}, {})
+    assert [e["offer_id"] for e in ex] == ["A"]
+    assert ex[0]["url"] is None and ex[0]["sku"] is None
+    assert rls.pick_stock_examples(None, AFTER, URLS, SKUS) == []
+    assert rls.pick_stock_examples({"A": 1}, {"A": 1}, URLS, SKUS) == []
+    assert rls.pick_stock_examples(BEFORE, AFTER, URLS, SKUS, exclude=set(AFTER)) == []
+
+
+def test_never_raises_on_garbage():
+    for args in [("x", 5, None, None), (BEFORE, "garbage", 3, 4), ([1, 2], {"A": 1}, None, None),
+                 (BEFORE, AFTER, URLS, SKUS, 42), (BEFORE, AFTER, URLS, SKUS, (), "k")]:
+        assert rls.pick_stock_examples(*args) == []
+
+
+def test_seeded_rng_is_deterministic():
+    a = rls.pick_stock_examples(BEFORE, AFTER, URLS, SKUS, rng=random.Random(42))
+    b = rls.pick_stock_examples(BEFORE, AFTER, URLS, SKUS, rng=random.Random(42))
+    assert a == b and len(a) == 3
+
+
+def test_write_stock_summary_adds_examples_key(tmp_path, monkeypatch):
+    path = tmp_path / "hist.jsonl"
+    monkeypatch.setattr(rls, "STOCK_SUMMARY_HISTORY", str(path))
+    examples = rls.pick_stock_examples(BEFORE, AFTER, URLS, SKUS, rng=random.Random(3))
+    stats = {"date": "2026-12-01", "pages_checked": 2, "pages_failed": 0, "products_checked": 7,
+             "products_untouched_no_url": 0, "skipped_not_created": 0, "sizes_gone_set_to_zero": 0,
+             "wrong_url_set_to_zero": 0, "routing_skipped": 0, "push_rows_ok": 7, "push_rows_failed": 0,
+             "products_pushed_ok": 7, "products_push_failed": 0, "examples": examples}
+    expected = dict(stats)
+    rls.write_stock_summary(stats, BEFORE, AFTER, set())
+    line = json.loads(path.read_text(encoding="utf-8").strip())
+    for k, v in expected.items():
+        assert line[k] == v
+    assert line["examples"] == examples and len(examples) == 3
+    assert line["comparison"]["increased"] == 3 and line["comparison"]["decreased"] == 2
+    assert line["comparison"]["unchanged"] == 1 and line["comparison"]["no_prior_value"] == 1
+    assert "finished_at" in line
+
+
+def test_ms_live_list_fills_sku_map(monkeypatch):
+    items = [{"offer_id": "MS-1", "sku": 901}, {"offer_id": "MS-2", "sku": 0}, {"offer_id": "MS-3", "sku": 903}]
+    monkeypatch.setattr(rls, "call", lambda path, params: {"result": {"items": items, "last_id": ""}})
+    live, total = rls.fetch_live_offer_ids_matching({"MS-1", "MS-2"})
+    assert live == {"MS-1"} and total == 3
+    assert rls.SKU_BY_OFFER_ID == {"MS-1": 901}
+
+
+def test_hm_examples_url_format_and_sku(monkeypatch):
+    items = [{"offer_id": "HM-1185566013-S", "sku": 7001}, {"offer_id": "HM-1185566013-M", "sku": 7002},
+             {"offer_id": "HM-0999999001-L", "sku": 0}]
+    monkeypatch.setattr(rh, "call", lambda path, params: {"result": {"items": items, "last_id": ""}})
+    offers = rh.live_hm_offer_ids()
+    assert offers == ["HM-1185566013-S", "HM-1185566013-M"]
+    parsed = {o: rh.parse_offer(o) for o in offers}
+    stock_map = {"HM-1185566013-S": 0, "HM-1185566013-M": 5}
+    before = {"HM-1185566013-S": 5, "HM-1185566013-M": 5}
+    ex = rh.build_hm_examples(before, stock_map, parsed, [], rng=random.Random(0))
+    assert ex == [{"offer_id": "HM-1185566013-S", "sku": 7001,
+                   "url": "https://www2.hm.com/tr_tr/productpage.1185566013.html",
+                   "stock_before": 5, "stock_after": 0}]
+    assert re.fullmatch(r"https://www2\.hm\.com/tr_tr/productpage\.\d{10}\.html", ex[0]["url"])
+    assert rh.hm_product_url("1185566013") == "https://www2.hm.com/tr_tr/productpage.1185566013.html"
+    # routing-skipped (dict form) and before=None are handled without raising
+    assert rh.build_hm_examples(before, stock_map, parsed, [{"offer_id": "HM-1185566013-S"}]) == []
+    assert rh.build_hm_examples(None, stock_map, parsed, []) == []
+    assert rh.build_hm_examples(before, stock_map, None, []) == []

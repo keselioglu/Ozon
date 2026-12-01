@@ -45,7 +45,7 @@ if sys.platform == "win32":
 
 from ozon_client import call
 from ozon_offers import is_created
-from refresh_live_stock import push_stock_updates, snapshot_ozon_stock, FAILED_OFFER_IDS
+from refresh_live_stock import push_stock_updates, snapshot_ozon_stock, pick_stock_examples, FAILED_OFFER_IDS
 from warehouse_routing import build_routed_stock_updates
 from archive_helpers import archive_offer_ids, archive_offer_ids_individually
 from margin_pricing import HM_PRICE_HISTORY_FILE
@@ -64,6 +64,26 @@ PAUSE = 0.8
 
 # Live H&M offers that Ozon never created (sku 0): skipped, counted in the summary.
 NOT_CREATED_SKIPPED = set()
+# offer_id -> Ozon's numeric SKU from /v3/product/list; only for the history `examples`.
+SKU_BY_OFFER_ID = {}
+
+
+def hm_product_url(article):
+    """H&M Turkey product page for an article code (10-digit article + colour)."""
+    return f"https://www2.hm.com/tr_tr/productpage.{article}.html"
+
+
+def build_hm_examples(before, stock_map, parsed, skipped, rng=None):
+    """Up to 3 random stock-updated offers for the history line (task #200). Never raises."""
+    try:
+        skipped_ids = {s if isinstance(s, str) else (s.get("offer_id") if isinstance(s, dict) else str(s))
+                       for s in (skipped or [])}
+        url_for = {o: hm_product_url(parsed[o][0]) for o in stock_map if parsed.get(o) and parsed[o][0]}
+        return pick_stock_examples(before, stock_map, url_for=url_for, sku_for=SKU_BY_OFFER_ID,
+                                   exclude=set(FAILED_OFFER_IDS) | skipped_ids, rng=rng)
+    except Exception as e:
+        print(f"(summary) couldn't build stock examples: {e}")
+        return []
 
 
 def live_hm_offer_ids():
@@ -71,6 +91,7 @@ def live_hm_offer_ids():
     and created on Ozon; pushes to sku-0 offers fail with "Product is not created")."""
     ids, last = [], ""
     NOT_CREATED_SKIPPED.clear()
+    SKU_BY_OFFER_ID.clear()
     while True:
         params = {"filter": {"visibility": "ALL"}, "limit": 1000}
         if last:
@@ -81,6 +102,8 @@ def live_hm_offer_ids():
                 continue
             if is_created(i):
                 ids.append(i["offer_id"])
+                if i.get("sku"):
+                    SKU_BY_OFFER_ID[i["offer_id"]] = i.get("sku")
             else:
                 NOT_CREATED_SKIPPED.add(i["offer_id"])
         last = res.get("last_id")
@@ -321,7 +344,8 @@ def main():
     routed, skipped = build_routed_stock_updates(stock_map)
     before = snapshot_ozon_stock(stock_map.keys())
     ok, bad = push_stock_updates(routed)
-    changed = sum(1 for o, v in stock_map.items() if before.get(o) is not None and before[o] != v)
+    changed = sum(1 for o, v in stock_map.items() if (before or {}).get(o) is not None and before[o] != v)
+    examples = build_hm_examples(before, stock_map, parsed, skipped)
 
     # Business rule 2026-11-23: offers removed from H&M (whole product or that colour) are archived.
     # Only after their stock is 0 on Ozon (Ozon refuses to archive items with warehouse stock).
@@ -343,7 +367,8 @@ def main():
                "decisions": dict(reasons), "routing_skipped": len(skipped or []),
                "push_rows_ok": ok, "push_rows_failed": bad, "products_push_failed": len(FAILED_OFFER_IDS),
                "stock_changed": changed, "archived_gone": archived, "archive_refused": len(archive_blocked),
-               "hm_cost_captured": len(cost_rows), "hm_cost_share": cost_share}
+               "hm_cost_captured": len(cost_rows), "hm_cost_share": cost_share,
+               "examples": examples}
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(summary) + "\n")
     print("Done.", json.dumps(summary))
