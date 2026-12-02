@@ -601,3 +601,80 @@ def test_source_has_no_network_code():
     src = Path(snap_mod.__file__).read_text(encoding="utf-8")
     for bad in ("ozon_client", "requests", "urllib", "http", "call(", "live_offer_ids("):
         assert bad not in src, bad
+
+
+# --- offers from the fresher live list (task #230) --------------------------------------
+
+def _newer_live(ids=LIVE):
+    return {"built": "2026-11-24T08:00:00", "count": len(ids), "offer_ids": ids}
+
+
+def test_live_list_newer_gives_offers_and_caps():
+    # catalog_status (older) says M&S 7 / H&M 2 / Other 1; the newer list is
+    # smaller (M&S 2 / H&M 1 / Other 0), so the caps visibly change.
+    ids = ["MS-T60002343-ROSEQUARTZ-38", "MS-T60002343-ROSEQUARTZ-40", "HM-0821677001"]
+    rec = {"finished_at": _ago(hours=2), "pushed_ok": 1003, "hm_pushed": True,
+           "by_brand": {"M&S": {"pushed_ok": 1000}, "H&M": {"pushed_ok": 1000}}}
+    s = _build(live=_newer_live(ids), price_history=[rec],
+               stock_history=[{"finished_at": _ago(hours=1), "products_pushed_ok": 12000}])
+    b, total = s["brands"], s["total"]
+    assert b["M&S"]["offers"] == 2 and b["H&M"]["offers"] == 1 and b["Other"]["offers"] == 0
+    assert total["offers"] == 3 == total["live_ids_count"]
+    for x in b.values():
+        assert x["offers"] == x["live_ids_count"]
+    # for_sale stays from catalog_status
+    assert b["M&S"]["for_sale"] == 5 and total["for_sale"] == 6
+    assert b["M&S"]["stock_up_to_date"] == 2 and b["M&S"]["price_up_to_date"] == 2
+    assert b["H&M"]["stock_up_to_date"] == 1 and b["H&M"]["price_up_to_date"] == 1
+    for x in list(b.values()) + [total]:
+        assert x["stock_up_to_date"] <= x["offers"] and x["price_up_to_date"] <= x["offers"]
+    assert s["sources"]["catalog_status"]["used_for_offers"] is False
+    assert s["notes"]["offers"] == snap_mod.OFFERS_FROM_LIVE_NOTE
+    assert s["version"] == 2
+    assert snap_mod.OFFERS_FROM_LIVE_NOTE in snap_mod.format_summary(s)
+
+
+def test_live_list_newer_hm_stock_capped_at_live_offers():
+    # catalog_status (old) says H&M 1 offer; the newer list has 2 live H&M ids
+    # both with a stock decision -> offers 2, stock up to date 2 (not > offers).
+    cs = dict(CATALOG, brands=dict(CATALOG["brands"], **{"H&M": {"live": 1, "for_sale": 1}}))
+    hm = {"date": _ago(hours=1), "decisions": {"HM-0821677001": {"stock": 5},
+                                               "1-HM-0821677001-RED-L": {"stock": 0}}}
+    s = _build(cs=cs, live=_newer_live(), hm_last_run=hm)
+    assert s["brands"]["H&M"]["offers"] == 2
+    assert s["brands"]["H&M"]["stock_up_to_date"] == 2
+    # catalog_status not older: offers stay 1, and stock is capped at those offers
+    s = _build(cs=cs, hm_last_run=hm)
+    assert s["brands"]["H&M"]["offers"] == 1
+    assert s["brands"]["H&M"]["stock_up_to_date"] == 1
+
+
+@pytest.mark.parametrize("cs_built,live_built", [
+    ("2026-11-24T04:10:00", "2026-11-24T04:10:00"),   # equal
+    ("2026-11-24T08:00:00", "2026-11-24T04:10:00"),   # catalog_status newer
+    (None, "2026-11-24T08:00:00"),                    # no catalog_status stamp
+    ("2026-11-24T04:10:00", None),                    # no list stamp
+    ("garbage", "2026-11-24T08:00:00"),
+])
+def test_catalog_status_not_older_keeps_current_behaviour(cs_built, live_built):
+    cs = dict(CATALOG)
+    if cs_built is None:
+        cs.pop("built")
+    else:
+        cs["built"] = cs_built
+    live = {"count": len(LIVE), "offer_ids": LIVE}
+    if live_built is not None:
+        live["built"] = live_built
+    s = _build(cs=cs, live=live)
+    for b in snap_mod.BRANDS:
+        assert s["brands"][b]["offers"] == CATALOG["brands"][b]["live"]
+    assert s["total"]["offers"] == 10
+    assert s["sources"]["catalog_status"]["used_for_offers"] is True
+    assert "offers" not in s["notes"]
+    assert s["brands"]["M&S"]["price_up_to_date"] == 7
+
+
+def test_used_for_offers_null_when_catalog_status_missing():
+    s = _build(cs=None)
+    assert s["sources"]["catalog_status"]["used_for_offers"] is None
+    assert "offers" not in s["notes"]

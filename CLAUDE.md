@@ -149,7 +149,17 @@ Rules shared by the jobs (2026-11-30):
     note `notes.price_up_to_date["H&M"]` = "prices not pushed in the last
     24h". `up_to_date.runs` has `price_ms` and `price_hm`. H&M stock = live
     H&M offer_ids with a numeric `stock` in `hm_stock_last_run.json` if its
-    `date` is within 24h. Other price and Other stock are 0 (no such run
+    `date` is within 24h (capped at H&M offers). **Offers from the fresher
+    list** (task #230): when `catalog_live_offer_ids.json`'s `built` is
+    strictly newer than `catalog_status.json`'s (both must parse; the 10:00
+    `catalog_status.py` is retired, the list is refreshed daily by
+    `run_new_products.py` and the app), `offers` per brand and total =
+    `live_ids_count`, so every up-to-date cap uses it too;
+    `sources.catalog_status.used_for_offers` is false (true when
+    catalog_status is used, null when missing/corrupt) and `notes.offers` =
+    "offers from live list (catalog_status older)". `for_sale` always comes
+    from `catalog_status.json`. Equal/older/unparseable stamps or a missing
+    catalog_status keep the old behaviour. Other price and Other stock are 0 (no such run
     exists, note "no price run" / "no stock run"). No run in the window →
     0; a missing/corrupt source → null.
     These are approximate (run summaries, not per-SKU stamps). It never

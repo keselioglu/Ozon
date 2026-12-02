@@ -34,7 +34,8 @@ Output, account_snapshot.json (gitignored, written atomically):
               stock_up_to_date, price_up_to_date}},
    "total": {same keys},
    "up_to_date": {"hours": 24, "runs": {stock_ms, price_ms, stock_hm, price_hm}},
-   "notes": {"stock_up_to_date": {brand: text}, "price_up_to_date": {brand: text}},
+   "notes": {"stock_up_to_date": {brand: text}, "price_up_to_date": {brand: text},
+             "offers": text (only when offers come from the live list)},
    "warehouses": {label: {skus, by_brand: {brand: n}, price_count,
                           avg_price, min_price, max_price}} | null,
    "offers_by_warehouse": {"total": {label: count},
@@ -43,11 +44,21 @@ Output, account_snapshot.json (gitignored, written atomically):
    "sales": <overview_metrics.sales> | null,
    "metrics_built_at": <overview_metrics.built_at> | null}
 
+Offers: catalog_status's per-brand "live" (and total), unless the live
+offer_id list's "built" is strictly newer than catalog_status's "built" (both
+must parse): then offers = live_ids_count per brand and total,
+sources.catalog_status.used_for_offers = false (true when catalog_status is
+used, null when it is missing/corrupt) and notes.offers says so. for_sale
+always comes from catalog_status (no other source). catalog_status.py is no
+longer scheduled; the live list is refreshed daily by run_new_products.py and
+the app.
+
 "Up to date" = checked in the last UP_TO_DATE_HOURS (24) relative to `now`:
   M&S stock: newest stock_update_history line whose finished_at is within 24h
              -> min(products_pushed_ok, M&S live).
   H&M stock: hm_stock_last_run.json's date within 24h -> number of live H&M
-             offer_ids with a numeric "stock" in its decisions.
+             offer_ids with a numeric "stock" in its decisions, capped at
+             H&M offers.
   M&S price: newest price_update_history line whose finished_at is within 24h
              and that has an M&S count -> min(count, M&S live). The count is
              by_brand["M&S"]["pushed_ok"] when the line has by_brand (a line
@@ -110,6 +121,7 @@ JSONL_TAIL_BYTES = 2_000_000
 NO_PRICE_RUN = "no price run"
 NO_STOCK_RUN = "no stock run"
 HM_PRICE_NOT_PUSHED = "prices not pushed in the last 24h"
+OFFERS_FROM_LIVE_NOTE = "offers from live list (catalog_status older)"
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -331,6 +343,18 @@ def _price_stats(values):
             "min_price": round(min(values), 2), "max_price": round(max(values), 2)}
 
 
+def offers_source_is_live(catalog_status, live_ids, ids):
+    """True when offer counts should come from the live offer_id list: the
+    list is readable and its "built" stamp is strictly newer than
+    catalog_status.json's. Equal, unparseable or missing stamps keep
+    catalog_status (the old behaviour)."""
+    if ids is None or not isinstance(catalog_status, dict) or not isinstance(live_ids, dict):
+        return False
+    cs_t = parse_when(catalog_status.get("built"))
+    live_t = parse_when(live_ids.get("built"))
+    return cs_t is not None and live_t is not None and live_t > cs_t
+
+
 def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
                    prices=None, overview_metrics=None, stock_history=None,
                    price_history=None, hm_last_run=None):
@@ -415,6 +439,19 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
                 entry.update(_price_stats(wh_prices.get(label, [])))
             warehouses[label] = entry
 
+    # --- offers from the fresher live list -------------------------------------------
+    # catalog_status.py (the only writer of catalog_status.json) is no longer
+    # scheduled, while the live offer_id list is refreshed daily. When both
+    # stamps parse and the list is strictly newer, offers (and so the
+    # up-to-date caps) come from the list; for_sale stays from catalog_status.
+    offers_from_live = offers_source_is_live(catalog_status, live_ids, ids)
+    if offers_from_live:
+        for b in BRANDS:
+            brands[b]["offers"] = brands[b]["live_ids_count"]
+        total["offers"] = total["live_ids_count"]
+    out_sources["catalog_status"]["used_for_offers"] = (
+        False if offers_from_live else (True if cs_ok else None))
+
     # --- up to date (last UP_TO_DATE_HOURS) -------------------------------------------
     ms_live = brands["M&S"]["offers"]
     if ms_live is None:
@@ -453,6 +490,8 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
     # H&M price: the same newest-run-in-window rule over the record's by_brand["H&M"].
     notes = {"stock_up_to_date": {"Other": NO_STOCK_RUN},
              "price_up_to_date": {"Other": NO_PRICE_RUN}}
+    if offers_from_live:
+        notes["offers"] = OFFERS_FROM_LIVE_NOTE
     if price_hist is not None:
         hm_live = brands["H&M"]["offers"]
         if hm_live is None:
@@ -464,6 +503,12 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
             notes["price_up_to_date"]["H&M"] = HM_PRICE_NOT_PUSHED
         elif hm_live is not None:
             brands["H&M"]["price_up_to_date"] = min(run["ok"], hm_live)
+
+    # H&M stock counts live H&M ids, so it never exceeds live_ids_count; cap it
+    # at the offers figure as well so no up-to-date count exceeds offers.
+    hm_offers = brands["H&M"]["offers"]
+    if _is_count(brands["H&M"]["stock_up_to_date"]) and _is_count(hm_offers):
+        brands["H&M"]["stock_up_to_date"] = min(brands["H&M"]["stock_up_to_date"], hm_offers)
 
     # No price run exists for Other, and no stock run for Other: 0, not a guess.
     brands["Other"]["stock_up_to_date"] = 0
@@ -515,6 +560,9 @@ def format_summary(snap):
         lines.append(f"  {name}: offers {_fmt(x.get('offers'))}, for sale {_fmt(x.get('for_sale'))}, "
                      f"stock up to date {_fmt(x.get('stock_up_to_date'))}, "
                      f"price up to date {_fmt(x.get('price_up_to_date'))}")
+    offers_note = (snap.get("notes") or {}).get("offers")
+    if isinstance(offers_note, str):
+        lines.append(f"  Note: {offers_note}")
     wh = snap.get("warehouses")
     if wh is None:
         lines.append("  Warehouses: unknown (no live offer_id list)")
