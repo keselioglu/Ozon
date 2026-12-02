@@ -95,14 +95,28 @@ it) for the Ozon Sales app's Overview tab. A failure here never stops the
 report. Shape:
   {"version": 1, "built_at": <ISO local time>,
    "campaigns": {live_skus (distinct enrolled product ids), ratio_count,
-                 avg_ratio_pct, min_ratio_pct, max_ratio_pct},
+                 avg_ratio_pct, min_ratio_pct, max_ratio_pct,
+                 lowest_margin {M&S, H&M: <margin entry> | null} | null},
    "sales": {window_from, window_to, revenue_usd, orders, units, skus,
              avg_ms_cost_pct, warehouse_pct {small, regular, unknown},
              brand_pct {M&S, H&M, Other}, top_category {label, units} | null,
-             non_usd_skipped} | null}
+             non_usd_skipped} | null,
+   "lowest_margin": {live_prices_built, ratio_count {M&S: n, H&M: n},
+                     brands {M&S, H&M: <margin entry> | null}} | null}
+  <margin entry> = {offer_id, ratio_pct (cost / price %, 0.1), cost_usd,
+                    price_usd (both 0.01)}
 Campaign ratios = M&S cost (TRY->USD) / action_price via compute_ratio_pct;
-products with no M&S cost count in live_skus only. The sales window is
-"34h": local midnight of yesterday until the run time (~10:00), sent to the
+products with no M&S cost count in live_skus only.
+Lowest margin (task #237) = per brand, the offer with the HIGHEST cost / sale
+price ratio (ties: the smallest offer_id); "Other" has no cost source and is
+left out. Costs: M&S from price_history.jsonl (load_ms_prices), H&M from
+hm_price_history.jsonl (load_hm_costs), converted with the same USD/TRY rate.
+campaigns.lowest_margin uses each enrolled entry's action_price (avg/min/max
+stay M&S-only, unchanged); the top-level lowest_margin covers the whole live
+catalog with Ozon's price.price from catalog_live_prices.json (a local file
+that catalog_status.py writes earlier in the same Overview refresh, so no new
+Ozon call). A missing/corrupt price file gives lowest_margin null.
+The sales window is "34h": local midnight of yesterday until the run time (~10:00), sent to the
 posting APIs in UTC (sales_window_34h()). summarize_sales() applies the same
 rules as get_sales_window() (cancelled postings and non-USD items excluded,
 avg_ms_cost_pct M&S-only and quantity-weighted). orders = non-cancelled
@@ -120,6 +134,7 @@ overview_refresh.py) writes only overview_metrics.json via
 refresh_overview_metrics(): no GitHub post, no Telegram, no history line.
 """
 import json
+import math
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -136,7 +151,8 @@ from pathlib import Path
 import telegram_notify
 from check_auto_added_campaign_products import list_enrolled_products
 from enroll_campaigns import list_active_campaigns
-from margin_pricing import compute_ratio_pct, fetch_usd_try_rate, load_ms_prices, qualifies
+from margin_pricing import (HM_PRICE_HISTORY_FILE, compute_ratio_pct, fetch_usd_try_rate,
+                            load_hm_costs, load_ms_prices, qualifies)
 from ozon_client import call
 from refresh_live_stock import fetch_live_offer_ids_matching, load_legacy_url_map, load_pipeline_url_map
 from upload_to_ozon import check_quota
@@ -148,6 +164,10 @@ CATALOG_MARGIN_FILE = "catalog_margin_risk_today.json"
 # Written by daily_run.py (write_run_status()), dated with daily_run's LOCAL date.
 OVERVIEW_METRICS_FILE = "overview_metrics.json"
 OVERVIEW_METRICS_VERSION = 1
+# Written by catalog_status.py ({"built", "count", "prices": {offer_id: USD}}); read locally only.
+LIVE_PRICES_FILE = "catalog_live_prices.json"
+# Brands with a cost source; "Other" has none, so it gets no lowest-margin entry.
+MARGIN_BRANDS = ("M&S", "H&M")
 RUN_STATUS_FILE = Path(__file__).resolve().parent / "daily_run_status.json"
 TELEGRAM_MAX_PROBLEMS = 5
 
@@ -209,10 +229,121 @@ def get_stock_freshness():
     return up_to_date, unknown, total_live
 
 
-def get_campaign_metrics(usd_try_rate, ms_prices):
-    """{live_skus, ratio_count, avg_ratio_pct, min_ratio_pct, max_ratio_pct}.
-    live_skus = distinct enrolled product ids across every active campaign;
-    the ratios cover enrolled entries whose offer has an M&S cost."""
+def _real_number(v):
+    """True for an int/float that isn't a bool, NaN or inf."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+class MarginEntry(dict):
+    """margin_entry()'s plain JSON dict, plus the unrounded ratio as .ratio so
+    pick_lowest_margin() compares exact values (.ratio is not written out)."""
+    ratio = None
+
+
+def margin_entry(offer_id, cost_try, price_usd, usd_try_rate):
+    """{offer_id, ratio_pct, cost_usd, price_usd} for one offer: cost (TRY ->
+    USD) / sale price (USD) via compute_ratio_pct. None when offer_id isn't a
+    non-empty str, or cost, price or rate isn't a real number > 0 (bool, NaN
+    and inf are invalid). Pure, never raises."""
+    try:
+        if not isinstance(offer_id, str) or not offer_id.strip():
+            return None
+        if not all(_real_number(v) and v > 0 for v in (cost_try, price_usd, usd_try_rate)):
+            return None
+        ratio = compute_ratio_pct(cost_try, price_usd, usd_try_rate)
+        if not _real_number(ratio):
+            return None
+        entry = MarginEntry(offer_id=offer_id, ratio_pct=round(ratio, 1),
+                            cost_usd=round(cost_try / usd_try_rate, 2),
+                            price_usd=round(price_usd, 2))
+        entry.ratio = ratio
+        return entry
+    except Exception:
+        return None
+
+
+def _entry_ratio(entry):
+    """The unrounded ratio of a margin entry (ratio_pct for a plain dict), else None."""
+    ratio = getattr(entry, "ratio", None)
+    if not _real_number(ratio):
+        ratio = entry.get("ratio_pct")
+    return ratio if _real_number(ratio) else None
+
+
+def pick_lowest_margin(entries):
+    """The entry with the highest unrounded cost/price ratio (the lowest
+    margin); ties go to the smallest offer_id. None when there are no usable
+    entries. Pure, never raises."""
+    try:
+        best, best_key = None, None
+        for e in entries or ():
+            if not isinstance(e, dict) or not isinstance(e.get("offer_id"), str):
+                continue
+            ratio = _entry_ratio(e)
+            if ratio is None:
+                continue
+            key = (-ratio, e["offer_id"])
+            if best_key is None or key < best_key:
+                best, best_key = e, key
+        return best
+    except Exception:
+        return None
+
+
+def _cost_try(value):
+    """The TRY cost from a load_ms_prices()/load_hm_costs() value (price_try, url), else None."""
+    if isinstance(value, (tuple, list)) and value:
+        return value[0]
+    return None
+
+
+def _cost_source(brand, ms_prices, hm_costs):
+    """The cost dict for a brand: ms_prices for M&S, hm_costs for H&M, else None."""
+    source = ms_prices if brand == "M&S" else hm_costs if brand == "H&M" else None
+    return source if isinstance(source, dict) else None
+
+
+def brand_margin_entry(offer_id, price_usd, usd_try_rate, ms_prices, hm_costs):
+    """(brand, margin entry) for one offer priced at price_usd, using the brand's
+    cost; (brand, None) when the brand has no cost source or a value is bad."""
+    import daily_plan
+    if not isinstance(offer_id, str) or not offer_id:
+        return None, None
+    brand = daily_plan.brand_for_offer_id(offer_id)
+    source = _cost_source(brand, ms_prices, hm_costs)
+    if source is None:
+        return brand, None
+    return brand, margin_entry(offer_id, _cost_try(source.get(offer_id)), price_usd, usd_try_rate)
+
+
+def catalog_lowest_margin(live_prices_doc, ms_prices, hm_costs, usd_try_rate):
+    """Lowest-margin offer per brand over the whole live catalog: cost / Ozon's
+    price.price from a catalog_live_prices.json doc. None when the doc isn't a
+    dict with a dict "prices"; otherwise {live_prices_built, ratio_count
+    {M&S, H&M}, brands {M&S, H&M: entry | None}}. Offers of "Other", without a
+    cost, or with a bad price/cost are skipped. Pure, never raises."""
+    try:
+        if not isinstance(live_prices_doc, dict) or not isinstance(live_prices_doc.get("prices"), dict):
+            return None
+        entries = {b: [] for b in MARGIN_BRANDS}
+        for oid, price in live_prices_doc["prices"].items():
+            brand, entry = brand_margin_entry(oid, price, usd_try_rate, ms_prices, hm_costs)
+            if entry is not None and brand in entries:
+                entries[brand].append(entry)
+        built = live_prices_doc.get("built")
+        return {"live_prices_built": built if isinstance(built, str) else None,
+                "ratio_count": {b: len(entries[b]) for b in MARGIN_BRANDS},
+                "brands": {b: pick_lowest_margin(entries[b]) for b in MARGIN_BRANDS}}
+    except Exception:
+        return None
+
+
+def get_campaign_metrics(usd_try_rate, ms_prices, hm_costs=None):
+    """{live_skus, ratio_count, avg_ratio_pct, min_ratio_pct, max_ratio_pct,
+    lowest_margin}. live_skus = distinct enrolled product ids across every
+    active campaign; the ratios cover enrolled entries whose offer has an M&S
+    cost. lowest_margin = {M&S, H&M: margin entry | None}, cost / the enrolled
+    entry's action_price (M&S cost from ms_prices, H&M cost from hm_costs)."""
     campaigns = list_active_campaigns()
     enrolled_ids = set()
     all_enrolled = []
@@ -223,6 +354,7 @@ def get_campaign_metrics(usd_try_rate, ms_prices):
             enrolled_ids.add(p["id"])
 
     ratios = []
+    margin_entries = {b: [] for b in MARGIN_BRANDS}
     if enrolled_ids:
         product_ids = list(enrolled_ids)
         offer_by_pid = {}
@@ -236,6 +368,10 @@ def get_campaign_metrics(usd_try_rate, ms_prices):
             offer_id = offer_by_pid.get(p["id"])
             if not offer_id:
                 continue
+            brand, entry = brand_margin_entry(offer_id, p.get("action_price"), usd_try_rate,
+                                              ms_prices, hm_costs)
+            if entry is not None and brand in margin_entries:
+                margin_entries[brand].append(entry)
             ms_entry = ms_prices.get(offer_id)
             if not ms_entry:
                 continue
@@ -250,6 +386,7 @@ def get_campaign_metrics(usd_try_rate, ms_prices):
         "avg_ratio_pct": round(sum(ratios) / len(ratios), 1) if ratios else None,
         "min_ratio_pct": round(min(ratios), 1) if ratios else None,
         "max_ratio_pct": round(max(ratios), 1) if ratios else None,
+        "lowest_margin": {b: pick_lowest_margin(margin_entries[b]) for b in MARGIN_BRANDS},
     }
 
 
@@ -262,9 +399,9 @@ class CampaignStats(tuple):
         return obj
 
 
-def get_campaign_stats(usd_try_rate, ms_prices):
+def get_campaign_stats(usd_try_rate, ms_prices, hm_costs=None):
     """(enrolled_count, avg_ratio_pct_or_None); the full dict is on .metrics."""
-    return CampaignStats(get_campaign_metrics(usd_try_rate, ms_prices))
+    return CampaignStats(get_campaign_metrics(usd_try_rate, ms_prices, hm_costs))
 
 
 def campaign_metrics_from_stats(stats):
@@ -275,7 +412,7 @@ def campaign_metrics_from_stats(stats):
         return metrics
     count, avg = stats
     return {"live_skus": count, "ratio_count": None, "avg_ratio_pct": avg,
-            "min_ratio_pct": None, "max_ratio_pct": None}
+            "min_ratio_pct": None, "max_ratio_pct": None, "lowest_margin": None}
 
 
 def get_total_live_count():
@@ -560,23 +697,42 @@ def get_sales_34h(ms_prices, usd_try_rate, now=None):
                            labels, window_from, window_to)
 
 
+def _state_path(name):
+    """A state file in the folder of daily_report_history.jsonl (tests that move
+    HISTORY_FILE to a tmp folder never touch the real state files)."""
+    return os.path.join(os.path.dirname(os.path.abspath(HISTORY_FILE)), name)
+
+
 def overview_metrics_path():
     """overview_metrics.json sits next to daily_report_history.jsonl."""
-    return os.path.join(os.path.dirname(os.path.abspath(HISTORY_FILE)), OVERVIEW_METRICS_FILE)
+    return _state_path(OVERVIEW_METRICS_FILE)
 
 
-def build_overview_metrics(campaigns, sales, now=None):
+def load_hm_costs_safe():
+    """H&M costs from hm_price_history.jsonl next to the report history; {} (and
+    one printed line) when it can't be read, so the report still runs."""
+    try:
+        costs = load_hm_costs(_state_path(HM_PRICE_HISTORY_FILE))
+        return costs if isinstance(costs, dict) else {}
+    except Exception as e:
+        print(f"  H&M costs not read: {type(e).__name__}: {e}")
+        return {}
+
+
+def build_overview_metrics(campaigns, sales, now=None, lowest_margin=None):
     return {
         "version": OVERVIEW_METRICS_VERSION,
         "built_at": (now or datetime.now()).astimezone().isoformat(timespec="seconds"),
         "campaigns": campaigns,
         "sales": sales,
+        "lowest_margin": lowest_margin,
     }
 
 
-def write_overview_metrics(campaigns, sales, path=OVERVIEW_METRICS_FILE, now=None):
+def write_overview_metrics(campaigns, sales, path=OVERVIEW_METRICS_FILE, now=None,
+                           lowest_margin=None):
     """Atomically writes overview_metrics.json (tmp file + os.replace)."""
-    data = build_overview_metrics(campaigns, sales, now)
+    data = build_overview_metrics(campaigns, sales, now, lowest_margin=lowest_margin)
     path = os.path.abspath(path)
     tmp = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".tmp")
     try:
@@ -783,17 +939,44 @@ def build_telegram_failure_text(exc, run_status, today_str):
         return "\n".join(head)
 
 
-def write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate):
-    """Fetches the 34h sales and writes overview_metrics.json. Shared by
+def read_catalog_lowest_margin(ms_prices, hm_costs, usd_try_rate):
+    """catalog_lowest_margin() over the local catalog_live_prices.json (no Ozon
+    call). None, with one printed line, when the file is missing, corrupt or
+    anything fails."""
+    path = _state_path(LIVE_PRICES_FILE)
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        result = catalog_lowest_margin(doc, ms_prices, hm_costs, usd_try_rate)
+        if result is None:
+            print(f"  lowest margin: {LIVE_PRICES_FILE} has no usable prices, left null")
+        return result
+    except FileNotFoundError:
+        print(f"  lowest margin: {LIVE_PRICES_FILE} missing, left null")
+    except Exception as e:
+        print(f"  lowest margin failed ({LIVE_PRICES_FILE}): {type(e).__name__}: {e}")
+    return None
+
+
+def write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate, hm_costs=None):
+    """Fetches the 34h sales, reads the catalog-wide lowest margin from the
+    local catalog_live_prices.json and writes overview_metrics.json. Shared by
     gather_report() and refresh_overview_metrics() so the two can't drift.
-    A 34h sales failure still writes the campaigns with sales=None; a write
-    failure raises (gather_report() logs it and carries on)."""
+    A 34h sales failure still writes the campaigns with sales=None, and a
+    missing/corrupt price file gives lowest_margin=None; a write failure
+    raises (gather_report() logs it and carries on)."""
     sales_34h = None
     try:
         sales_34h = get_sales_34h(ms_prices, usd_try_rate)
     except Exception as e:
         print(f"  34h sales failed: {type(e).__name__}: {e}")
-    return write_overview_metrics(campaign_metrics, sales_34h, path=overview_metrics_path())
+    lowest_margin = None
+    try:
+        lowest_margin = read_catalog_lowest_margin(ms_prices, hm_costs or {}, usd_try_rate)
+    except Exception as e:
+        print(f"  lowest margin failed: {type(e).__name__}: {e}")
+    return write_overview_metrics(campaign_metrics, sales_34h, path=overview_metrics_path(),
+                                  lowest_margin=lowest_margin)
 
 
 def refresh_overview_metrics():
@@ -802,13 +985,16 @@ def refresh_overview_metrics():
     else: no GitHub post, no Telegram, no daily_report_history.jsonl line.
     Raises if the campaigns can't be read or the file can't be written, so
     the old file stays and the caller sees a failure."""
-    print("Fetching live USD/TRY rate and M&S prices...")
+    print("Fetching live USD/TRY rate, M&S prices and H&M costs...")
     usd_try_rate = fetch_usd_try_rate()
     ms_prices = load_ms_prices()
+    hm_costs = load_hm_costs_safe()
     print("Campaign stats...")
-    campaign_metrics = campaign_metrics_from_stats(get_campaign_stats(usd_try_rate, ms_prices))
-    print("Overview metrics (campaigns + 34h sales)...")
-    data = write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate)
+    campaign_metrics = campaign_metrics_from_stats(
+        get_campaign_stats(usd_try_rate, ms_prices, hm_costs=hm_costs))
+    print("Overview metrics (campaigns + 34h sales + lowest margin)...")
+    data = write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate,
+                                             hm_costs=hm_costs)
     print(f"Wrote {overview_metrics_path()}")
     return data
 
@@ -819,7 +1005,8 @@ def cli(argv=None):
         description="Daily business report (GitHub issue + Telegram). With "
                     "--overview-metrics-only it only rebuilds overview_metrics.json.")
     ap.add_argument("--overview-metrics-only", action="store_true",
-                    help="only write overview_metrics.json (campaigns + 34h sales); "
+                    help="only write overview_metrics.json (campaigns + 34h sales + "
+                         "lowest margin); "
                          "no GitHub post, no Telegram, no report history")
     args = ap.parse_args(argv)
     if args.overview_metrics_only:
@@ -850,9 +1037,10 @@ def gather_report():
     now = datetime.now(timezone.utc)
     today_str = now.strftime("%Y-%m-%d")
 
-    print("Fetching live USD/TRY rate and M&S prices...")
+    print("Fetching live USD/TRY rate, M&S prices and H&M costs...")
     usd_try_rate = fetch_usd_try_rate()
     ms_prices = load_ms_prices()
+    hm_costs = load_hm_costs_safe()
 
     print("Products added today...")
     products_added = get_products_added_today()
@@ -868,7 +1056,7 @@ def gather_report():
         quota_left = dc.get("limit", 0) - dc.get("usage", 0)
 
     print("Campaign stats...")
-    campaign_stats = get_campaign_stats(usd_try_rate, ms_prices)
+    campaign_stats = get_campaign_stats(usd_try_rate, ms_prices, hm_costs=hm_costs)
     enrolled_count, avg_campaign_ratio = campaign_stats
     campaign_metrics = campaign_metrics_from_stats(campaign_stats)
 
@@ -881,9 +1069,10 @@ def gather_report():
     print("Sales (last 24h, via posting lists)...")
     sales_today = get_sales_window(now - timedelta(hours=24), now)
 
-    print("Overview metrics (campaigns + 34h sales)...")
+    print("Overview metrics (campaigns + 34h sales + lowest margin)...")
     try:
-        write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate)
+        write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate,
+                                          hm_costs=hm_costs)
     except Exception as e:
         print(f"  overview_metrics.json not written: {type(e).__name__}: {e}")
 

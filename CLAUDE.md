@@ -159,7 +159,8 @@ What the Ozon checks cover:
     `up_to_date` (`hours: 24`, `runs`), `notes`, `warehouses` (per label
     `skus`, `by_brand`, `price_count`, `avg_price` / `min_price` /
     `max_price` in USD), `offers_by_warehouse`, and `campaigns` / `sales` /
-    `metrics_built_at` copied as they are from `overview_metrics.json`.
+    `lowest_margin` / `metrics_built_at` copied as they are from
+    `overview_metrics.json`.
     Inputs: `catalog_status.json`, `catalog_live_offer_ids.json`,
     `catalog_live_prices.json` (each live SKU's Ozon `price.price`),
     `warehouse_assignments.json`, `overview_metrics.json`,
@@ -220,6 +221,14 @@ campaigns + avg/min/max M&S cost ÷ action price %, `sales` = the last 34h,
 local midnight yesterday → run time: revenue, orders, units, SKUs, avg M&S
 cost %, small/regular warehouse %, brand %, top category). A failure there
 never stops the report; the GitHub/Telegram content is unchanged (24h).
+**Lowest margin** (task #237): `lowest_margin` (top level) = per brand
+(M&S, H&M; Other has no cost) the live offer with the HIGHEST cost ÷ sale
+price % (`{offer_id, ratio_pct, cost_usd, price_usd}`, ties → smallest
+offer_id), cost from `price_history.jsonl` / `hm_price_history.jsonl`, price
+= Ozon `price.price` from the local `catalog_live_prices.json` (no new Ozon
+call; missing/corrupt file → null), plus `live_prices_built` and
+`ratio_count`; `campaigns.lowest_margin` = the same per-brand entry over
+enrolled offers at their `action_price` (avg/min/max stay M&S-only).
 After `daily_report.py`, `run_daily_report.bat` runs `catalog_status.py`
 (read-only: live ids, stock, prices → `catalog_status.json`,
 `catalog_live_offer_ids.json`, `catalog_live_prices.json`) and then

@@ -91,8 +91,20 @@ HM_RUN = {"date": _ago(hours=7), "decisions": {
     "HM-NOT-LIVE": {"stock": 3, "why": "in_stock"}}}
 METRICS = {"version": 1, "built_at": "2026-11-24T10:00:01+03:00",
            "campaigns": {"live_skus": 12, "ratio_count": 10, "avg_ratio_pct": 31.2,
-                         "min_ratio_pct": 20.0, "max_ratio_pct": 46.0},
-           "sales": {"orders": 3, "units": 4, "revenue_usd": 81.5, "top_category": None}}
+                         "min_ratio_pct": 20.0, "max_ratio_pct": 46.0,
+                         "lowest_margin": {"M&S": {"offer_id": "MS-T60002343-NAVY-38",
+                                                   "ratio_pct": 46.0, "cost_usd": 23.0,
+                                                   "price_usd": 50.0},
+                                           "H&M": None}},
+           "sales": {"orders": 3, "units": 4, "revenue_usd": 81.5, "top_category": None},
+           "lowest_margin": {"live_prices_built": "2026-11-24T04:10:00",
+                             "ratio_count": {"M&S": 4, "H&M": 1},
+                             "brands": {"M&S": {"offer_id": "MS-T60002343-NAVY-38",
+                                                "ratio_pct": 58.1, "cost_usd": 23.1,
+                                                "price_usd": 39.76},
+                                        "H&M": {"offer_id": "HM-0821677001",
+                                                "ratio_pct": 92.3, "cost_usd": 12.0,
+                                                "price_usd": 13.0}}}}
 
 MISSING = object()  # sentinel: don't create the file
 MISSING_LIVE = "not a live doc"
@@ -358,6 +370,37 @@ def test_campaigns_sales_copied_through():
         assert s["campaigns"] is None and s["sales"] is None and s["metrics_built_at"] is None
 
 
+def test_lowest_margin_copied_through():
+    s = _build()
+    assert s["lowest_margin"] == METRICS["lowest_margin"]
+    assert s["campaigns"]["lowest_margin"] == METRICS["campaigns"]["lowest_margin"]
+    json.dumps(s)
+    # An older overview_metrics.json without the key, or a null value -> null.
+    old = {k: v for k, v in METRICS.items() if k != "lowest_margin"}
+    assert _build(overview_metrics=old)["lowest_margin"] is None
+    assert _build(overview_metrics=dict(METRICS, lowest_margin=None))["lowest_margin"] is None
+    # Copied as is, like campaigns/sales.
+    assert _build(overview_metrics=dict(METRICS, lowest_margin="odd"))["lowest_margin"] == "odd"
+    for bad in (None, ["x"], "y", 5):
+        assert _build(overview_metrics=bad)["lowest_margin"] is None
+    assert snap_mod.build_snapshot(None, None, None, None)["lowest_margin"] is None
+
+
+def test_format_summary_lowest_margin_line():
+    text = snap_mod.format_summary(_build())
+    assert ("Lowest margin: M&S MS-T60002343-NAVY-38 58.1% ($23.10 / $39.76), "
+            "H&M HM-0821677001 92.3% ($12.00 / $13.00)") in text
+    lm = {"brands": {"M&S": None, "H&M": {"offer_id": None, "ratio_pct": "x", "cost_usd": "y"}}}
+    text = snap_mod.format_summary(_build(overview_metrics=dict(METRICS, lowest_margin=lm)))
+    assert "Lowest margin: M&S none, H&M ? x% (? / ?)" in text
+    for bad in (None, "odd", {"brands": 5}, {"brands": ["x"]}):
+        text = snap_mod.format_summary(_build(overview_metrics=dict(METRICS, lowest_margin=bad)))
+        assert "Lowest margin: unknown" in text
+    assert snap_mod.lowest_margin_line(None) == "  Lowest margin: unknown"
+    assert snap_mod.lowest_margin_line({"lowest_margin": {"brands": {"M&S": {"cost_usd": True}}}}) \
+        == "  Lowest margin: M&S ? ?% (? / ?), H&M none"
+
+
 @pytest.mark.parametrize("live", [MISSING, ["MS-T60002343-NAVY-38"], "garbage", {"offer_ids": "x"}, 5, {"no": "ids"}])
 def test_bad_live_ids_give_nulls(live):
     s = snap_mod.build_snapshot(CATALOG, None if live is MISSING else live, ASSIGN, None)
@@ -484,6 +527,7 @@ def test_main_writes_valid_json(tmp_path, capsys):
     assert d["brands"]["M&S"]["price_up_to_date"] == 3
     assert d["brands"]["H&M"]["stock_up_to_date"] == 1
     assert d["campaigns"] == METRICS["campaigns"]
+    assert d["lowest_margin"] == METRICS["lowest_margin"]
     assert d["warehouses"]["Regular"]["avg_price"] == 75.5
     assert os.listdir(out.parent) == ["snap.json"]
     assert "M&S" in capsys.readouterr().out
@@ -528,6 +572,7 @@ def test_main_bad_inputs(tmp_path, capsys, which, kind, status):
         assert all(e["avg_price"] is None and e["price_count"] is None for e in d["warehouses"].values())
     elif which == "metrics":
         assert d["campaigns"] is None and d["sales"] is None and d["metrics_built_at"] is None
+        assert d["lowest_margin"] is None
     elif which == "stock":
         assert d["brands"]["M&S"]["stock_up_to_date"] is None
     elif which == "price":
@@ -544,6 +589,7 @@ def test_main_all_inputs_missing(tmp_path):
     d = json.loads(out.read_text(encoding="utf-8"))
     assert all(v["status"] == "missing" for v in d["sources"].values())
     assert d["total"]["offers"] is None and d["warehouses"] is None and d["campaigns"] is None
+    assert d["lowest_margin"] is None
 
 
 def test_cli_print_runs_offline_and_writes_nothing(tmp_path):

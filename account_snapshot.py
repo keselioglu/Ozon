@@ -14,7 +14,8 @@ service; it only reads local state files that other scripts already write:
   warehouse_assignments.json   (warehouse_routing.py) -- offer_id ->
                                warehouse_id, self-tracked routing state.
   overview_metrics.json        (daily_report.py) -- {"built_at", "campaigns",
-                               "sales"}, copied through as they are.
+                               "sales", "lowest_margin"}, copied through as
+                               they are.
   stock_update_history.jsonl   (refresh_live_stock.py) -- one M&S stock run
                                summary per line (finished_at,
                                products_pushed_ok).
@@ -42,7 +43,14 @@ Output, account_snapshot.json (gitignored, written atomically):
                            "by_brand": {brand: {label: count}}} | null,
    "campaigns": <overview_metrics.campaigns> | null,
    "sales": <overview_metrics.sales> | null,
+   "lowest_margin": <overview_metrics.lowest_margin> | null,
    "metrics_built_at": <overview_metrics.built_at> | null}
+
+lowest_margin (task #237, computed by daily_report.py, not here) =
+{live_prices_built, ratio_count {M&S, H&M}, brands {M&S, H&M: {offer_id,
+ratio_pct, cost_usd, price_usd} | null}}: per brand the live offer with the
+highest cost / sale price %. campaigns.lowest_margin holds the same per-brand
+entries for campaign offers (cost / action_price).
 
 Offers: catalog_status's per-brand "live" (and total), unless the live
 offer_id list's "built" is strictly newer than catalog_status's "built" (both
@@ -522,6 +530,7 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
             "warehouses": warehouses, "offers_by_warehouse": by_wh,
             "campaigns": om.get("campaigns") if om is not None else None,
             "sales": om.get("sales") if om is not None else None,
+            "lowest_margin": om.get("lowest_margin") if om is not None else None,
             "metrics_built_at": _str_or_none(om, "built_at")}
 
 
@@ -550,6 +559,30 @@ def _fmt(v):
 
 def _fmt_price(v):
     return "?" if v is None else f"${v:.2f}"
+
+
+def _fmt_usd(v):
+    return f"${v:.2f}" if _is_number(v) else "?"
+
+
+def lowest_margin_line(snap):
+    """'  Lowest margin: M&S <offer_id> 58.1% ($23.10 / $39.76), H&M none'; never raises."""
+    try:
+        lm = snap.get("lowest_margin") if isinstance(snap, dict) else None
+        brands = lm.get("brands") if isinstance(lm, dict) else None
+        if not isinstance(brands, dict):
+            return "  Lowest margin: unknown"
+        parts = []
+        for b in ("M&S", "H&M"):
+            e = brands.get(b)
+            if isinstance(e, dict):
+                parts.append(f"{b} {_fmt(e.get('offer_id'))} {_fmt(e.get('ratio_pct'))}% "
+                             f"({_fmt_usd(e.get('cost_usd'))} / {_fmt_usd(e.get('price_usd'))})")
+            else:
+                parts.append(f"{b} none")
+        return "  Lowest margin: " + ", ".join(parts)
+    except Exception:
+        return "  Lowest margin: unknown"
 
 
 def format_summary(snap):
@@ -582,6 +615,7 @@ def format_summary(snap):
                      f"avg ratio {_fmt(camp.get('avg_ratio_pct'))}%")
     else:
         lines.append("  Campaigns: unknown")
+    lines.append(lowest_margin_line(snap))
     sales = snap.get("sales")
     if isinstance(sales, dict):
         lines.append(f"  Sales: orders {_fmt(sales.get('orders'))}, units {_fmt(sales.get('units'))}, "

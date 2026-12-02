@@ -145,7 +145,7 @@ def _patch_main(monkeypatch, tmp_path, sent, posted):
     monkeypatch.setattr(daily_report, "get_stock_freshness", lambda: (10, 1, 11))
     monkeypatch.setattr(daily_report, "check_quota",
                         lambda: {"daily_create": {"limit": 2000, "usage": 12}})
-    monkeypatch.setattr(daily_report, "get_campaign_stats", lambda r, p: (5, 30.0))
+    monkeypatch.setattr(daily_report, "get_campaign_stats", lambda r, p, hm_costs=None: (5, 30.0))
     monkeypatch.setattr(daily_report, "get_catalog_margin_flagged_count", lambda: 0)
     monkeypatch.setattr(daily_report, "get_warehouse_counts", lambda: (3, 8))
     monkeypatch.setattr(daily_report, "get_sales_window", lambda a, b: {
