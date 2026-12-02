@@ -31,7 +31,7 @@ start-when-available, no parallel instance):
 | 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers (daily plan) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors (see below) |
-| 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 150`: content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): longer descriptions only; photos/video/rich content wait for the Yandex media host (MEDIA_S3_*) |
+| 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 150`: content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, only where Ozon's 100-500 condition is unmet (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). Exits 2 and pushes nothing if yesterday's batch lowered the rating |
 
 `daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
 quota top-up/fill, today's stock check) are **retired**: not scheduled on this PC and not wanted.
@@ -70,6 +70,34 @@ Rules shared by the jobs (2026-11-30):
   `content_attributes.PROTECTED_ATTR_IDS`. `run_new_products.py` refuses a product whose
   `variant_key` (8292, type, colour id, colour name, RU size, maker size) matches an item already
   built in the same run ("variant clash with an item already built in this run").
+
+## Health checks
+
+`health_checks.json` (in this folder) lists what must keep working. Dev Manager runs every check daily at
+11:00 (`C:\Git\devmanager\health_check.py`, Task Scheduler `DevManager_DailyHealthCheck`): a failing check
+opens a Dev Manager task (Backlog, high priority, so the agents fix it) and the owner gets one Telegram
+summary. Checks marked `"pre_merge": true` also run before every Dev Manager merge: if one passes on the base
+branch but fails on the task branch, the task goes back to the Coder. (Owner, 2026-12-02: "we develop
+something but in the near future it gets broken".)
+
+- A new or changed feature (page/tab, endpoint, scheduled job, report, integration) comes with its check in
+  `health_checks.json`, in the same task. Give each check a `why`: what the owner loses if it breaks.
+- Never weaken, delete or disable a check to make it pass: fix the cause. A feature retired on purpose gets
+  `"enabled": false` plus a `"disabled_reason"`.
+- Run one check: `python C:\Git\devmanager\health_check.py --project "Ozon Sales" --check <id> --dry-run`.
+  Check kinds (command, http, scheduled_task, file_fresh, log, railway) and fields: the docstring of
+  `C:\Git\devmanager\health_check.py`.
+
+What the Ozon checks cover:
+- `unit-tests` (pre_merge): `pytest tests`.
+- `overview`: `health_overview_check.py` rebuilds the Overview data like the app's Refresh, then fails on a
+  stale source (> 30 h), zero offers / for sale, a brand with zero stock- or price-up-to-date, or an error in
+  the Overview tab's own helpers. (2026-12-02: the Overview silently showed week-old numbers and "price up to
+  date 0" after the job that fed it was retired.)
+- Per daily job: `job-*` (scheduled task ran in the last 26 h with result 0) and `log-*` (today's log has the
+  job's `Done.` summary and `Finished with exit code 0`, no traceback). The two stock .bat files always exit
+  0, so only their logs tell the truth.
+- `log-content` also fails when the content job stopped itself because yesterday's batch lowered the rating.
 
 ## Daily pipeline (legacy `daily_run.py`, retired 2026-11-30)
 
@@ -562,6 +590,16 @@ re-confirming which behavior is wanted.
   text with percentages, measurements, links or Latin text is rejected. If
   unsure, leave it unset. Media is derived from real M&S photos only (zoom
   crops, slideshow video) — no AI-generated product images.
+- **How Ozon scores the text group** (measured 2026-12-02 on 12,376 offers; group capped at 100):
+  description of 100-500 characters (`text_annotation_100_chars`) = **100 on its own**; over 500
+  (`text_annotation_500_chars`) = only 50; rich content = 50. So a LONGER description scores LESS.
+  `content_text.build_annotation` writes 300-480 characters and the job only rewrites where the 100-500
+  condition is unmet or the live description is outside 100-500. (2026-12-01/02 the job wrote 600-1500
+  characters and cut 151 offers' rating by ~12.5 points; repaired the same day with `--only-offers`.)
+  The rating levers that matter are media (weight 45: 8+ photos 60, video 40) and other attributes (30).
+- **Safety brake**: if yesterday's verified batch lost more than `BATCH_DROP_STOP` (2.0) rating points on
+  average, the run pushes nothing and exits 2 (the health check reports it). `--only-offers FILE` (a
+  deliberate, listed repair) is exempt and ignores the cooldown.
 - **R2 cleanup**: once every offer_id of a group is verified, the group's
   generated files are deleted locally AND on R2 (business instruction
   2026-08-27). A group with a failed offer keeps its files for the retry.
