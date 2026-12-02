@@ -10,7 +10,11 @@ Tabs, in order:
     34 hours' card (both from the 10:00 daily report's overview_metrics,
     warning colour when metrics_built_at is older than 26h), 'data as of'
     (warning colour when older than 26h) and any source that isn't ok.
-    Refresh runs account_snapshot.py (offline) and reloads.
+    Refresh runs account_snapshot.py (offline) and reloads. The tab also
+    rebuilds the snapshot itself (same worker-thread path, never two runs at
+    once) on open and every 15 min when snapshot_needs_rebuild() says it is
+    missing, corrupt, over 1h old or older than one of its input files:
+    daily_run.py and the 10am report, which used to rebuild it, are retired.
   * Daily tasks -- view-only status (DailyTasksTab): scheduled MandsOzon* /
     OzonSales_* tasks, one scrollable card per task (build_task_sections:
     display name via TASK_DISPLAY_NAMES, next run, last run, coloured result
@@ -1231,6 +1235,51 @@ def load_snapshot(path):
     return data, "ok"
 
 
+# Files account_snapshot.py reads: a newer mtime than the snapshot's built_at
+# means the Overview should rebuild it (daily_run and the 10am report, which
+# used to rebuild it, are retired since 2026-11-30).
+SNAPSHOT_INPUT_FILES = ("price_update_history.jsonl", "stock_update_history.jsonl",
+                        "hm_stock_last_run.json", "catalog_live_offer_ids.json",
+                        "catalog_status.json", "catalog_live_prices.json",
+                        "overview_metrics.json", "warehouse_assignments.json")
+SNAPSHOT_MAX_AGE_HOURS = 1
+OVERVIEW_AUTO_FIRST_MS = 100
+OVERVIEW_AUTO_EVERY_MS = 15 * 60_000
+
+
+def snapshot_needs_rebuild(snapshot_path, input_paths, now=None, max_age_hours=SNAPSHOT_MAX_AGE_HOURS):
+    """True when account_snapshot.json should be rebuilt: missing / corrupt /
+    no readable built_at, built_at older than max_age_hours, or any existing
+    input file modified after built_at. Missing inputs are ignored. Never raises
+    (an unexpected error -> True, a rebuild is offline and harmless)."""
+    try:
+        snap, state = load_snapshot(snapshot_path)
+        if state != "ok":
+            return True
+        built = parse_iso(snap.get("built_at"))
+        if built is None:
+            return True
+        now = now if isinstance(now, datetime) else datetime.now()
+        if now.tzinfo is not None:
+            now = now.astimezone().replace(tzinfo=None)
+        try:
+            max_age = float(max_age_hours)
+        except (TypeError, ValueError):
+            max_age = SNAPSHOT_MAX_AGE_HOURS
+        if now - built > timedelta(hours=max_age):
+            return True
+        for p in input_paths or ():
+            try:
+                mtime = datetime.fromtimestamp(os.path.getmtime(p))
+            except (OSError, TypeError, ValueError, OverflowError):
+                continue
+            if mtime > built:
+                return True
+        return False
+    except Exception:
+        return True
+
+
 def snapshot_placeholder(state):
     if state == "missing":
         return NO_SNAPSHOT_TEXT
@@ -1725,12 +1774,14 @@ class OverviewTab(_WidgetHelpers):
         self.refresh_btn.pack(side="left")
         tk.Label(act, textvariable=self.status_var, bg=BG, fg=MUTED, font=(FONT, 8),
                  anchor="w").pack(side="left", fill="x", expand=True, padx=(10, 0))
-        self.label(act, "Refresh runs account_snapshot.py (offline, local files only).", 8, MUTED).pack(side="right")
+        self.label(act, "Refresh runs account_snapshot.py (offline, local files only); "
+                        "it also rebuilds itself when stale.", 8, MUTED).pack(side="right")
 
         self.body = tk.Frame(outer, bg=BG)
         self.body.pack(fill="both", expand=True)
 
         self.load_local()
+        self.app.root.after(OVERVIEW_AUTO_FIRST_MS, self._auto_check)
 
     # ---------- data ----------
     def load_local(self):
@@ -1839,26 +1890,37 @@ class OverviewTab(_WidgetHelpers):
                            wraplength=self.px(300)).grid(row=i, column=1, sticky="e", padx=(10, 0))
 
     # ---------- actions (the subprocess runs in a thread) ----------
-    def on_refresh(self):
+    def on_refresh(self, auto=False):
         if self.busy:
             return
         self.busy = True
         self.refresh_btn.configure(state="disabled")
-        self.status_var.set(f"Running account_snapshot.py since {datetime.now():%H:%M}…")
+        self.status_var.set(f"{'Auto-refresh: running' if auto else 'Running'} account_snapshot.py "
+                            f"since {datetime.now():%H:%M}…")
 
         def work():
             rc, out = run_script("account_snapshot")
-            self.app.post(self._refresh_done, rc, out)
+            self.app.post(self._refresh_done, rc, out, auto)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _refresh_done(self, rc, out):
+    def _refresh_done(self, rc, out, auto=False):
         self.busy = False
         self.refresh_btn.configure(state="normal")
         ok = "ok" if rc == 0 else ("failed" if rc is not None else "not run")
-        self.status_var.set(f"Refreshed {datetime.now():%H:%M}: account_snapshot.py {ok}"
-                            + ("" if rc == 0 else f" ({tail(out, 1)})"))
+        self.status_var.set(f"{'Auto-refreshed' if auto else 'Refreshed'} {datetime.now():%H:%M}: "
+                            f"account_snapshot.py {ok}" + ("" if rc == 0 else f" ({tail(out, 1)})"))
         self.load_local()
+
+    def _auto_check(self):
+        """On open and every 15 min (UI thread, a few local stat calls): rebuilds
+        the snapshot through on_refresh when snapshot_needs_rebuild says so."""
+        try:
+            if not self.busy and snapshot_needs_rebuild(
+                    HERE / ACCOUNT_SNAPSHOT_FILE, [HERE / n for n in SNAPSHOT_INPUT_FILES]):
+                self.on_refresh(auto=True)
+        finally:
+            self.app.root.after(OVERVIEW_AUTO_EVERY_MS, self._auto_check)
 
 
 build_overview_tab = OverviewTab  # backward-compatible name

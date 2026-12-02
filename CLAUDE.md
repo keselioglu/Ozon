@@ -221,7 +221,14 @@ tkinter window with three tabs:
   run, see step 15, so it reads 0 until H&M prices are pushed). Products, articles,
   unparsed, sizes and catalog freshness are no longer shown (snapshot v2).
   Its Refresh runs `account_snapshot.py`, which is offline and only writes
-  that local file; fresh Ozon numbers arrive with the 10am job.
+  that local file. Since daily_run and the 10am report are retired, the
+  Overview also rebuilds the snapshot itself (task #229): on open (after
+  100 ms) and every 15 min it calls the pure
+  `snapshot_needs_rebuild(snapshot, SNAPSHOT_INPUT_FILES, now)` (True when
+  missing/corrupt, `built_at` over 1h old, or any input file such as
+  `price_update_history.jsonl` modified after `built_at`; never raises) and
+  then runs the same worker-thread path as Refresh (never two runs at once),
+  status "Auto-refreshed HH:MM: account_snapshot.py ok".
 - **Daily tasks**: `task_status.py` → `schtasks /query /fo CSV /v` +
   `daily_run_status.json` + the run-history files. One scrollable card per
   scheduled task (display names: "MS stock update", "H&M stock update",

@@ -425,3 +425,153 @@ def test_overview_renders_in_real_tk(tmp_path, monkeypatch):
         assert [b.cget("text") for b in buttons] == ["Refresh"]
     finally:
         root.destroy()
+
+
+# --- auto-rebuild when stale (task #229) ----------------------------------------------
+
+def _write_snap(path, built):
+    snap = _snapshot()
+    snap["built_at"] = built.isoformat(timespec="seconds")
+    path.write_text(json.dumps(snap), encoding="utf-8")
+
+
+def _touch(path, when):
+    path.write_text("{}", encoding="utf-8")
+    ts = when.timestamp()
+    os.utime(path, (ts, ts))
+
+
+def test_snapshot_needs_rebuild_missing_and_corrupt(tmp_path):
+    p = tmp_path / "account_snapshot.json"
+    assert ui.snapshot_needs_rebuild(p, [], NOW) is True
+    p.write_text("{not json", encoding="utf-8")
+    assert ui.snapshot_needs_rebuild(p, [], NOW) is True
+    snap = _snapshot()
+    snap["built_at"] = "garbage"
+    p.write_text(json.dumps(snap), encoding="utf-8")
+    assert ui.snapshot_needs_rebuild(p, [], NOW) is True
+
+
+def test_snapshot_needs_rebuild_fresh_with_older_inputs(tmp_path):
+    p = tmp_path / "account_snapshot.json"
+    built = NOW - timedelta(minutes=10)
+    _write_snap(p, built)
+    inp = tmp_path / "price_update_history.jsonl"
+    _touch(inp, built - timedelta(hours=3))
+    assert ui.snapshot_needs_rebuild(p, [inp, tmp_path / "missing.json"], NOW) is False
+
+
+def test_snapshot_needs_rebuild_input_newer(tmp_path):
+    p = tmp_path / "account_snapshot.json"
+    built = NOW - timedelta(minutes=10)
+    _write_snap(p, built)
+    old = tmp_path / "stock_update_history.jsonl"
+    new = tmp_path / "price_update_history.jsonl"
+    _touch(old, built - timedelta(hours=3))
+    _touch(new, built + timedelta(minutes=5))
+    assert ui.snapshot_needs_rebuild(p, [old, new], NOW) is True
+
+
+def test_snapshot_needs_rebuild_too_old(tmp_path):
+    p = tmp_path / "account_snapshot.json"
+    _write_snap(p, NOW - timedelta(hours=2))
+    assert ui.snapshot_needs_rebuild(p, [], NOW) is True
+    assert ui.snapshot_needs_rebuild(p, [], NOW, max_age_hours=3) is False
+    # the real 2026-11-25 snapshot opened on 2026-12-02
+    _write_snap(p, datetime(2026, 11, 25, 11, 39))
+    assert ui.snapshot_needs_rebuild(p, [], datetime(2026, 12, 2, 9, 0)) is True
+
+
+def test_snapshot_needs_rebuild_bad_inputs_never_raise(tmp_path):
+    p = tmp_path / "account_snapshot.json"
+    _write_snap(p, NOW - timedelta(minutes=10))
+    for args in ((None, None, None), (p, [None, 5, object(), "\0bad"], NOW), (p, 42, NOW),
+                 (p, [], "not a date"), (p, [], NOW, "x"), (p, [], NOW, None), (12, [], NOW)):
+        assert ui.snapshot_needs_rebuild(*args) in (True, False)
+    assert ui.snapshot_needs_rebuild(p, [None, 5, "\0bad"], NOW) is False
+
+
+def test_snapshot_input_files_match_account_snapshot():
+    expected = {account_snapshot.CATALOG_STATUS_FILE, account_snapshot.WAREHOUSE_FILE,
+                account_snapshot.LIVE_IDS_FILE, account_snapshot.LIVE_PRICES_FILE,
+                account_snapshot.OVERVIEW_METRICS_FILE, account_snapshot.STOCK_HISTORY_FILE,
+                account_snapshot.PRICE_HISTORY_FILE, account_snapshot.HM_LAST_RUN_FILE}
+    assert set(ui.SNAPSHOT_INPUT_FILES) == expected
+
+
+class _FakeRoot:
+    def __init__(self):
+        self.after_calls = []
+
+    def after(self, ms, fn):
+        self.after_calls.append((ms, fn))
+
+
+class _FakeVar:
+    def __init__(self):
+        self.value = ""
+
+    def set(self, v):
+        self.value = v
+
+
+class _FakeBtn:
+    def configure(self, **kw):
+        pass
+
+
+def _fake_tab(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "HERE", tmp_path)
+    tab = object.__new__(ui.OverviewTab)
+    tab.app = type("A", (), {})()
+    tab.app.root = _FakeRoot()
+    tab.app.posted = []
+    tab.app.post = lambda fn, *a: tab.app.posted.append((fn, a))
+    tab.busy = False
+    tab.status_var = _FakeVar()
+    tab.refresh_btn = _FakeBtn()
+    tab.load_local = lambda: None
+    return tab
+
+
+def test_auto_check_rebuilds_when_stale_and_reschedules(tmp_path, monkeypatch):
+    tab = _fake_tab(tmp_path, monkeypatch)
+    calls = []
+    threads = []
+    monkeypatch.setattr(ui, "run_script", lambda action: calls.append(action) or (0, "ok"))
+
+    class T:
+        def __init__(self, target, daemon):
+            self.target = target
+
+        def start(self):
+            threads.append(self.target)
+
+    monkeypatch.setattr(ui.threading, "Thread", T)
+    tab._auto_check()  # no snapshot -> rebuild
+    assert tab.busy is True and len(threads) == 1
+    assert tab.app.root.after_calls[-1] == (ui.OVERVIEW_AUTO_EVERY_MS, tab._auto_check)
+
+    tab._auto_check()  # busy -> no second run
+    assert len(threads) == 1
+    tab.on_refresh()  # the button too
+    assert len(threads) == 1
+
+    threads[0]()  # worker: result handed back through app.post only
+    assert calls == ["account_snapshot"]
+    fn, args = tab.app.posted[0]
+    fn(*args)
+    assert tab.busy is False
+    assert tab.status_var.value.startswith("Auto-refreshed ") and tab.status_var.value.endswith(
+        "account_snapshot.py ok")
+
+
+def test_auto_check_skips_fresh_snapshot(tmp_path, monkeypatch):
+    tab = _fake_tab(tmp_path, monkeypatch)
+    _write_snap(tmp_path / ui.ACCOUNT_SNAPSHOT_FILE, datetime.now() - timedelta(minutes=5))
+    monkeypatch.setattr(ui, "run_script", lambda action: pytest.fail("must not run"))
+    started = []
+    monkeypatch.setattr(ui.threading, "Thread", lambda **kw: started.append(kw))
+    tab._auto_check()
+    assert started == [] and tab.busy is False
+    assert len(tab.app.root.after_calls) == 1
