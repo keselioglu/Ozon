@@ -229,6 +229,13 @@ tkinter window with three tabs:
   `price_update_history.jsonl` modified after `built_at`; never raises) and
   then runs the same worker-thread path as Refresh (never two runs at once),
   status "Auto-refreshed HH:MM: account_snapshot.py ok".
+  `overview_refresh.py` (task #231, read-only) also rebuilds every input
+  first: `catalog_status.py` → `daily_report.py --overview-metrics-only`
+  (only `overview_metrics.json`: no GitHub post, Telegram or report
+  history) → `account_snapshot.py`, each step in its own subprocess
+  (timeouts 15/15/5 min, a failed step doesn't stop the next). Exit 0 iff
+  the snapshot step succeeded; one line per run in gitignored
+  `overview_refresh_history.jsonl`.
 - **Daily tasks**: `task_status.py` → `schtasks /query /fo CSV /v` +
   `daily_run_status.json` + the run-history files. One scrollable card per
   scheduled task (display names: "MS stock update", "H&M stock update",

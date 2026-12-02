@@ -83,3 +83,5 @@ variant_conflicts_report.txt
 variant_fix_report.json
 variant_fix_report.txt
 variant_fix_log.jsonl
+# overview_refresh.py (task #231) run history
+overview_refresh_history.jsonl

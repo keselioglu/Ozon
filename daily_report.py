@@ -115,6 +115,9 @@ daily_plan label ("Unknown" if unresolved, only picked as top when nothing
 else sold). Unknown values are null; splits are 0% when nothing sold. The
 24h snapshot, markdown, Telegram text and daily_report_history.jsonl are
 unchanged.
+`python daily_report.py --overview-metrics-only` (task #231, run by
+overview_refresh.py) writes only overview_metrics.json via
+refresh_overview_metrics(): no GitHub post, no Telegram, no history line.
 """
 import json
 import os
@@ -780,6 +783,52 @@ def build_telegram_failure_text(exc, run_status, today_str):
         return "\n".join(head)
 
 
+def write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate):
+    """Fetches the 34h sales and writes overview_metrics.json. Shared by
+    gather_report() and refresh_overview_metrics() so the two can't drift.
+    A 34h sales failure still writes the campaigns with sales=None; a write
+    failure raises (gather_report() logs it and carries on)."""
+    sales_34h = None
+    try:
+        sales_34h = get_sales_34h(ms_prices, usd_try_rate)
+    except Exception as e:
+        print(f"  34h sales failed: {type(e).__name__}: {e}")
+    return write_overview_metrics(campaign_metrics, sales_34h, path=overview_metrics_path())
+
+
+def refresh_overview_metrics():
+    """`--overview-metrics-only` (task #231, used by overview_refresh.py):
+    read-only campaign + 34h sales reads, then overview_metrics.json. Nothing
+    else: no GitHub post, no Telegram, no daily_report_history.jsonl line.
+    Raises if the campaigns can't be read or the file can't be written, so
+    the old file stays and the caller sees a failure."""
+    print("Fetching live USD/TRY rate and M&S prices...")
+    usd_try_rate = fetch_usd_try_rate()
+    ms_prices = load_ms_prices()
+    print("Campaign stats...")
+    campaign_metrics = campaign_metrics_from_stats(get_campaign_stats(usd_try_rate, ms_prices))
+    print("Overview metrics (campaigns + 34h sales)...")
+    data = write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate)
+    print(f"Wrote {overview_metrics_path()}")
+    return data
+
+
+def cli(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(
+        description="Daily business report (GitHub issue + Telegram). With "
+                    "--overview-metrics-only it only rebuilds overview_metrics.json.")
+    ap.add_argument("--overview-metrics-only", action="store_true",
+                    help="only write overview_metrics.json (campaigns + 34h sales); "
+                         "no GitHub post, no Telegram, no report history")
+    args = ap.parse_args(argv)
+    if args.overview_metrics_only:
+        refresh_overview_metrics()
+        return 0
+    main()
+    return 0
+
+
 def main():
     # daily_run.py dates its status with the LOCAL date, so compare against that.
     local_today = datetime.now().strftime("%Y-%m-%d")
@@ -834,12 +883,7 @@ def gather_report():
 
     print("Overview metrics (campaigns + 34h sales)...")
     try:
-        sales_34h = None
-        try:
-            sales_34h = get_sales_34h(ms_prices, usd_try_rate)
-        except Exception as e:
-            print(f"  34h sales failed: {type(e).__name__}: {e}")
-        write_overview_metrics(campaign_metrics, sales_34h, path=overview_metrics_path())
+        write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate)
     except Exception as e:
         print(f"  overview_metrics.json not written: {type(e).__name__}: {e}")
 
@@ -870,4 +914,4 @@ def gather_report():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(cli())
