@@ -920,3 +920,127 @@ def test_offer_id_click_to_copy_in_real_tk(monkeypatch):
         assert errors == []
     finally:
         root.destroy()
+
+
+# --- 'Fix product errors' card (task #241) ---------------------------------------------
+
+FIX_LABELS = ["Products with errors", "Not for sale", "Archived: older than 3 months",
+              "Archived: other rules", "Fixed (re-imported)", "Left for the owner"]
+FIX_ENTRY = {"source": "product_error_fixes_history.jsonl", "date": "2026-11-25",
+             "finished_at": "2026-11-25T03:31:02+00:00", "apply": True, "not_for_sale": 2469,
+             "with_errors": 1234, "old_errors": 8, "archived": 80, "archived_old": 8,
+             "archive_fbo_pending": 1, "archive_failed": 0, "imported": 12, "import_failed": 0,
+             "reported": 51, **_blank()}
+
+
+def _fix_status(entry=None, **extra_metrics):
+    st = _section_status(dict(METRICS, **extra_metrics))
+    st["tasks"] = st["tasks"] + [_task("OzonSales_DailyFixProductErrors",
+                                       next_run="11/26/2026 6:30:00 AM")]
+    if entry is not None:
+        st["task_metrics"]["fix_errors"] = entry
+    return st
+
+
+def _fix_card(status):
+    return next(s for s in ui.build_task_sections(status, now=NOW)
+                if s["task_name"] == "OzonSales_DailyFixProductErrors")
+
+
+def test_fix_errors_card_labels_and_values():
+    card = _fix_card(_fix_status(FIX_ENTRY))
+    assert card["title"] == "Fix product errors"
+    assert [m[0] for m in card["metrics"]] == FIX_LABELS
+    assert [(v, lv) for _, v, lv in card["metrics"]] == [
+        ("1,234", "good"), ("2,469", "good"), ("8", "good"), ("72", "good"), ("12", "good"),
+        ("51", "good")]
+    assert card["note"] is None and card["note_level"] is None
+    assert card["examples"] == [] and card["examples_title"] == ""
+    # the full scheduler path (\OzonSales_DailyFixProductErrors) is matched too
+    st = _fix_status(FIX_ENTRY)
+    st["tasks"][-1]["name"] = r"\OzonSales_DailyFixProductErrors"
+    card = next(s for s in ui.build_task_sections(st, now=NOW) if s["title"] == "Fix product errors")
+    assert card["task_name"] == r"\OzonSales_DailyFixProductErrors"
+    assert [m[0] for m in card["metrics"]] == FIX_LABELS
+    assert [m[1] for m in card["metrics"]][0] == "1,234"
+
+
+def test_fix_errors_card_without_entry_is_all_dash():
+    card = _fix_card(_fix_status())
+    assert [m[0] for m in card["metrics"]] == FIX_LABELS
+    assert all(v == "—" and lv == "muted" for _, v, lv in card["metrics"])
+    assert card["note"] is None
+
+
+def test_fix_errors_other_rules_and_old_lines():
+    vals = lambda e: [v for _, v, _ in ui.fix_errors_metrics(e, "2026-11-25")[0]]
+    # a line from before task #240: no archived_old -> "other rules" shows every archive
+    old = dict(FIX_ENTRY, archived_old=None, old_errors=None, archived=72)
+    assert vals(old)[2:4] == ["—", "72"]
+    assert vals(dict(FIX_ENTRY, archived=None))[2:4] == ["8", "—"]
+    assert vals(dict(FIX_ENTRY, archived=8, archived_old=8))[3] == "0"
+    assert vals(dict(FIX_ENTRY, archived=3, archived_old=8))[3] == "—"  # inconsistent -> unknown
+    assert vals(dict(FIX_ENTRY, archived=10, archived_old="x"))[3] == "—"
+
+
+def test_fix_errors_card_notes():
+    stale = _fix_card(_fix_status(dict(FIX_ENTRY, date="2026-11-24", apply=False, archive_failed=3)))
+    assert stale["note"] == "counts from 2026-11-24 (latest run not recorded)"
+    assert stale["note_level"] == "warning"
+    assert [v for _, v, _ in stale["metrics"]][0] == "1,234"  # older counts are still shown
+    dry = _fix_card(_fix_status(dict(FIX_ENTRY, apply=False, archived=None, archived_old=None,
+                                     imported=None, archive_failed=None, import_failed=None)))
+    assert dry["note"] == "latest run was a dry run (nothing changed on Ozon)"
+    assert dry["note_level"] == "warning"
+    assert [v for _, v, _ in dry["metrics"]] == ["1,234", "2,469", "—", "—", "—", "51"]
+    failed = _fix_card(_fix_status(dict(FIX_ENTRY, archive_failed=2, import_failed=1234)))
+    assert failed["note"] == "archive failed 2, import failed 1,234"
+    assert failed["note_level"] == "warning"
+    only_import = _fix_card(_fix_status(dict(FIX_ENTRY, archive_failed=None, import_failed=5)))
+    assert only_import["note"] == "archive failed 0, import failed 5"
+    # apply unknown (None) is not called a dry run
+    assert _fix_card(_fix_status(dict(FIX_ENTRY, apply=None)))["note"] is None
+
+
+def test_fix_errors_card_leaves_other_cards_unchanged():
+    with_fix = {s["task_name"]: s for s in ui.build_task_sections(_fix_status(FIX_ENTRY), now=NOW)}
+    without = {s["task_name"]: s for s in ui.build_task_sections(_section_status(METRICS), now=NOW)}
+    assert set(with_fix) - set(without) == {"OzonSales_DailyFixProductErrors"}
+    for name, sec in without.items():
+        assert with_fix[name] == sec
+
+
+@pytest.mark.parametrize("bad", [None, "x", 5, [], [1, 2], {"date": 7, "apply": "no"},
+                                 {"with_errors": "lots", "archived": True, "archived_old": [1]},
+                                 {"date": None, "archive_failed": "2", "import_failed": -1},
+                                 {"archived": 2 ** 70, "archived_old": 1.5}])
+def test_fix_errors_garbage_never_raises(bad):
+    metrics, note, level = ui.fix_errors_metrics(bad, "2026-11-25")
+    assert [m[0] for m in metrics] == FIX_LABELS
+    assert note is None or isinstance(note, str)
+    assert level in (None, "warning")
+    for today in (None, 5, "", object()):
+        assert len(ui.fix_errors_metrics(bad, today)[0]) == 6
+    card = _fix_card(_fix_status(bad))
+    assert [m[0] for m in card["metrics"]] == FIX_LABELS
+
+
+def test_fix_errors_card_from_task_status(tmp_path):
+    """End to end: a real history line read by task_status, shown on the card."""
+    import json
+    import task_status as ts
+    (tmp_path / "product_error_fixes_history.jsonl").write_text(json.dumps(
+        {"at": "2026-12-02T03:30:28+00:00", "apply": True, "not_for_sale": 469,
+         "counts": {"archive:SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT": 72,
+                    "report:SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT": 59, "fix:DESCRIPTION_DECLINE": 12},
+         "build_problems": 0, "archived": 72, "archive_fbo_pending": 0, "archive_failed": 0,
+         "imported": 12, "import_failed": 0}) + "\n", encoding="utf-8")
+    metrics, _ = ts.load_task_metrics(tmp_path)
+    st = _fix_status(metrics["fix_errors"])
+    st["today"] = metrics["fix_errors"]["date"]
+    card = _fix_card(st)
+    assert [(l, v) for l, v, _ in card["metrics"]] == [
+        ("Products with errors", "143"), ("Not for sale", "469"),
+        ("Archived: older than 3 months", "—"), ("Archived: other rules", "72"),
+        ("Fixed (re-imported)", "12"), ("Left for the owner", "59")]
+    assert card["note"] is None

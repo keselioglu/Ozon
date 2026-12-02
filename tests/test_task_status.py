@@ -443,3 +443,116 @@ def test_task_metrics_stock_examples_old_and_garbage(tmp_path):
     assert m["ms_stock"]["examples"] == [] and m["hm_stock"]["examples"] == []
     for bad in (None, 5, {"a": 1}, [1, "x", None]):
         assert ts._clean_examples(bad) == []
+
+
+# ---------------------------------------------------------------- fix product errors (task #241)
+
+FIX_NEW = {"at": "2026-12-03T03:31:02+00:00", "apply": True, "not_for_sale": 470,
+           "counts": {"archive_old:SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT": 8,
+                      "archive:SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT": 72,
+                      "report:SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT": 51,
+                      "fix:DESCRIPTION_DECLINE": 12},
+           "build_problems": 0, "date": "2026-12-03", "with_errors": 1234, "old_errors": 8,
+           "reported": 51, "archived": 80, "archive_fbo_pending": 1, "archive_failed": 2,
+           "imported": 12, "import_failed": 3, "archived_old": 8}
+# The real 06:30 line of 2026-12-02, written before task #240 (no date / with_errors / reported).
+FIX_OLD = {"at": "2026-12-02T03:30:28+00:00", "apply": True, "not_for_sale": 469,
+           "counts": {"archive:SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT": 72,
+                      "report:SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT": 59,
+                      "fix:DESCRIPTION_DECLINE": 12},
+           "build_problems": 0, "archived": 72, "archive_fbo_pending": 0, "archive_failed": 0,
+           "imported": 12, "import_failed": 0}
+FIX_FIELDS = ("date", "finished_at", "apply", "not_for_sale", "with_errors", "old_errors",
+              "archived", "archived_old", "archive_fbo_pending", "archive_failed", "imported",
+              "import_failed", "reported")
+
+
+def test_fix_errors_task_key():
+    assert ts.FIX_ERRORS_HISTORY_NAME == "product_error_fixes_history.jsonl"
+    assert ts.TASK_METRIC_KEYS["OzonSales_DailyFixProductErrors"] == "fix_errors"
+    assert ts.metric_key_for_task("OzonSales_DailyFixProductErrors") == "fix_errors"
+    assert ts.metric_key_for_task("ozonsales_dailyfixproducterrors") == "fix_errors"
+    assert ts.metric_key_for_task(r"\OZONSALES_DAILYFIXPRODUCTERRORS") == "fix_errors"
+    assert ts.metric_key_for_task(r"\Folder\OzonSales_DailyFixProductErrors") == "fix_errors"
+    assert ts.metric_key_for_task("OzonSales_DailyFixProductErrorsX") is None
+
+
+def test_fix_errors_new_style_line(tmp_path):
+    _jsonl(tmp_path / "product_error_fixes_history.jsonl", FIX_OLD, FIX_NEW)
+    m, errors = ts.load_task_metrics(tmp_path)
+    assert errors == [] and set(m) == {"fix_errors"}
+    fe = m["fix_errors"]
+    assert _all_fields(fe) and all(k in fe for k in FIX_FIELDS)
+    assert all(fe[k] is None for k in ts.TASK_METRIC_FIELDS)
+    assert fe["source"] == "product_error_fixes_history.jsonl"
+    assert fe["date"] == "2026-12-03" and fe["finished_at"] == "2026-12-03T03:31:02+00:00"
+    assert fe["apply"] is True
+    assert (fe["with_errors"], fe["not_for_sale"], fe["old_errors"]) == (1234, 470, 8)
+    assert (fe["archived"], fe["archived_old"], fe["archive_fbo_pending"]) == (80, 8, 1)
+    assert (fe["archive_failed"], fe["imported"], fe["import_failed"]) == (2, 12, 3)
+    assert fe["reported"] == 51  # the line's own key wins over counts
+
+
+def test_fix_errors_old_line_from_counts(tmp_path):
+    _jsonl(tmp_path / "product_error_fixes_history.jsonl", FIX_OLD)
+    m, errors = ts.load_task_metrics(tmp_path)
+    assert errors == []
+    fe = m["fix_errors"]
+    assert fe["with_errors"] == 143 and fe["reported"] == 59
+    assert fe["archived_old"] is None and fe["old_errors"] is None
+    assert (fe["archived"], fe["imported"], fe["not_for_sale"]) == (72, 12, 469)
+    assert fe["apply"] is True and fe["finished_at"] == "2026-12-02T03:30:28+00:00"
+    # no 'date' key: 'at' converted to the local date
+    expected = datetime.fromisoformat("2026-12-02T03:30:28+00:00").astimezone().strftime("%Y-%m-%d")
+    assert fe["date"] == expected
+
+
+def test_fix_errors_counts_fallback_skips_stuck_and_junk():
+    rec = {"at": "2026-12-01T07:40:25Z", "apply": False,
+           "counts": {"nudge:stuck_no_error": 330, "archive:stuck_no_error": 4,
+                      "fix:ML_INCORRECT_VOLUME_WEIGHT,DESCRIPTION_DECLINE": 5,
+                      "report:SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT": 27, "report:needs_owner": 3,
+                      "nocolon": 99, "fix:X": "7", "fix:Y": True, "fix:Z": None, "skip_old:A": 2}}
+    fe = ts._fix_errors_metrics(rec)
+    assert fe["with_errors"] == 5 + 27 + 3 + 2 and fe["reported"] == 30
+    assert fe["apply"] is False and fe["date"]
+    assert ts._fix_errors_metrics({"counts": {}})["with_errors"] == 0
+    assert ts._fix_errors_metrics({})["with_errors"] is None  # no counts -> unknown, never 0
+
+
+def test_fix_errors_dry_run_line(tmp_path):
+    dry = {k: v for k, v in FIX_NEW.items()
+           if k not in ("archived", "archive_fbo_pending", "archive_failed", "imported",
+                        "import_failed", "archived_old")}
+    dry["apply"] = False
+    _jsonl(tmp_path / "product_error_fixes_history.jsonl", FIX_NEW, dry)
+    fe = ts.load_task_metrics(tmp_path)[0]["fix_errors"]
+    assert fe["apply"] is False and fe["with_errors"] == 1234 and fe["old_errors"] == 8
+    assert all(fe[k] is None for k in ("archived", "archived_old", "imported", "import_failed",
+                                       "archive_failed", "archive_fbo_pending"))
+
+
+def test_fix_errors_garbage_and_corrupt_lines(tmp_path):
+    p = tmp_path / "product_error_fixes_history.jsonl"
+    p.write_text(json.dumps(FIX_OLD) + "\n\nnot json\n[1, 2]\n{\"at\": \"2026-12-03", encoding="utf-8")
+    m, errors = ts.load_task_metrics(tmp_path)
+    assert errors == [] and m["fix_errors"]["with_errors"] == 143  # last valid line
+    p.write_text("garbage\n{bad\n", encoding="utf-8")
+    m, errors = ts.load_task_metrics(tmp_path)
+    assert "fix_errors" not in m
+    assert errors and "product_error_fixes_history.jsonl" in errors[0]
+    weird = {"at": 5, "date": ["x"], "apply": "yes", "with_errors": "lots", "archived": True,
+             "reported": 1.5, "counts": ["not", "a", "dict"], "imported": None}
+    fe = ts._fix_errors_metrics(weird)
+    assert all(k in fe for k in FIX_FIELDS)
+    assert fe["finished_at"] is None and fe["date"] is None and fe["apply"] is None
+    assert fe["with_errors"] is None and fe["archived"] is None and fe["imported"] is None
+    assert fe["reported"] == 1.5  # through _num, like every other metric
+    for at in ("garbage", "2026-12-02T03:30:28", "", None):  # naive / unparsable -> no date
+        assert ts._fix_errors_metrics({"at": at})["date"] is None
+
+
+def test_fix_errors_missing_file_gives_no_entry(tmp_path):
+    _jsonl(tmp_path / "stock_update_history.jsonl", MS_REC)
+    m, errors = ts.load_task_metrics(tmp_path)
+    assert errors == [] and "fix_errors" not in m and set(m) == {"ms_stock"}

@@ -472,7 +472,9 @@ checked, Prices checked, SKU prices updated, Campaign limit prices updated,
 SKU stock checked, SKU stock updated. The MS / H&M stock cards
 (`TASK_SECTION_FIELDS`, decided by the task, even with missing data) show
 only URLs checked, SKU stock checked and SKU stock updated; every other card
-shows all six. Sources (`TASK_METRIC_KEYS`):
+shows all six (the new-products card, `planner_ui.new_products_metrics`, and the
+"Fix product errors" card, see below, show their own six). Sources
+(`TASK_METRIC_KEYS`):
 - `OzonSales_DailyStockUpdate`: `stock_update_history.jsonl` (written by
   `refresh_live_stock.py`): `pages_checked`, `products_checked`,
   `comparison.increased + decreased`. The 4am `daily_run.py` also runs this
@@ -493,6 +495,29 @@ shows all six. Sources (`TASK_METRIC_KEYS`):
   share), and the card's counts are those totals. An external dashboard
   reads `price_update_history.jsonl`, so only add keys there; never rename
   or remove them.
+- `OzonSales_DailyFixProductErrors` (task #241): key `fix_errors`, from the last
+  valid line of `product_error_fixes_history.jsonl` (`fix_product_errors.py`;
+  `task_status._fix_errors_metrics`): `date` (the line's `date`, else `at` as
+  an aware ISO time converted to the local date), `finished_at` (`at`), `apply`,
+  `not_for_sale`, `with_errors`, `old_errors`, `archived`, `archived_old`,
+  `archive_fbo_pending`, `archive_failed`, `imported`, `import_failed`,
+  `reported`. Lines from before task #240 have no `with_errors` / `reported`:
+  they come from `counts` (`with_errors` = the int counts whose part after
+  `:` isn't `stuck_no_error`, `reported` = the `report:*` counts; the
+  2026-12-02 line gives 143 and 59); `archived_old` stays None. A missing file
+  gives no entry and no error. `fix_errors` is NOT in `TASK_METRIC_APPLIES`:
+  its card is built by the pure `planner_ui.fix_errors_metrics(entry, today)`
+  with its own six metrics, in this order: Products with errors
+  (`with_errors`), Not for sale, Archived: older than 3 months
+  (`archived_old`), Archived: other rules (`archived − archived_old`; just
+  `archived` when `archived_old` is None, i.e. an older line; `—` when
+  unknown or negative), Fixed (re-imported) (`imported`), Left for the owner
+  (`reported`); no entry → six `—`. Note, the first that applies: the usual
+  "counts from YYYY-MM-DD (latest run not recorded)", then "latest run was a
+  dry run (nothing changed on Ozon)" when `apply` is False (a manual dry run
+  also writes a history line), then "archive failed N, import failed M" when
+  either is above 0; all warnings. No examples panel and no Ozon read: the
+  card only reads the history file.
 
 A metric that doesn't apply to a task, or one that has no value (e.g. an
 older record), shows `—`. MandsOzon* tasks and unmapped tasks get all `—`.

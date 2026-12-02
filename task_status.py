@@ -20,6 +20,16 @@ Gathers three things:
                        with price_update_history.jsonl (daily_price_update.py);
                        each half keeps its own refresh_/update_ date and
                        finished_at.
+        'fix_errors' <- product_error_fixes_history.jsonl (fix_product_errors.py,
+                       task #241): date (the line's 'date', else 'at' as a local
+                       date), finished_at ('at'), apply, not_for_sale,
+                       with_errors, old_errors, archived, archived_old,
+                       archive_fbo_pending, archive_failed, imported,
+                       import_failed, reported. Lines from before task #240 have
+                       no with_errors / reported: they are summed from 'counts'
+                       (with_errors = every '<action>:<codes>' count whose codes
+                       aren't 'stuck_no_error'; reported = the 'report:*'
+                       counts); archived_old stays None.
       Every entry carries all of TASK_METRIC_FIELDS (None = not applicable or
       unknown, e.g. old records without the newer keys -- never 0).
       TASK_METRIC_KEYS maps a scheduled task's short name (case-insensitive)
@@ -56,6 +66,7 @@ MS_STOCK_HISTORY_NAME = "stock_update_history.jsonl"
 HM_STOCK_HISTORY_NAME = "hm_stock_update_history.jsonl"
 PRICE_REFRESH_HISTORY_NAME = "price_refresh_history.jsonl"
 PRICE_UPDATE_HISTORY_NAME = "price_update_history.jsonl"
+FIX_ERRORS_HISTORY_NAME = "product_error_fixes_history.jsonl"
 
 # The six standard per-task metrics, in display order. Always present on every
 # load_task_metrics() entry; None when not applicable or unknown.
@@ -66,6 +77,7 @@ TASK_METRIC_KEYS = {
     "OzonSales_DailyStockUpdate": "ms_stock",
     "OzonSales_DailyHMStockUpdate": "hm_stock",
     "OzonSales_DailyPriceUpdate": "price",
+    "OzonSales_DailyFixProductErrors": "fix_errors",
 }
 # Only the tail of a history file is read first; the whole file only if the
 # tail holds no valid line.
@@ -529,6 +541,69 @@ def _price_metrics(refresh, update):
     return m
 
 
+# fix_product_errors.py history keys copied as counts (through _num) onto the
+# 'fix_errors' entry, task #241.
+FIX_ERRORS_COUNT_KEYS = ("not_for_sale", "with_errors", "old_errors", "archived", "archived_old",
+                         "archive_fbo_pending", "archive_failed", "imported", "import_failed",
+                         "reported")
+FIX_ERRORS_STUCK_CODE = "stuck_no_error"  # fix_product_errors.STUCK: no Ozon error code
+
+
+def _local_date_from_iso(value):
+    """Timezone-aware ISO time ('...+00:00' / '...Z') -> local 'YYYY-MM-DD'; a naive,
+    unparsable or non-str value -> None. Never raises."""
+    try:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        t = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if t.tzinfo is None or t.utcoffset() is None:
+            return None
+        return t.astimezone().strftime("%Y-%m-%d")
+    except Exception:
+        return None
+
+
+def _counts_fallback(counts):
+    """Pre-#240 history line's counts {'<action>:<codes>': n} -> (with_errors, reported):
+    with_errors sums the int counts whose codes (after ':') aren't 'stuck_no_error',
+    reported the 'report:*' ones. Keys without ':' and non-int counts are ignored."""
+    with_errors = reported = 0
+    for key, n in counts.items():
+        if not isinstance(key, str) or ":" not in key or isinstance(n, bool) or not isinstance(n, int):
+            continue
+        if key.split(":", 1)[1] != FIX_ERRORS_STUCK_CODE:
+            with_errors += n
+        if key.startswith("report:"):
+            reported += n
+    return with_errors, reported
+
+
+def _fix_errors_metrics(rec):
+    """product_error_fixes_history.jsonl line -> 'fix_errors' entry (task #241). Never raises."""
+    m = _blank_metrics()
+    m.update(source=FIX_ERRORS_HISTORY_NAME, date=None, finished_at=None, apply=None,
+             **{k: None for k in FIX_ERRORS_COUNT_KEYS})
+    try:
+        at = rec.get("at")
+        at = at if isinstance(at, str) and at.strip() else None
+        date = rec.get("date")
+        date = date.strip() if isinstance(date, str) and date.strip() else _local_date_from_iso(at)
+        apply = rec.get("apply")
+        m.update(date=date, finished_at=at, apply=apply if isinstance(apply, bool) else None)
+        for key in FIX_ERRORS_COUNT_KEYS:
+            m[key] = _num(rec.get(key))
+        counts = rec.get("counts")
+        if isinstance(counts, dict) and (m["with_errors"] is None or m["reported"] is None):
+            with_errors, reported = _counts_fallback(counts)
+            if m["with_errors"] is None:
+                m["with_errors"] = with_errors
+            if m["reported"] is None:
+                m["reported"] = reported
+    except Exception:  # pragma: no cover - defensive
+        pass
+    return m
+
+
 def metric_key_for_task(name):
     """Scheduled task name (short or full path) -> TASK_METRIC_KEYS value, or
     None. Case-insensitive."""
@@ -542,14 +617,15 @@ def metric_key_for_task(name):
 
 
 def load_task_metrics(repo_dir=None):
-    """-> (metrics, errors). metrics = {'ms_stock'|'hm_stock'|'price': entry};
-    a key is absent when its history file(s) don't exist. Only reads files;
-    never raises."""
+    """-> (metrics, errors). metrics = {'ms_stock'|'hm_stock'|'price'|'fix_errors':
+    entry}; a key is absent when its history file(s) don't exist. Only reads
+    files; never raises."""
     base = Path(repo_dir) if repo_dir else REPO_DIR
     metrics, errors = {}, []
     try:
         for key, name, build in (("ms_stock", MS_STOCK_HISTORY_NAME, _ms_stock_metrics),
-                                 ("hm_stock", HM_STOCK_HISTORY_NAME, _hm_stock_metrics)):
+                                 ("hm_stock", HM_STOCK_HISTORY_NAME, _hm_stock_metrics),
+                                 ("fix_errors", FIX_ERRORS_HISTORY_NAME, _fix_errors_metrics)):
             rec, err = read_last_json_line(base / name)
             if err:
                 errors.append(err)
@@ -667,6 +743,13 @@ def main():
         print(_table(["Metric"] + keys, rows))
     else:
         print("  (none)")
+
+    fe = tm.get("fix_errors")
+    if isinstance(fe, dict):
+        print("\nFix product errors (latest run)")
+        print(_table(["Field", "Value"],
+                     [[f, "-" if fe.get(f) is None else fe[f]]
+                      for f in ("date", "finished_at", "apply") + FIX_ERRORS_COUNT_KEYS]))
 
     if st["errors"]:
         print("\nErrors")

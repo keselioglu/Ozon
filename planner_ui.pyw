@@ -913,6 +913,59 @@ def new_products_metrics(panel):
     return metrics, note, ("muted" if split else "warning")
 
 
+# 'Fix product errors' card (task #241): label -> task_status 'fix_errors' field, fixed order.
+# "Archived: other rules" is computed (archived - archived_old), see fix_errors_metrics().
+FIX_ERRORS_METRICS = (
+    ("Products with errors", "with_errors"),
+    ("Not for sale", "not_for_sale"),
+    ("Archived: older than 3 months", "archived_old"),
+    ("Archived: other rules", None),
+    ("Fixed (re-imported)", "imported"),
+    ("Left for the owner", "reported"),
+)
+FIX_ERRORS_DRY_RUN_NOTE = "latest run was a dry run (nothing changed on Ozon)"
+
+
+def _fix_errors_other_archived(entry):
+    """archived - archived_old when both are counts (never below 0 -> DASH), archived when
+    archived_old is unknown (lines from before task #240), else None."""
+    archived, old = entry.get("archived"), entry.get("archived_old")
+    if not _is_count(archived):
+        return None
+    if old is None:
+        return archived
+    if not _is_count(old) or archived < old:
+        return None
+    return archived - old
+
+
+def fix_errors_metrics(entry, today):
+    """task_status 'fix_errors' entry -> ([(label, value, level)] x6, note, note_level) for the
+    'Fix product errors' card. Values through fmt_num ('good', or 'muted' for DASH). Note, first
+    that applies: counts not from `today` (warning), a dry run (warning), archive / import
+    failures (warning), else None. Pure, never raises."""
+    try:
+        e = _as_dict(entry)
+        metrics = []
+        for label, field in FIX_ERRORS_METRICS:
+            value = e.get(field) if field else _fix_errors_other_archived(e)
+            text = fmt_num(value)
+            metrics.append((label, text, "muted" if text == DASH else "good"))
+        today = _text(today)[:10]
+        when = _metric_date("fix_errors", e)
+        if when and today and when != today:
+            return metrics, f"counts from {when} (latest run not recorded)", "warning"
+        if e.get("apply") is False:
+            return metrics, FIX_ERRORS_DRY_RUN_NOTE, "warning"
+        af, imf = e.get("archive_failed"), e.get("import_failed")
+        af, imf = (v if _is_count(v) else 0 for v in (af, imf))
+        if af > 0 or imf > 0:
+            return metrics, f"archive failed {af:,}, import failed {imf:,}", "warning"
+        return metrics, None, None
+    except Exception:
+        return [(label, DASH, "muted") for label, _ in FIX_ERRORS_METRICS], None, None
+
+
 # task_metrics keys whose cards show the "examples" side panel (task #201).
 STOCK_EXAMPLE_KEYS = ("ms_stock", "hm_stock")
 STOCK_EXAMPLES_TITLE = "3 random stock updates"
@@ -1003,8 +1056,10 @@ def build_task_sections(status, now=None):
     {title, task_name, next_run, last_run, result, level,
      metrics: [(label, value_text, level)], note, examples, examples_title}. The
     MS / H&M stock cards get the three TASK_SECTION_FIELDS stock metrics, every
-    other card six; only they get `examples` (build_stock_examples) and an
-    examples_title, every other card [] / "".
+    other card six (the new-products card new_products_metrics(), the 'Fix
+    product errors' card fix_errors_metrics()); only the stock cards get
+    `examples` (build_stock_examples) and an examples_title, every other card
+    [] / "".
     Pure, never raises."""
     try:
         st = _as_dict(status)
@@ -1026,6 +1081,9 @@ def build_task_sections(status, now=None):
             note, note_level = None, None
             if _fold(row.get("task_name")).replace("/", "\\").split("\\")[-1] == NEW_PRODUCTS_TASK:
                 metrics, note, note_level = new_products_metrics(st.get("new_products"))
+            elif key == "fix_errors":  # not in TASK_METRIC_APPLIES: its own six metrics
+                metrics, note, note_level = fix_errors_metrics(
+                    _as_dict(all_metrics.get("fix_errors")), today)
             elif entry:
                 when = _metric_date(key, entry)
                 if when and today and when != today:
