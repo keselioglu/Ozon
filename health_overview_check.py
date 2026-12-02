@@ -8,10 +8,13 @@ noticed. This check does what the app does, then fails on what the owner would s
      read-only toward Ozon), else account_snapshot.py (offline).
   2. account_snapshot.json must be rebuilt just now, every source ok and younger than MAX_SOURCE_AGE_H.
   3. Offers and for-sale > 0; for every brand that has offers: stock and price "up to date" > 0.
-  4. After a rebuild: the lowest-margin data (task #237/#238, the "Lowest margin (cost / live price)" card) is
-     there, with an offer for every margin brand (M&S, H&M) that has offers.
+  4. When the overview_metrics source is ok: the lowest-margin data (tasks #237/#238, the "Lowest margin
+     (cost / live price)" card and the Campaigns card's lowest-margin rows) is there: a top-level
+     lowest_margin block, an M&S lowest-margin offer when M&S has offers, and an M&S campaign lowest-margin
+     offer when campaigns.ratio_count > 0. H&M gaps are not flagged: H&M cost capture is the 02:00 H&M
+     job's concern and is checked elsewhere (log-hm-stock, H&M price up to date in 3.).
   5. The Overview tab's own helpers (kpi_cards, brand_rows, warehouse_rows, campaign_card, sales_card,
-     catalog_margin_card) run on it without an error.
+     catalog_margin_card) run on it without an error (each called as fn(snap), no `now`).
 
 Prints one line per problem; exit 1 if there is any, 0 if the Overview is fine.
   python health_overview_check.py              rebuild, then check
@@ -29,7 +32,10 @@ from datetime import datetime, timedelta
 HERE = os.path.dirname(os.path.abspath(__file__))
 SNAPSHOT = os.path.join(HERE, "account_snapshot.json")
 MAX_SOURCE_AGE_H = 30
-MARGIN_BRANDS = ("M&S", "H&M")  # brands with a cost source (planner_ui.MARGIN_BRANDS)
+MARGIN_BRAND = "M&S"  # the brand whose lowest margin must be there (H&M: checked elsewhere)
+NO_LOWEST_MARGIN = "lowest margin missing from the Overview data (overview_metrics.json has no lowest_margin)"
+NO_MS_LOWEST_MARGIN = "lowest margin: no M&S offer with a cost and a live price"
+NO_CAMPAIGN_LOWEST_MARGIN = "campaign lowest margin missing"
 UI_HELPERS = ("kpi_cards", "brand_rows", "warehouse_rows", "campaign_card", "sales_card",
               "catalog_margin_card")
 REBUILD_TIMEOUT_S = {"overview_refresh.py": 45 * 60, "account_snapshot.py": 10 * 60}
@@ -93,25 +99,39 @@ def check_snapshot(snap, now=None, rebuilt=True):
                     (snap.get("notes") or {}).get(key), dict) else None
                 problems.append(f"{brand}: {key.replace('_', ' ')} is {b.get(key)!r} of {b['offers']} offers"
                                 + (f" ({why})" if why else ""))
-    if rebuilt:
+    if ((snap.get("sources") or {}).get("overview_metrics") or {}).get("status") == "ok":
         problems += check_lowest_margin(snap)
     return problems
 
 
+def _has_offer(entry):
+    return isinstance(entry, dict) and isinstance(entry.get("offer_id"), str) and bool(entry["offer_id"].strip())
+
+
+def _positive(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
 def check_lowest_margin(snap):
-    """Problems when the Overview's Lowest margin card would show no data after a refresh: no
-    lowest_margin block, or a margin brand with offers but no lowest-margin offer."""
-    lm = snap.get("lowest_margin")
-    by_brand = lm.get("brands") if isinstance(lm, dict) else None
-    if not isinstance(by_brand, dict):
-        return ["lowest margin missing after the refresh: the Overview's Lowest margin card shows no data"]
+    """Problems when the Overview's lowest-margin data is missing (check_snapshot calls it only when the
+    overview_metrics source is ok): no top-level lowest_margin block; M&S has offers but no M&S
+    lowest-margin offer (the Lowest margin card shows a dash); campaigns.ratio_count > 0 but no M&S
+    campaign lowest-margin offer (the Campaigns card's lowest-margin row shows a dash). H&M gaps are not
+    flagged (see the module docstring)."""
     problems = []
-    counts = lm.get("ratio_count") if isinstance(lm.get("ratio_count"), dict) else {}
-    for brand in MARGIN_BRANDS:
-        offers = ((snap.get("brands") or {}).get(brand) or {}).get("offers")
-        if offers and not isinstance(by_brand.get(brand), dict):
-            problems.append(f"{brand}: no lowest-margin offer ({counts.get(brand)!r} of {offers} offers have "
-                            f"a cost and a live price): the Lowest margin card shows a dash")
+    lm = snap.get("lowest_margin")
+    if not isinstance(lm, dict):
+        problems.append(NO_LOWEST_MARGIN)
+    else:
+        offers = ((snap.get("brands") or {}).get(MARGIN_BRAND) or {}).get("offers")
+        by_brand = lm.get("brands") if isinstance(lm.get("brands"), dict) else {}
+        if _positive(offers) and not _has_offer(by_brand.get(MARGIN_BRAND)):
+            problems.append(NO_MS_LOWEST_MARGIN)
+    campaigns = snap.get("campaigns")
+    if isinstance(campaigns, dict) and _positive(campaigns.get("ratio_count")):
+        c_lm = campaigns.get("lowest_margin") if isinstance(campaigns.get("lowest_margin"), dict) else {}
+        if not _has_offer(c_lm.get(MARGIN_BRAND)):
+            problems.append(NO_CAMPAIGN_LOWEST_MARGIN)
     return problems
 
 

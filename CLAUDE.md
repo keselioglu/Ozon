@@ -104,11 +104,17 @@ something but in the near future it gets broken".)
 What the Ozon checks cover:
 - `unit-tests` (pre_merge): `pytest tests`.
 - `overview`: `health_overview_check.py` rebuilds the Overview data like the app's Refresh, then fails on a
-  stale source (> 30 h), zero offers / for sale, a brand with zero stock- or price-up-to-date, missing
-  lowest-margin data after the rebuild (no `lowest_margin`, or M&S / H&M with offers but no lowest-margin
-  offer: the Lowest margin card would show nothing or a dash), or an error in the Overview tab's own helpers
-  (`catalog_margin_card` included). (2026-12-02: the Overview silently showed week-old numbers and "price up to
-  date 0" after the job that fed it was retired.)
+  stale source (> 30 h), zero offers / for sale, a brand with zero stock- or price-up-to-date, a missing
+  lowest-margin product, or an error in the Overview tab's own helpers (`catalog_margin_card` included, called
+  as `fn(snap)` without `now`). (2026-12-02: the Overview silently showed week-old numbers and "price up to
+  date 0" after the job that fed it was retired.) **Lowest-margin rule** (task #239), only when the snapshot's
+  `sources.overview_metrics` status is ok (otherwise that source is already reported): no top-level
+  `lowest_margin` dict → "lowest margin missing from the Overview data (overview_metrics.json has no
+  lowest_margin)"; M&S `offers` > 0 but `lowest_margin.brands["M&S"]` has no `offer_id` → "lowest margin: no
+  M&S offer with a cost and a live price" (the Lowest margin card's M&S row would be a dash);
+  `campaigns.ratio_count` > 0 but `campaigns.lowest_margin["M&S"]` has no `offer_id` → "campaign lowest margin
+  missing" (the Campaigns card's lowest-margin row). H&M gaps are not flagged: H&M cost capture belongs to the
+  02:00 H&M job (`log-hm-stock`, and H&M price up to date above).
 - Per daily job: `job-*` (scheduled task ran in the last 26 h with result 0) and `log-*` (today's log has the
   job's `Done.` summary and `Finished with exit code 0`, no traceback). The two stock .bat files always exit
   0, so only their logs tell the truth.
@@ -281,7 +287,14 @@ tkinter window with three tabs:
   auto-refresh, the metrics cards and old inputs. **Lowest margin** (task
   #238, data from task #237): a "Lowest margin (cost / live price)" card
   under Warehouses (`catalog_margin_card`, snapshot `lowest_margin`) with
-  one row each for M&S and H&M: Brand |
+  one row each for M&S and H&M. Data keys (written by `daily_report.py` into
+  `overview_metrics.json`, copied unchanged into `account_snapshot.json`):
+  top-level `lowest_margin` = `{live_prices_built, ratio_count {M&S, H&M},
+  brands {M&S, H&M: entry | null}}` (cost ÷ live Ozon `price.price`) and
+  `campaigns.lowest_margin` = `{M&S, H&M: entry | null}` (cost ÷
+  `action_price`), entry = `{offer_id, ratio_pct, cost_usd, price_usd}`;
+  either is null until a Refresh has run with the task #237 code, and the
+  `overview` health check reports a missing one (see Health checks). Rows: Brand |
   Cost/price (%) | Offer ID | Cost / price ("$25.56 / $53.27"), caption
   "highest cost ÷ live Ozon price per brand · N M&S / N H&M SKUs with a
   cost", same 26h stale handling as the other metrics cards (like Sales, the

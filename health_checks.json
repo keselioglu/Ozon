@@ -12,7 +12,7 @@
   {
    "id": "overview",
    "name": "Overview tab shows current, non-zero numbers",
-   "why": "Rebuilds the Overview data like the app's Refresh, then fails on stale sources, zero offers/for-sale/stock/price up-to-date for a brand, missing lowest-margin data (the Lowest margin card), or an error in the tab's own helpers (2026-12-02: it silently showed week-old numbers).",
+   "why": "Rebuilds the Overview data like the app's Refresh, then fails on stale sources, zero offers/for-sale/stock/price up-to-date for a brand, the lowest-margin product missing from the catalog (Lowest margin card) or the campaigns (Campaigns card): no lowest_margin, no M&S offer while M&S has offers, no M&S campaign offer while campaign ratios exist; or an error in the tab's own helpers (2026-12-02: it silently showed week-old numbers).",
    "run": "python health_overview_check.py",
    "timeout_s": 3000
   },
