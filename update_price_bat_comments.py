@@ -5,7 +5,7 @@ run_price_update.bat lives untracked on the live PC (committing it would make
 the merge abort over the untracked copy), so its comments are updated by this
 script instead. Only the REM lines are rewritten: every other line (the
 commands) must stay byte-for-byte the same, otherwise nothing is written.
-Idempotent; it never adds --include-hm or changes any command.
+Idempotent; it never changes any command.
 
 Usage:  python update_price_bat_comments.py [--bat PATH] [--dry-run]
 """
@@ -25,9 +25,9 @@ HEADER = [
     "REM                             Freshness per brand: a brand with < 80% of its costs captured today is",
     "REM                             skipped (M&S skipped -> exit 3; H&M only -> exit 0), the other still runs.",
     "REM                             H&M cost comes from hm_price_history.jsonl (02:00 refresh_hm_stock.py);",
-    "REM                             H&M clocks always start fresh (never backdated). H&M is planned and",
-    "REM                             logged but NOT pushed: that needs --include-hm, which is not passed here",
-    "REM                             until the owner approves it.",
+    "REM                             H&M clocks always start fresh (never backdated). H&M prices are pushed",
+    "REM                             too (owner approval 2026-12-02, task #234): no flag is needed here;",
+    "REM                             add --exclude-hm to daily_price_update.py to stop the H&M push.",
     "REM 4) archive_pending.py     - archives offers from archive_pending.txt once Ozon holds 0 units",
     "REM All write to price_update_daily_YYYY-MM-DD.log (UTF-8).",
 ]

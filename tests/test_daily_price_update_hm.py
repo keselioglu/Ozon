@@ -1,7 +1,8 @@
 """daily_price_update.py with H&M offers: per-brand freshness, HM prefix handling,
-the H&M cost source, a fresh (never backdated) H&M clock and the --include-hm
-apply gate. Offline: every Ozon call and loader is faked (same style as dpu_env
-in test_price_metrics.py)."""
+the H&M cost source, a fresh (never backdated) H&M clock, the H&M push on plain
+--apply (owner approval 2026-12-02, task #234), the --exclude-hm off switch and
+the still-accepted --include-hm. Offline: every Ozon call and loader is faked
+(same style as dpu_env in test_price_metrics.py)."""
 import json
 import sys
 import types
@@ -87,7 +88,7 @@ def test_brand_of_prefixes():
 
 def test_seeding_run_ms_backdated_hm_fresh_and_cost_converted(env, monkeypatch):
     tmp_path, state, sent = env
-    assert _run(monkeypatch, "--apply", "--include-hm") == 0
+    assert _run(monkeypatch, "--apply") == 0
     by_oid = {u["offer_id"]: u for u in sent}
     assert set(by_oid) == set(MS_IDS + HM_IDS)   # XX-9 is neither brand
     for oid in HM_IDS:
@@ -109,7 +110,7 @@ def test_seeding_run_ms_backdated_hm_fresh_and_cost_converted(env, monkeypatch):
 def test_hm_stale_ms_still_pushed_exit_0(env, monkeypatch, capsys):
     tmp_path, state, sent = env
     state["hm_fresh"] = {"HM-1-S"}          # 1/3 = 33%
-    assert _run(monkeypatch, "--apply", "--include-hm") == 0
+    assert _run(monkeypatch, "--apply") == 0
     assert {u["offer_id"] for u in sent} == set(MS_IDS)
     out = capsys.readouterr().out
     assert "SKIP H&M: only 33% of H&M costs captured today (need >= 80%) — H&M prices not changed" in out
@@ -122,7 +123,7 @@ def test_hm_stale_ms_still_pushed_exit_0(env, monkeypatch, capsys):
 def test_ms_stale_hm_pushed_exit_3(env, monkeypatch, capsys):
     tmp_path, state, sent = env
     state["ms_fresh"] = set()
-    assert _run(monkeypatch, "--apply", "--include-hm") == 3
+    assert _run(monkeypatch, "--apply") == 3
     assert {u["offer_id"] for u in sent} == set(HM_IDS)
     assert "SKIP M&S: only 0% of M&S costs captured today" in capsys.readouterr().out
     lad = _ladder(tmp_path)
@@ -136,7 +137,7 @@ def test_ms_stale_hm_pushed_exit_3(env, monkeypatch, capsys):
 def test_brand_with_no_costs_is_skipped(env, monkeypatch, capsys):
     tmp_path, state, sent = env
     state["hm_costs"] = {}
-    assert _run(monkeypatch, "--apply", "--include-hm") == 0
+    assert _run(monkeypatch, "--apply") == 0
     assert {u["offer_id"] for u in sent} == set(MS_IDS)
     out = capsys.readouterr().out
     assert "SKIP H&M: no H&M costs known" in out
@@ -154,15 +155,62 @@ def test_brand_with_no_live_offers_neither_checked_nor_skipped(env, monkeypatch,
     assert rec["skipped_brands"] == {}
 
 
-def test_apply_without_include_hm_sends_no_hm(env, monkeypatch, capsys):
+def test_apply_pushes_hm_by_default(env, monkeypatch, capsys):
+    """Owner approval 2026-12-02 (task #234): plain --apply (run_price_update.bat) pushes H&M."""
     tmp_path, state, sent = env
     assert _run(monkeypatch, "--apply") == 0
+    assert sorted(u["offer_id"] for u in sent) == sorted(MS_IDS + HM_IDS)
+    assert "H&M planned but not pushed" not in capsys.readouterr().out
+    lad = _ladder(tmp_path)
+    today = dpu.date.today().isoformat()
+    for oid in HM_IDS:
+        e = lad[oid]
+        assert "backdated" not in e
+        assert (e["stage"], e["stage_since"], e["in_stock_days"], e["brand"]) == (0, today, 0, "H&M")
+    rec = _read_jsonl(tmp_path / dpu.HISTORY_FILE)[0]
+    assert rec["hm_pushed"] is True and set(rec["by_brand"]) == {"M&S", "H&M"}
+    assert rec["by_brand"]["H&M"]["pushed_ok"] == len(HM_IDS)
+    assert rec["pushed_ok"] == len(MS_IDS) + len(HM_IDS)
+
+
+def test_exclude_hm_plans_but_sends_no_hm(env, monkeypatch, capsys):
+    tmp_path, state, sent = env
+    assert _run(monkeypatch, "--apply", "--exclude-hm") == 0
     assert {u["offer_id"] for u in sent} == set(MS_IDS)
-    assert "H&M planned but not pushed (run with --include-hm once the owner approves)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "== H&M ==" in out   # still planned and printed
+    assert "H&M planned but not pushed (--exclude-hm)" in out
     lad = _ladder(tmp_path)
     assert not any(oid in lad for oid in HM_IDS)
     rec = _read_jsonl(tmp_path / dpu.HISTORY_FILE)[0]
     assert rec["hm_pushed"] is False and set(rec["by_brand"]) == {"M&S"}
+
+
+def test_include_hm_still_accepted_same_as_apply(env, monkeypatch, tmp_path_factory):
+    tmp_path, state, sent = env
+    assert _run(monkeypatch, "--apply") == 0
+    plain_sent, plain_rec = list(sent), _read_jsonl(tmp_path / dpu.HISTORY_FILE)[0]
+    plain_ladder = _ladder(tmp_path)
+    other = tmp_path_factory.mktemp("include_hm")
+    monkeypatch.chdir(other)
+    sent.clear()
+    assert _run(monkeypatch, "--apply", "--include-hm") == 0
+    assert sent == plain_sent
+    assert _ladder(other) == plain_ladder
+    rec = _read_jsonl(other / dpu.HISTORY_FILE)[0]
+    for k in ("date", "finished_at"):
+        rec.pop(k), plain_rec.pop(k)
+    assert rec == plain_rec and rec["hm_pushed"] is True
+
+
+def test_exclude_and_include_hm_together_is_an_error(env, monkeypatch, capsys):
+    tmp_path, state, sent = env
+    with pytest.raises(SystemExit) as exc:
+        _run(monkeypatch, "--apply", "--exclude-hm", "--include-hm")
+    assert exc.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
+    assert sent == []
+    assert not (tmp_path / dpu.HISTORY_FILE).exists()
 
 
 def test_dry_run_lists_hm_rows_and_sends_nothing(env, monkeypatch, capsys):
@@ -188,7 +236,7 @@ def test_hm_floor_held_at_limit_and_old_price(env, monkeypatch):
     (tmp_path / dpu.LADDER_FILE).write_text(json.dumps(lad), encoding="utf-8")
     state["hm_costs"]["HM-1-S"] = (1000.0, "u")
     # 1-HM-3-L first price below its limit? no: first = 4x cost always > cost/0.48
-    assert _run(monkeypatch, "--apply", "--include-hm") == 0
+    assert _run(monkeypatch, "--apply") == 0
     u = {x["offer_id"]: x for x in sent}["HM-1-S"]
     assert u["price"] == "52.09" and u["min_price"] == "52.09"
     assert float(u["old_price"]) >= float(u["price"])
@@ -205,7 +253,7 @@ def test_history_keeps_old_keys_and_adds_by_brand(env, monkeypatch):
     tmp_path, state, sent = env
     state["hm_costs"].pop("HM-1-S")         # one live H&M without a cost
     state["hm_fresh"] = {"HM1-2-M", "1-HM-3-L"}
-    assert _run(monkeypatch, "--apply", "--include-hm") == 0
+    assert _run(monkeypatch, "--apply") == 0
     rec = _read_jsonl(tmp_path / dpu.HISTORY_FILE)[0]
     old = {"date", "finished_at", "usd_try", "fresh_share", "on_ladder", "needed_update",
            "pushed_ok", "push_failed", "new_at_4x", "drop_to_3x", "drop_to_2_7x", "drop_to_2_43x",
@@ -227,7 +275,7 @@ def test_not_created_offers_are_not_priced(env, monkeypatch, capsys):
     """Owner rule 2026-11-30: only live AND created (sku != 0) offers are priced."""
     tmp_path, state, sent = env
     monkeypatch.setattr(dpu, "fetch_not_created_offer_ids", lambda: {"MS-B-1", "HM-1-S"})
-    assert _run(monkeypatch, "--apply", "--include-hm") == 0
+    assert _run(monkeypatch, "--apply") == 0
     pushed = {u["offer_id"] for u in sent}
     assert "MS-B-1" not in pushed and "HM-1-S" not in pushed
     assert {"MS-A-1", "HM1-2-M", "1-HM-3-L"} <= pushed

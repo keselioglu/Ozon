@@ -221,7 +221,7 @@ def test_price_new_record_brand_not_pushed():
     s = _build(price_history=[rec])
     assert s["brands"]["M&S"]["price_up_to_date"] == 0
     assert s["brands"]["H&M"]["price_up_to_date"] == 2
-    # H&M planned but not pushed (no --include-hm): no H&M count.
+    # H&M planned but not pushed (--exclude-hm, or an H&M skip): no H&M count.
     rec = {"finished_at": _ago(hours=2), "pushed_ok": 4, "hm_pushed": False,
            "by_brand": {"M&S": {"pushed_ok": 4}}, "skipped_brands": {}}
     s = _build(price_history=[rec])

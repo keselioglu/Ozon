@@ -250,7 +250,8 @@ tkinter window with three tabs:
   (warning past 26h) and any source that isn't ok. Each KPI card shows the
   snapshot's `notes` for it, e.g. "H&M: prices not pushed in the last 24h ·
   Other: no price run" (H&M price is counted from the H&M part of the price
-  run, see step 15, so it reads 0 until H&M prices are pushed). Products, articles,
+  run, see step 15; H&M prices are pushed daily since 2026-12-03 (task #234), so a 0
+  now means a real problem: an H&M freshness skip or `--exclude-hm`). Products, articles,
   unparsed, sizes and catalog freshness are no longer shown (snapshot v2).
   **Refresh** (task #232) runs `overview_refresh.py` (task #231, read-only
   toward Ozon; app timeout 40 min, worker thread, status "Refreshing from
@@ -648,15 +649,18 @@ crawl). Freshness is checked **per brand**: a brand with too few of today's
 costs is skipped (logged, `skipped_brands`) and the other brand still runs;
 M&S skipped → exit 3, an H&M-only skip → exit 0. H&M ladder entries always
 start a fresh 14-day clock: the one-time backdated seeding is M&S only. H&M
-is planned and printed in every run, but on `--apply` it is only pushed
-with `--include-hm`, which is **pending owner approval**:
-`run_price_update.bat` doesn't pass it, so the scheduled job pushes M&S
-only until the owner adds the flag (the first H&M apply moves ~2,900 offers
-from ~1× to 4× cost in one day, which also moves many of them to the
-regular warehouse under the $60 rule). `run_price_update.bat` is untracked
-on the live PC; `python update_price_bat_comments.py` rewrites only its REM
-header to describe this (the commands must stay identical, or it writes
-nothing).
+is planned and printed in every run, and since the owner's approval on
+2026-12-02 (task #234) `--apply` pushes it **by default**, so the scheduled
+job (`run_price_update.bat`, no flag) pushes M&S and H&M from the 05:00 run
+of 2026-12-03. `--exclude-hm` is the off switch (H&M still planned and
+printed, not pushed, `hm_pushed` false); `--include-hm` is still accepted
+(redundant) so older command lines keep working; passing both is an
+argparse error. The first H&M apply moves ~5,000 offers from ~1× to 4× cost
+in one day, which also moves many of them to the regular warehouse under
+the $60 rule: the 02:00 H&M stock job re-routes them on its next run.
+`run_price_update.bat` is untracked on the live PC; `python
+update_price_bat_comments.py` rewrites only its REM header to describe this
+(the commands must stay identical, or it writes nothing).
 
 ## Warehouse routing (`warehouse_routing.py`)
 

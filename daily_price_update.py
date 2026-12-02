@@ -38,9 +38,11 @@ live for a long time. So on the second run, products with no order in the last
 a normal, fresh 14-day clock. H&M is NEVER backdated: every H&M entry starts a
 fresh 14-day clock, even when the ladder file is empty.
 
-H&M APPLY GATE: H&M is always planned and printed (dry run and apply), but on
---apply its prices are only sent (and saved to the ladder) with --include-hm,
-which the owner adds once they approve. run_price_update.bat doesn't pass it.
+H&M APPLY: H&M is always planned and printed (dry run and apply). Since the
+owner's approval on 2026-12-02 (task #234), --apply pushes it by default (sent
+and saved to the ladder), so run_price_update.bat needs no flag. --exclude-hm is
+the off switch: plan and print H&M, but don't push it. --include-hm is still
+accepted (redundant) so older command lines keep working.
 
 State lives in price_ladder_state.json (offer_id -> first_price, stage, ...),
 written only on --apply and only for products Ozon accepted.
@@ -323,9 +325,13 @@ def main():
     ap.add_argument("--apply", action="store_true", help="actually push prices to Ozon (default: dry run)")
     ap.add_argument("--skip-freshness-check", action="store_true",
                     help="allow running on older M&S / H&M costs (for manual dry runs only)")
-    ap.add_argument("--include-hm", action="store_true",
-                    help="with --apply, also push H&M prices (needs the owner's approval; "
-                         "H&M is always planned and printed)")
+    hm_flags = ap.add_mutually_exclusive_group()
+    hm_flags.add_argument("--exclude-hm", action="store_true",
+                          help="with --apply, plan and print H&M but don't push it "
+                               "(off switch; H&M is pushed by default)")
+    hm_flags.add_argument("--include-hm", action="store_true",
+                          help="default since 2026-12-02 (owner approval, task #234); "
+                               "kept so older command lines still work")
     ap.add_argument("--show", type=int, default=8, metavar="N",
                     help="list the first N planned H&M rows (H&M cost, planned price, min_price); default 8")
     args = ap.parse_args()
@@ -405,9 +411,10 @@ def main():
             print(f"\n== {b} ==")
             print_plan(b, plan[b], show_rows=(b == "H&M"))
 
-    push_brands = [b for b in active if live[b] and (b != "H&M" or args.include_hm)]
-    if "H&M" in active and live["H&M"] and not args.include_hm:
-        print("\nH&M planned but not pushed (run with --include-hm once the owner approves)")
+    # H&M is pushed by default since the owner's approval (2026-12-02, task #234).
+    push_brands = [b for b in active if live[b] and (b != "H&M" or not args.exclude_hm)]
+    if "H&M" in active and live["H&M"] and args.exclude_hm:
+        print("\nH&M planned but not pushed (--exclude-hm)")
 
     exit_code = 3 if "M&S" in skipped_brands else 0
     if not args.apply:
