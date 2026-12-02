@@ -1,0 +1,137 @@
+{
+ "_doc": "Health checks for this project. Run daily (11:00) by Dev Manager's health_check.py; checks with pre_merge also run before every Dev Manager merge. Rules: CLAUDE.md 'Health checks'. Format: C:/Git/devmanager/health_check.py.",
+ "checks": [
+  {
+   "id": "unit-tests",
+   "name": "Unit tests",
+   "why": "The 700+ offline tests of the daily jobs, the app and the helpers pass.",
+   "run": "python -m pytest -q -p no:cacheprovider tests",
+   "timeout_s": 900,
+   "pre_merge": true
+  },
+  {
+   "id": "overview",
+   "name": "Overview tab shows current, non-zero numbers",
+   "why": "Rebuilds the Overview data like the app's Refresh, then fails on stale sources, zero offers/for-sale/stock/price up-to-date for a brand, or an error in the tab's own helpers (2026-12-02: it silently showed week-old numbers).",
+   "run": "python health_overview_check.py",
+   "timeout_s": 3000
+  },
+  {
+   "id": "job-ms-stock",
+   "name": "M&S stock job (01:00) ran",
+   "why": "Stock on Ozon follows M&S, so we don't sell what's gone.",
+   "kind": "scheduled_task",
+   "task": "OzonSales_DailyStockUpdate"
+  },
+  {
+   "id": "log-ms-stock",
+   "name": "M&S stock job finished cleanly",
+   "why": "The .bat always exits 0; its log has the real result.",
+   "kind": "log",
+   "glob": "refresh_live_stock_daily_{date}.log",
+   "must_match": [
+    "^Done\\. \\d+ updated",
+    "Finished with exit code 0\\s*$"
+   ],
+   "task": "OzonSales_DailyStockUpdate"
+  },
+  {
+   "id": "job-hm-stock",
+   "name": "H&M stock job (02:00) ran",
+   "why": "H&M stock on Ozon follows the H&M site.",
+   "kind": "scheduled_task",
+   "task": "OzonSales_DailyHMStockUpdate"
+  },
+  {
+   "id": "log-hm-stock",
+   "name": "H&M stock job finished cleanly",
+   "why": "The .bat always exits 0; its log has the real result.",
+   "kind": "log",
+   "glob": "hm_stock_daily_{date}.log",
+   "must_match": [
+    "^Done\\.",
+    "Finished with exit code 0\\s*$"
+   ],
+   "task": "OzonSales_DailyHMStockUpdate"
+  },
+  {
+   "id": "job-new-products",
+   "name": "New products job (03:00) ran",
+   "why": "New M&S and H&M products get listed every day.",
+   "kind": "scheduled_task",
+   "task": "OzonSales_DailyNewProducts"
+  },
+  {
+   "id": "log-new-products",
+   "name": "New products job finished cleanly",
+   "why": "No crash in the upload run.",
+   "kind": "log",
+   "glob": "new_products_daily_{date}.log",
+   "must_match": [
+    "^Done\\.",
+    "Finished with exit code 0\\s*$"
+   ],
+   "task": "OzonSales_DailyNewProducts"
+  },
+  {
+   "id": "job-price",
+   "name": "Price job (05:00) ran",
+   "why": "Prices follow cost and the price ladder every day.",
+   "kind": "scheduled_task",
+   "task": "OzonSales_DailyPriceUpdate"
+  },
+  {
+   "id": "log-price",
+   "name": "Price job finished cleanly",
+   "why": "Prices were actually pushed (the 'products updated' line).",
+   "kind": "log",
+   "glob": "price_update_daily_{date}.log",
+   "must_match": [
+    "^Done\\. [\\d,]+ products updated",
+    "Finished with exit code 0\\s*$"
+   ],
+   "task": "OzonSales_DailyPriceUpdate"
+  },
+  {
+   "id": "job-fix-errors",
+   "name": "Product error fixer (06:30) ran",
+   "why": "Offers blocked by Ozon card errors get fixed or archived daily.",
+   "kind": "scheduled_task",
+   "task": "OzonSales_DailyFixProductErrors"
+  },
+  {
+   "id": "log-fix-errors",
+   "name": "Product error fixer finished cleanly",
+   "why": "No crash in the fixer.",
+   "kind": "log",
+   "glob": "fix_product_errors_daily_{date}.log",
+   "must_match": [
+    "Finished with exit code 0\\s*$"
+   ],
+   "task": "OzonSales_DailyFixProductErrors"
+  },
+  {
+   "id": "job-content",
+   "name": "Content job (07:30) ran",
+   "why": "Ratings improve daily; the job exits 2 and pushes nothing if yesterday's batch LOWERED the rating (2026-12-02 incident).",
+   "kind": "scheduled_task",
+   "task": "OzonSales_DailyContent"
+  },
+  {
+   "id": "log-content",
+   "name": "Content job finished cleanly",
+   "why": "Its summary line is there and it didn't stop on a rating drop.",
+   "kind": "log",
+   "glob": "content_daily_{date}.log",
+   "must_match": [
+    "^Done\\. \\d+ groups / \\d+ offers improved",
+    "Finished with exit code 0\\s*$"
+   ],
+   "must_not_match": [
+    "Traceback \\(most recent call last\\)",
+    "^STOP: "
+   ],
+   "task": "OzonSales_DailyContent"
+  }
+ ]
+}

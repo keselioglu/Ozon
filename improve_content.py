@@ -59,6 +59,7 @@ import subprocess
 import sys
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import content_media as cm
 
@@ -80,7 +81,9 @@ DEFAULT_MAX_MINUTES = 50
 
 ACTION_KEYS = ("photos", "video", "rich", "size_table", "attrs", "annotation")
 ATTR_ANNOTATION = 4191          # Ozon "Аннотация" (product description)
-ANNOTATION_MIN_CHARS = 500      # Ozon's text condition: annotation over 500 characters
+# Ozon's text score (content_text.py): 100-500 characters = full 100 points, over 500 = only 50.
+ANNOTATION_OK_MIN, ANNOTATION_OK_MAX = 100, 500
+BATCH_DROP_STOP = 2.0          # yesterday's batch lost more than this (avg rating) -> push nothing today
 
 # Group statuses that start the cooldown.
 COOLDOWN_STATUSES = ("verified", "nothing_to_do")
@@ -261,8 +264,9 @@ def select_actions(rating_record, record, size_table_available, photo_default=TA
         actions["attrs"] = attr_ids
     unmet = {c.get("key") for g in (rating_record or {}).get("groups") or [] for c in g.get("unmet_conditions") or []}
     current = cm.attr_value(record or {}, ATTR_ANNOTATION) or ""
-    if "text_annotation_500_chars" in unmet and len(str(current)) <= ANNOTATION_MIN_CHARS:
-        actions["annotation"] = True
+    length = len(str(current).strip())
+    if "text_annotation_100_chars" in unmet or not ANNOTATION_OK_MIN < length <= ANNOTATION_OK_MAX:
+        actions["annotation"] = True  # missing, too short or too long: 300-480 characters scores 100
     return actions
 
 
@@ -279,7 +283,7 @@ def describe_actions(actions, record=None):
         ids = sorted(attrs) if isinstance(attrs, dict) else attrs
         parts.append(f"attrs {list(ids)}")
     if "annotation" in actions:
-        parts.append("longer description")
+        parts.append("description 300-480 chars")
     return ", ".join(parts) or "nothing"
 
 
@@ -431,7 +435,7 @@ def format_done_line(stats, before_avg=None, after_avg=None):
         f"Done. {stats['groups']} groups / {stats['offers']} offers improved "
         f"(photos {stats['photos']}, videos {stats['video']}, rich {stats['rich']}, "
         f"size-table {stats['size_table']}, attrs {stats['attrs']}), "
-        f"{stats['failed']} failed, longer descriptions {stats.get('annotation', 0)}, "
+        f"{stats['failed']} failed, descriptions {stats.get('annotation', 0)}, "
         f"avg rating {_fmt_avg(before_avg)} -> {_fmt_avg(after_avg)} "
         f"(yesterday's batch)."
     )
@@ -562,10 +566,10 @@ class GroupMedia:
         return self._rich
 
     def long_annotation(self, record):
-        """600-1500 character description from on-file facts (content_text), once per group."""
+        """300-480 character description from on-file facts (content_text), once per group."""
         if getattr(self, "_annotation", False) is False:
             if self.dry_run:
-                self._annotation = "Проверка " * 70
+                self._annotation = "Проверка " * 40
             else:
                 translation = _load_translation(self.group["article"])
                 if not translation:
@@ -573,8 +577,8 @@ class GroupMedia:
                     self._annotation = None
                 else:
                     try:
-                        from content_text import build_long_annotation
-                        text, err = build_long_annotation(record.get("name") or self.group.get("name"),
+                        from content_text import build_annotation
+                        text, err = build_annotation(record.get("name") or self.group.get("name"),
                                                           translation, self.group.get("specs_json"))
                         if err:
                             self.notes.append(f"annotation: {err}")
@@ -854,6 +858,14 @@ def run(args, api_call=None, today=None, products_rows=None):
         print("Yesterday's batch: no verified offers to compare.")
 
     stats = new_stats()
+    if n and before_avg - after_avg > BATCH_DROP_STOP and not args.dry_run and not args.only_offers:
+        # 2026-12-02: a change that lowered the rating was repeated on 150 more offers. Never again.
+        print(f"STOP: yesterday's batch got WORSE ({before_avg:.1f} -> {after_avg:.1f} avg over {n} offer(s)). "
+              f"Nothing is pushed today: find out why first (content_improvement_log.jsonl, "
+              f"content_rating_snapshot.json). Exit code 2.")
+        stats["stopped"] = True
+        print(format_done_line(stats, before_avg, after_avg))
+        return stats
     if not snapshot:
         print("No rating snapshot -- nothing to do.")
         print(format_done_line(stats, before_avg, after_avg))
@@ -886,6 +898,13 @@ def run(args, api_call=None, today=None, products_rows=None):
         print(f"  ! stock read failed ({e}) -- ranking without stock priority")
         stock = None
     skip = cooldown_groups(log_entries, today, args.cooldown_days)
+    if args.only_offers:  # an explicit list (e.g. a repair): just these offers, cooldown doesn't apply
+        want = load_offer_list(args.only_offers)
+        groups = [dict(g, offer_ids=[o for o in g["offer_ids"] if o in want]) for g in groups]
+        groups = [g for g in groups if g["offer_ids"]]
+        skip = set()
+        print(f"Only the {len(want)} listed offer(s): {sum(len(g['offer_ids']) for g in groups)} found in "
+              f"{len(groups)} group(s)")
     ranked = rank_groups(groups, stock, skip)
     print(f"{len(groups)} group(s) rated, {len(skip & {g['key'] for g in groups})} in cooldown, "
           f"{len(ranked)} candidate(s)")
@@ -931,6 +950,17 @@ def run(args, api_call=None, today=None, products_rows=None):
     return stats
 
 
+def load_offer_list(path):
+    """Offer ids from a JSON list or a text file (one per line, # comments) -> set."""
+    text = Path(path).read_text(encoding="utf-8-sig")
+    try:
+        data = json.loads(text)
+        items = data if isinstance(data, list) else []
+    except ValueError:
+        items = [line.split("#")[0] for line in text.splitlines()]
+    return {str(x).strip() for x in items if str(x).strip()}
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="Daily rating-driven content improvement (photos, "
                                              "video, rich content, size table, attributes).")
@@ -949,7 +979,9 @@ def parse_args(argv=None):
                     help=f"max share of the remaining daily_update quota (default {CONTENT_UPDATE_SHARE})")
     ap.add_argument("--only", type=lambda v: [x.strip() for x in v.split(",") if x.strip()], default=None,
                     help=f"comma list of actions to do, others are left alone ({', '.join(ACTION_KEYS)}); "
-                         f"e.g. --only annotation = longer descriptions only")
+                         f"e.g. --only annotation = descriptions only")
+    ap.add_argument("--only-offers", default=None,
+                    help="file with offer ids (JSON list or one per line): only these, cooldown ignored")
     ap.add_argument("--limit-offers", type=int, default=None,
                     help="max offers pushed (or failed) per run; a group that would pass it is skipped")
     ap.add_argument("--snapshot", default=SNAPSHOT_FILE, help=argparse.SUPPRESS)
@@ -965,7 +997,9 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
-    run(parse_args(argv))
+    stats = run(parse_args(argv))
+    if stats and stats.get("stopped"):
+        sys.exit(2)
 
 
 if __name__ == "__main__":

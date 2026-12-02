@@ -1,9 +1,9 @@
-﻿"""content_text.validate -- the rules for longer Ozon descriptions."""
+﻿"""content_text.validate -- the rules for Ozon descriptions (300-480 characters)."""
 import pytest
 
 import content_text as ct
 
-OK = "Мягкая юбка из вискозы, длина макси. " * 20
+OK = "Мягкая юбка из вискозы, длина макси. " * 10  # 370 characters
 
 
 def test_valid_text_passes_and_is_trimmed():
@@ -16,7 +16,8 @@ def test_valid_text_passes_and_is_trimmed():
     (OK + " хорошо드 струится", "not Cyrillic"),
     (OK + " смотрите на ozon", "Latin"),
     (OK + " на маркетплейсе", "forbidden"),
-    ("Я" * 1600, "length"),
+    ("Я" * 600, "length"),
+    ("Я" * 481, "length"),
 ])
 def test_invalid_texts_rejected(bad, why):
     with pytest.raises(ValueError, match=why):

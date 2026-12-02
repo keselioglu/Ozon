@@ -31,8 +31,11 @@ def _rating(rating, unmet=(), improve_attrs=()):
 PHOTO_UNMET = _cond("media_images_count", "Добавьте не менее 10 фото", 10)
 
 
-def _record(offer_id, images=3, video=None, rich=None, size=None):
+def _record(offer_id, images=3, video=None, rich=None, size=None, annotation="Платье из вискозы. " * 10):
+    """A live Ozon record; by default with a 190-character description (scores the full 100, no action)."""
     attrs = [{"id": 9163, "values": [{"dictionary_value_id": 1, "value": "Женский"}]}]
+    if annotation:
+        attrs.append({"id": ic.ATTR_ANNOTATION, "values": [{"value": annotation}]})
     if video:
         attrs.append({"id": cm.ATTR_VIDEO_LINK, "values": [{"value": video}]})
     if rich:
@@ -171,9 +174,9 @@ def test_yesterday_batch_change_and_summary_line():
              "size_table": 5, "attrs": 6}
     line = ic.format_done_line(stats, before, after)
     assert line == ("Done. 3 groups / 7 offers improved (photos 2, videos 3, rich 4, size-table 5, "
-                    "attrs 6), 1 failed, longer descriptions 0, avg rating 50.0 -> 75.0 (yesterday's batch).")
+                    "attrs 6), 1 failed, descriptions 0, avg rating 50.0 -> 75.0 (yesterday's batch).")
     assert re.match(r"^Done\. \d+ groups / \d+ offers improved \(photos \d+, videos \d+, rich \d+, "
-                    r"size-table \d+, attrs \d+\), \d+ failed, longer descriptions \d+, avg rating \S+ -> \S+ "
+                    r"size-table \d+, attrs \d+\), \d+ failed, descriptions \d+, avg rating \S+ -> \S+ "
                     r"\(yesterday's batch\)\.$",
                     ic.format_done_line(ic.new_stats()))
 
@@ -254,6 +257,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(cm, "size_table_for", lambda name, url=None: '{"table": 1}')
     monkeypatch.setattr(cm, "cleanup_group_media", lambda a, c, d, p: calls["cleanup"].append((a, c, d, p)))
     monkeypatch.setattr(ic, "media_host_usable", lambda: True)  # tests don't depend on the .env host
+    import content_text
+    monkeypatch.setattr(content_text, "build_annotation",
+                        lambda *a, **k: ("Платье из вискозы, свободный крой. " * 10, None))  # no model calls
     monkeypatch.setattr(ic, "r2_object_missing", lambda url: False)
 
     def no_delete(keys):
@@ -476,3 +482,53 @@ def test_limit_offers_skips_a_group_that_would_pass_it(env, monkeypatch):
     monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
     ic.run(env["args"]("--limit-offers", "1"), api_call=api, today=TODAY, products_rows=ROWS)
     assert [p["offer_id"] for p in env["calls"]["push"]] == ["MS-T2-RED-40"]
+
+
+
+def _text_rating(unmet_keys):
+    return {"rating": 50, "groups": [{"key": "text", "rating": 50,
+                                      "unmet_conditions": [{"key": k, "cost": 50} for k in unmet_keys]}]}
+
+
+def test_annotation_only_when_the_100_to_500_condition_is_unmet():
+    ok = _record("MS-1", annotation="Я" * 150)
+    # 100-500 chars already scores the full 100 even though '500+' and rich are unmet: leave it alone
+    assert "annotation" not in ic.select_actions(_text_rating(["text_annotation_500_chars", "text_rich"]), ok,
+                                                  False, media_ok=False)
+    # the 100-500 condition unmet (too long / too short) -> rewrite to 300-480
+    assert ic.select_actions(_text_rating(["text_annotation_100_chars", "text_rich"]), ok, False,
+                             media_ok=False).get("annotation")
+
+
+def test_annotation_from_live_length_even_before_ozon_recalculates():
+    too_long = _record("MS-1", annotation="Я" * 1161)
+    missing = _record("MS-2", annotation=None)
+    assert ic.select_actions(_text_rating([]), too_long, False, media_ok=False).get("annotation")
+    assert ic.select_actions(_text_rating([]), missing, False, media_ok=False).get("annotation")
+
+
+def test_batch_that_got_worse_stops_the_run(env, monkeypatch, capsys):
+    api = FakeOzon()
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    yday = (TODAY - __import__("datetime").timedelta(days=1)).isoformat()
+    env["log"].write_text(json.dumps({"type": "offer", "date": yday, "offer_id": "MS-T1-BLACK-40",
+                                      "verified": True, "before_rating": 44.5}) + "\n", encoding="utf-8")
+    stats = ic.run(env["args"](), api_call=api, today=TODAY, products_rows=ROWS)   # snapshot says 30 now
+    assert stats.get("stopped") is True and env["calls"]["push"] == []
+    assert "STOP: yesterday's batch got WORSE" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as e:
+        monkeypatch.setattr(ic, "run", lambda args: {"stopped": True})
+        ic.main([])
+    assert e.value.code == 2
+
+
+def test_only_offers_limits_to_the_list_and_ignores_cooldown(env, monkeypatch, tmp_path):
+    api = FakeOzon()
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    ic.run(env["args"](), api_call=api, today=TODAY, products_rows=ROWS)      # everything now in cooldown
+    env["calls"]["push"].clear()
+    lst = tmp_path / "offers.json"
+    lst.write_text(json.dumps(["MS-T1-BLACK-42"]), encoding="utf-8")
+    ic.run(env["args"]("--only-offers", str(lst)), api_call=api, today=TODAY, products_rows=ROWS)
+    assert [p["offer_id"] for p in env["calls"]["push"]] == ["MS-T1-BLACK-42"]
+    assert ic.load_offer_list(str(lst)) == {"MS-T1-BLACK-42"}
