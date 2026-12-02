@@ -917,8 +917,10 @@ def new_products_metrics(panel):
 STOCK_EXAMPLE_KEYS = ("ms_stock", "hm_stock")
 STOCK_EXAMPLES_TITLE = "3 random stock updates"
 STOCK_EXAMPLES_EMPTY = "no stock changes recorded in the latest run"
-STOCK_EXAMPLE_COLUMNS = ("Offer ID", "Ozon SKU", "Size", "URL", "Last stock in Ozon",
-                         "Current stock in Ozon")
+STOCK_EXAMPLE_COLUMNS = ("Offer ID", "Size", "URL", "Last stock in Ozon", "Current stock in Ozon")
+STOCK_EXAMPLES_COPY_HINT = "click an Offer ID to copy it"
+STOCK_EXAMPLES_COPIED = "copied {offer_id}"
+COPY_FEEDBACK_MS = 2000  # how long the "copied" hint stays before it reverts
 URL_TEXT_MAX = 45
 
 
@@ -945,10 +947,12 @@ def _offer_size_tail(offer_id):
 
 
 def build_stock_examples(entry):
-    """task_metrics entry -> [{offer_text, sku_text, size_text, url, url_text, last_text,
-    current_text}] for the stock cards' examples panel (task #226). offer_text is the
-    offer_id, sku_text the Ozon SKU only, size_text the example's `size`, else the offer_id
-    tail (older lines); missing values show DASH. Pure, Tk-free, never raises."""
+    """task_metrics entry -> [{offer_text, offer_copy, size_text, url, url_text, last_text,
+    current_text}] for the stock cards' examples panel (tasks #226, #233). offer_text is the
+    offer_id (DASH when missing), offer_copy the same offer_id for click-to-copy, or None
+    when there is none (a DASH is never copied); size_text the example's `size`, else the
+    offer_id tail (older lines); missing values show DASH. The history lines still carry
+    `sku`, but the panel no longer shows it (task #233). Pure, Tk-free, never raises."""
     try:
         items = _as_dict(entry).get("examples")
         if not isinstance(items, list):
@@ -957,7 +961,6 @@ def build_stock_examples(entry):
         for item in items:
             if not isinstance(item, dict):
                 continue
-            sku = _text(item.get("sku"))
             offer = _text(item.get("offer_id"))
             size = _text(item.get("size")) or _offer_size_tail(offer)
             url = item.get("url")
@@ -965,7 +968,7 @@ def build_stock_examples(entry):
                 ("http://", "https://")) else None
             rows.append({
                 "offer_text": offer or DASH,
-                "sku_text": sku or DASH,
+                "offer_copy": offer if offer and offer != DASH else None,
                 "size_text": size or DASH,
                 "url": url,
                 "url_text": _short_url(url) if url else DASH,
@@ -975,6 +978,24 @@ def build_stock_examples(entry):
         return rows
     except Exception:
         return []
+
+
+def copy_to_clipboard(widget, text):
+    """Puts `text` (stripped) on the clipboard through any object with Tk's
+    clipboard_clear / clipboard_append (task #233). Returns True when copied; False,
+    without touching the widget, for a non-str, empty/whitespace text or DASH, and
+    False when the widget raises. Local only (no network, no process); never raises."""
+    if not isinstance(text, str):
+        return False
+    text = text.strip()
+    if not text or text == DASH:
+        return False
+    try:
+        widget.clipboard_clear()
+        widget.clipboard_append(text)
+        return True
+    except Exception:
+        return False
 
 
 def build_task_sections(status, now=None):
@@ -1733,6 +1754,7 @@ class DailyTasksTab(_WidgetHelpers):
         self.dpi = app.dpi
         self.busy = False
         self._after_id = None
+        self._copy_after_id = None  # pending restore of the "copied" hint (task #233)
         self.status = None
         tk = self.tk
 
@@ -1819,19 +1841,60 @@ class DailyTasksTab(_WidgetHelpers):
             return
         for c, head in enumerate(STOCK_EXAMPLE_COLUMNS):
             self.label(box, head, 8, MUTED, True).grid(row=1, column=c, sticky="w", padx=(0, 12))
+        # under the rows: "click an Offer ID to copy it", briefly "copied <id>" after a click
+        hint = self.label(box, STOCK_EXAMPLES_COPY_HINT, 8, MUTED)
+        hint.grid(row=2 + len(rows), column=0, columnspan=len(STOCK_EXAMPLE_COLUMNS), sticky="w",
+                  pady=(2, 0))
         for r, ex in enumerate(rows, start=2):
-            self.label(box, ex["offer_text"], 9).grid(row=r, column=0, sticky="w", padx=(0, 12))
-            self.label(box, ex["sku_text"], 9).grid(row=r, column=1, sticky="w", padx=(0, 12))
-            self.label(box, ex["size_text"], 9).grid(row=r, column=2, sticky="w", padx=(0, 12))
+            if ex.get("offer_copy"):  # a Label with a click binding, not a Button (one-button tab)
+                offer = self.tk.Label(box, text=ex["offer_text"], bg=CARD, fg=FG, font=(FONT, 9),
+                                      cursor="hand2", anchor="w")
+                offer.bind("<Button-1>", lambda e, t=ex["offer_copy"]: self._copy_offer(t, hint))
+            else:
+                offer = self.label(box, ex["offer_text"], 9, MUTED)
+            offer.grid(row=r, column=0, sticky="w", padx=(0, 12))
+            self.label(box, ex["size_text"], 9).grid(row=r, column=1, sticky="w", padx=(0, 12))
             if ex.get("url"):
                 link = self.tk.Label(box, text=ex["url_text"], bg=CARD, fg=STATUS["running"],
                                      font=(FONT, 9, "underline"), cursor="hand2", anchor="w")
                 link.bind("<Button-1>", lambda e, u=ex["url"]: self._open_url(u))
             else:
                 link = self.label(box, ex["url_text"], 9, MUTED)
-            link.grid(row=r, column=3, sticky="w", padx=(0, 12))
-            self.label(box, ex["last_text"], 9).grid(row=r, column=4, sticky="w", padx=(0, 12))
-            self.label(box, ex["current_text"], 9).grid(row=r, column=5, sticky="w", padx=(0, 12))
+            link.grid(row=r, column=2, sticky="w", padx=(0, 12))
+            self.label(box, ex["last_text"], 9).grid(row=r, column=3, sticky="w", padx=(0, 12))
+            self.label(box, ex["current_text"], 9).grid(row=r, column=4, sticky="w", padx=(0, 12))
+
+    def _copy_offer(self, text, hint):
+        """Click on an Offer ID (UI thread): copy it to the clipboard and show "copied <id>"
+        on the hint for COPY_FEEDBACK_MS. The 60 s re-render may destroy the hint before the
+        restore runs; that is ignored. No network, no process."""
+        if not copy_to_clipboard(self.app.root, text):
+            return
+        try:
+            hint.configure(text=STOCK_EXAMPLES_COPIED.format(offer_id=text.strip()),
+                           fg=STATUS["good"])
+        except Exception:
+            return
+        pending = getattr(self, "_copy_after_id", None)
+        if pending is not None:  # a second click restarts the feedback time
+            try:
+                self.app.root.after_cancel(pending)
+            except Exception:
+                pass
+            self._copy_after_id = None
+
+        def restore():
+            self._copy_after_id = None
+            try:
+                if hint.winfo_exists():
+                    hint.configure(text=STOCK_EXAMPLES_COPY_HINT, fg=MUTED)
+            except Exception:
+                pass
+
+        try:
+            self._copy_after_id = self.app.root.after(COPY_FEEDBACK_MS, restore)
+        except Exception:
+            self._copy_after_id = None
 
     @staticmethod
     def _open_url(url):

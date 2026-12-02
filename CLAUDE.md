@@ -491,14 +491,21 @@ H&M = the offer_id size token (`parse_offer`, e.g. "XS/S"). `_ms_stock_metrics` 
 through `_num`; `size` a non-empty str or None; anything that isn't a list of
 dicts, or an older line without the key, gives []). `build_task_sections` adds
 `examples` (`planner_ui.build_stock_examples()`: pure, never raises, rows
-`{offer_text, sku_text, size_text, url, url_text, last_text, current_text}`:
-offer_id, Ozon SKU only, size else the offer_id's last hyphen segment for older
-lines without `size` (only with 2+ hyphens), URL shortened to the path tail,
-`—` for missing values) and
+`{offer_text, offer_copy, size_text, url, url_text, last_text, current_text}`:
+offer_id, `offer_copy` = the same offer_id or None when there is none, size else
+the offer_id's last hyphen segment for older lines without `size` (only with 2+
+hyphens), URL shortened to the path tail, `—` for missing values) and
 `examples_title` ("3 random stock updates (date)") to the MS / H&M stock
 cards only; other cards get [] / "". The card shows them on the right of the
-three counts as Offer ID | Ozon SKU | Size | URL | Last stock in Ozon |
-Current stock in Ozon; the
+three counts as Offer ID | Size | URL | Last stock in Ozon | Current stock in
+Ozon. The Ozon SKU column was removed from the display in task #233; the
+history lines and task_status metrics still carry `sku`. One click on an
+Offer ID (task #233) copies the full offer_id to the clipboard: a hand-cursor
+Label with a `<Button-1>` binding, not a Button (the tab keeps one button,
+Refresh), through the pure `planner_ui.copy_to_clipboard(widget, text)` (True
+when copied; False for empty / `—` / non-str text or a clipboard error). The
+hint under the rows ("click an Offer ID to copy it") reads "copied <offer_id>"
+for `COPY_FEEDBACK_MS` (2 s); a row without an offer_id isn't clickable. The
 URL is a link that opens the product page in the browser
 (`webbrowser.open`), and with no examples it reads "no stock changes
 recorded in the latest run". "Last" is Ozon's stock read just before the

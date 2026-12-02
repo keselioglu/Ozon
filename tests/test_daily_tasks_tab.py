@@ -664,22 +664,29 @@ EXAMPLES = [
 ]
 
 
+ROW_KEYS = {"offer_text", "offer_copy", "size_text", "url", "url_text", "last_text", "current_text"}
+
+
 def test_stock_example_columns():
-    assert ui.STOCK_EXAMPLE_COLUMNS == ("Offer ID", "Ozon SKU", "Size", "URL", "Last stock in Ozon",
+    assert ui.STOCK_EXAMPLE_COLUMNS == ("Offer ID", "Size", "URL", "Last stock in Ozon",
                                         "Current stock in Ozon")
+    # the Ozon SKU column is gone from the display (task #233)
+    assert "Ozon SKU" not in ui.STOCK_EXAMPLE_COLUMNS
+    assert "Ozon SKU" not in SOURCE
 
 
 def test_build_stock_examples_formats_rows():
     rows = ui.build_stock_examples({"examples": EXAMPLES})
-    assert rows[0]["sku_text"] == "1234567" and rows[0]["offer_text"] == "MS-1-42"
+    assert rows[0]["offer_text"] == "MS-1-42" and rows[0]["offer_copy"] == "MS-1-42"
     assert rows[0]["size_text"] == "42"  # no `size` (older line) -> offer_id tail
     assert rows[0]["url"] == EXAMPLES[0]["url"]
     assert len(rows[0]["url_text"]) <= ui.URL_TEXT_MAX
     assert rows[0]["url_text"].endswith("p-123456") and "://" not in rows[0]["url_text"]
     assert (rows[0]["last_text"], rows[0]["current_text"]) == ("5", "0")
-    # no SKU -> dash, the offer_id stays in its own column
-    assert rows[1] == {"offer_text": "MS-2-M", "sku_text": "—", "size_text": "M", "url": None,
+    # the SKU is not shown any more (task #233); the offer_id stays copyable
+    assert rows[1] == {"offer_text": "MS-2-M", "offer_copy": "MS-2-M", "size_text": "M", "url": None,
                        "url_text": "—", "last_text": "—", "current_text": "2,000"}
+    assert all(set(r) == ROW_KEYS for r in rows)
     short = ui.build_stock_examples({"examples": [
         {"offer_id": "HM-1", "sku": 9, "url": "https://www2.hm.com/tr_tr/productpage.1.html",
          "stock_before": 1, "stock_after": 5}]})[0]
@@ -694,8 +701,8 @@ def test_build_stock_examples_never_raises(bad):
 
 def test_build_stock_examples_missing_everything_is_dash():
     row = ui.build_stock_examples({"examples": [{"url": "ftp://x"}]})[0]
-    assert row == {"offer_text": "—", "sku_text": "—", "size_text": "—", "url": None, "url_text": "—",
-                   "last_text": "—", "current_text": "—"}
+    assert row == {"offer_text": "—", "offer_copy": None, "size_text": "—", "url": None,
+                   "url_text": "—", "last_text": "—", "current_text": "—"}
 
 
 def test_build_stock_examples_size_passed_through_and_fallback():
@@ -707,8 +714,11 @@ def test_build_stock_examples_size_passed_through_and_fallback():
         {"offer_id": 5, "sku": [1], "size": None},
     ]})
     assert [r["size_text"] for r in rows] == ["42 (UK 14REG)", "XS/S", "—", "38", "—"]
-    assert rows[0]["offer_text"] == "MS-T1-BLACK-42" and rows[0]["sku_text"] == "123"
+    assert rows[0]["offer_text"] == "MS-T1-BLACK-42" and rows[0]["offer_copy"] == "MS-T1-BLACK-42"
     assert rows[2]["offer_text"] == "HM-9"
+    # a numeric offer_id goes through _text(), the copy value matches what is shown
+    assert rows[4]["offer_text"] == "5" and rows[4]["offer_copy"] == "5"
+    assert all("sku_text" not in r for r in rows)
 
 
 def test_sections_examples_only_on_stock_cards():
@@ -725,3 +735,188 @@ def test_sections_examples_only_on_stock_cards():
     # no examples key (older records) -> [] but still a stock-card title
     secs = ui.build_task_sections(_section_status(METRICS), now=NOW)
     assert secs[0]["examples"] == [] and secs[0]["examples_title"].startswith("3 random")
+
+
+# --- click-to-copy Offer ID, no Ozon SKU column (task #233) ---------------------------
+
+def test_build_stock_examples_offer_copy():
+    rows = ui.build_stock_examples({"examples": [
+        {"offer_id": "MS-1-42"}, {"offer_id": "  MS-3-L "}, {"offer_id": None}, {"offer_id": ""},
+        {"offer_id": "   "}, {"offer_id": "—"}, {"sku": 7}]})
+    assert [r["offer_copy"] for r in rows] == ["MS-1-42", "MS-3-L", None, None, None, None, None]
+    assert [r["offer_text"] for r in rows] == ["MS-1-42", "MS-3-L", "—", "—", "—", "—", "—"]
+    assert all(set(r) == ROW_KEYS for r in rows)
+
+
+class _Clip:
+    def __init__(self, fail=False):
+        self.calls = []
+        self.fail = fail
+
+    def clipboard_clear(self):
+        self.calls.append(("clear",))
+
+    def clipboard_append(self, text):
+        if self.fail:
+            raise RuntimeError("clipboard busy")
+        self.calls.append(("append", text))
+
+
+def test_copy_to_clipboard_copies_full_offer_id():
+    clip = _Clip()
+    assert ui.copy_to_clipboard(clip, "MS-1-42") is True
+    assert clip.calls == [("clear",), ("append", "MS-1-42")]
+    clip = _Clip()
+    assert ui.copy_to_clipboard(clip, "  MS-T61004100-BLACK-42 ") is True
+    assert clip.calls == [("clear",), ("append", "MS-T61004100-BLACK-42")]
+
+
+@pytest.mark.parametrize("bad", [None, "", "   ", "—", " — ", 5, 3.5, ["MS-1-42"], b"MS-1-42"])
+def test_copy_to_clipboard_refuses_without_touching_widget(bad):
+    clip = _Clip()
+    assert ui.copy_to_clipboard(clip, bad) is False
+    assert clip.calls == []
+
+
+def test_copy_to_clipboard_widget_error_is_false():
+    assert ui.copy_to_clipboard(_Clip(fail=True), "MS-1-42") is False
+    assert ui.copy_to_clipboard(object(), "MS-1-42") is False  # no clipboard methods at all
+    assert ui.copy_to_clipboard(None, "MS-1-42") is False
+
+
+class _FakeHint(_FakeWidget):
+    def __init__(self, exists=True):
+        super().__init__()
+        self.exists = exists
+
+    def winfo_exists(self):
+        if self.exists is None:
+            raise RuntimeError("invalid command name")  # like a destroyed Tk widget
+        return self.exists
+
+
+def test_copy_offer_feedback_and_restore(monkeypatch):
+    tab = _fake_tab(monkeypatch)  # built with __new__: no _copy_after_id attribute yet
+    calls = []
+    monkeypatch.setattr(ui, "copy_to_clipboard", lambda w, t: calls.append((w, t)) or True)
+    hint = _FakeHint()
+    tab._copy_offer("MS-1-42", hint)
+    assert calls == [(tab.app.root, "MS-1-42")]
+    assert hint.config == {"text": "copied MS-1-42", "fg": ui.STATUS["good"]}
+    (aid, (ms, restore)), = tab.app.root.pending.items()
+    assert ms == ui.COPY_FEEDBACK_MS and tab._copy_after_id == aid
+    # a second click restarts the feedback time: one pending restore only
+    tab._copy_offer("MS-2-M", hint)
+    assert tab.app.root.cancelled == [aid] and len(tab.app.root.pending) == 1
+    assert hint.config["text"] == "copied MS-2-M"
+    _, (_, restore) = next(iter(tab.app.root.pending.items()))
+    restore()
+    assert hint.config == {"text": ui.STOCK_EXAMPLES_COPY_HINT, "fg": ui.MUTED}
+    assert tab._copy_after_id is None
+
+
+def test_copy_offer_restore_survives_rerender(monkeypatch):
+    tab = _fake_tab(monkeypatch)
+    monkeypatch.setattr(ui, "copy_to_clipboard", lambda w, t: True)
+    for gone in (False, None):  # destroyed hint: winfo_exists False, or it raises
+        hint = _FakeHint()
+        tab._copy_offer("MS-1-42", hint)
+        hint.exists = gone
+        hint.config.clear()
+        tab.app.root.pending.pop(tab._copy_after_id)[1]()  # must not raise
+        assert hint.config == {}
+
+
+def test_copy_offer_failed_copy_leaves_hint(monkeypatch):
+    tab = _fake_tab(monkeypatch)
+    monkeypatch.setattr(ui, "copy_to_clipboard", lambda w, t: False)
+    hint = _FakeHint()
+    tab._copy_offer("MS-1-42", hint)
+    assert hint.config == {} and tab.app.root.pending == {}
+
+
+def _click(widget):
+    """Runs widget's <Button-1> binding without mapping the window (event_generate needs a
+    viewable widget): the %-fields get harmless values, %W the widget itself."""
+    script = widget.bind("<Button-1>")
+    assert script
+    widget.tk.eval(re.sub(r"%[A-Za-z#]", lambda m: widget._w if m.group() == "%W" else "0", script))
+
+
+def test_offer_id_click_to_copy_in_real_tk(monkeypatch):
+    tkinter = pytest.importorskip("tkinter")
+    from tkinter import ttk
+    try:
+        root = tkinter.Tk()
+    except tkinter.TclError:
+        pytest.skip("no display")
+    errors = []
+    root.report_callback_exception = lambda *a: errors.append(a)
+    calls = []
+    # never touch the owner's real clipboard from a test
+    monkeypatch.setattr(ui, "copy_to_clipboard", lambda w, t: calls.append((w, t)) or True)
+    try:
+        root.withdraw()
+
+        class App:
+            def __init__(self):
+                self.root, self.tk, self.ttk, self.dpi = root, tkinter, ttk, 1.0
+
+            def post(self, fn, *args):
+                pass
+
+        frame = tkinter.Frame(root, bg=ui.BG)
+        tab = ui.DailyTasksTab(App(), frame)
+        tab._cancel_timer()
+        examples = EXAMPLES + [{"offer_id": None, "sku": 5, "stock_before": 1, "stock_after": 2}]
+        status = _section_status(dict(METRICS, ms_stock=dict(METRICS["ms_stock"], examples=examples)))
+        tab._apply(status)
+        tab._cancel_timer()
+
+        def walk(w):
+            yield w
+            for c in w.winfo_children():
+                yield from walk(c)
+
+        labels = [w for w in walk(frame) if isinstance(w, tkinter.Label)]
+        texts = [w.cget("text") for w in labels]
+        assert "Ozon SKU" not in texts
+        hints = [w for w in labels if w.cget("text") == ui.STOCK_EXAMPLES_COPY_HINT]
+        assert len(hints) == 1  # MS card has rows; the H&M card's empty state gets no hint
+        hint = hints[0]
+        box = hint.master
+        heads = [box.grid_slaves(row=1, column=c)[0].cget("text")
+                 for c in range(len(ui.STOCK_EXAMPLE_COLUMNS))]
+        assert tuple(heads) == ui.STOCK_EXAMPLE_COLUMNS
+        assert int(hint.grid_info()["row"]) == 2 + len(examples)
+        offers = [box.grid_slaves(row=r, column=0)[0] for r in range(2, 2 + len(examples))]
+        assert [o.cget("text") for o in offers] == ["MS-1-42", "MS-2-M", "—"]
+        for o in offers[:2]:
+            assert o.bind("<Button-1>") and str(o.cget("cursor")) == "hand2"
+        assert not offers[2].bind("<Button-1>") and str(offers[2].cget("cursor")) == ""
+        assert [box.grid_slaves(row=2, column=c)[0].cget("text") for c in (1, 3, 4)] == ["42", "5", "0"]
+        buttons = [w for w in walk(frame) if isinstance(w, tkinter.Button)]
+        assert [b.cget("text") for b in buttons] == ["Refresh"]
+
+        def run_pending_restore():
+            aid = tab._copy_after_id
+            script = root.tk.splitlist(root.tk.call("after", "info", aid))[0]
+            root.tk.call("after", "cancel", aid)
+            root.tk.eval(script)
+
+        _click(offers[0])
+        assert calls == [(root, "MS-1-42")]
+        assert hint.cget("text") == "copied MS-1-42"
+        run_pending_restore()
+        assert hint.cget("text") == ui.STOCK_EXAMPLES_COPY_HINT and tab._copy_after_id is None
+
+        # click, then the 60 s re-render destroys the panel before the restore runs
+        _click(offers[1])
+        assert calls[-1] == (root, "MS-2-M") and hint.cget("text") == "copied MS-2-M"
+        tab._apply(status)
+        tab._cancel_timer()
+        assert not hint.winfo_exists()
+        run_pending_restore()
+        assert errors == []
+    finally:
+        root.destroy()
