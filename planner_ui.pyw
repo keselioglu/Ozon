@@ -17,8 +17,11 @@ Tabs, in order:
     12pt bold, green when built_at is at most 24h old and no input is old,
     red otherwise (also when built_at is missing); then any source that
     isn't ok and the 'Old inputs (over 26h)' line (stale_inputs()).
-    daily_run.py and the 10am report, which used to rebuild all of this, are
-    retired.
+    Under the KPI cards two column stacks: Brands, Warehouses, Lowest margin
+    | Sales, Campaigns (so it fits the default 1180x780 window, also with two
+    warning lines); when the window is shorter the body scrolls, with a
+    scrollbar only then. daily_run.py and the 10am report, which used to
+    rebuild all of this, are retired.
     Refresh runs overview_refresh.py (read-only toward Ozon: catalog_status.py
     -> daily_report.py --overview-metrics-only -> account_snapshot.py) and
     reloads. On open, when needs_auto_refresh() says the snapshot is missing,
@@ -1757,10 +1760,12 @@ def catalog_margin_card(snap, now=None):
     """'Lowest margin (cost / live price)' card (task #238): per brand the live offer
     with the highest cost ÷ live Ozon price (snapshot lowest_margin, task #237) as
     rows (lowest_margin_rows) and a caption naming the coverage. Same stale handling
-    as the other metrics cards; NO_MARGIN_DATA_TEXT when the block or its brands are
-    missing. Pure, never raises."""
+    as the other metrics cards (like Sales, the age line only when stale);
+    NO_MARGIN_DATA_TEXT when the block or its brands are missing. Pure, never raises."""
     try:
         card, block = _metrics_card(MARGIN_TITLE, snap, now, "lowest_margin", NO_MARGIN_DATA_TEXT)
+        if not card["stale"]:
+            card["status"] = None  # like Sales: only a stale age is shown (Campaigns dates the refresh)
         if block is None:
             return card
         card["caption"] = _margin_caption(block)
@@ -2129,11 +2134,61 @@ class OverviewTab(_WidgetHelpers):
                  anchor="w").pack(side="left", fill="x", expand=True, padx=(10, 0))
         self.label(act, OVERVIEW_FOOTNOTE, 8, MUTED).pack(side="right")
 
-        self.body = tk.Frame(outer, bg=BG)
-        self.body.pack(fill="both", expand=True)
+        # The cards scroll vertically when the window is too short for them (task #238): the
+        # scrollbar only shows then, so at the default size the tab looks as before.
+        wrap = tk.Frame(outer, bg=BG)
+        wrap.pack(fill="both", expand=True)
+        self.body_canvas = tk.Canvas(wrap, bg=BG, highlightthickness=0, bd=0)
+        self.body_scroll = self.ttk.Scrollbar(wrap, orient="vertical", command=self.body_canvas.yview)
+        self.body_canvas.configure(yscrollcommand=self.body_scroll.set)
+        self.body_canvas.pack(side="left", fill="both", expand=True)
+        self.body = tk.Frame(self.body_canvas, bg=BG)
+        self._body_win = self.body_canvas.create_window((0, 0), window=self.body, anchor="nw")
+        self.body.bind("<Configure>", lambda e: self._update_body_scroll())
+        self.body_canvas.bind("<Configure>", self._on_body_canvas_configure)
+        self.body_canvas.bind("<Enter>", lambda e: self.body_canvas.bind_all("<MouseWheel>", self._on_wheel))
+        self.body_canvas.bind("<Leave>", lambda e: self.body_canvas.unbind_all("<MouseWheel>"))
 
         self.load_local()
         self.app.root.after(OVERVIEW_AUTO_FIRST_MS, self._auto_check)
+
+    # ---------- scrolling ----------
+    def _on_body_canvas_configure(self, event):
+        try:
+            self.body_canvas.itemconfigure(self._body_win, width=event.width)
+        except Exception:
+            pass
+        self._update_body_scroll()
+
+    def _body_overflows(self):
+        """True when the cards are taller than the visible area."""
+        try:
+            return self.body.winfo_reqheight() > self.body_canvas.winfo_height() > 1
+        except Exception:
+            return False
+
+    def _update_body_scroll(self):
+        """Scroll region = the cards; the scrollbar is shown only while they don't fit."""
+        try:
+            self.body_canvas.configure(scrollregion=(0, 0, self.body.winfo_reqwidth(),
+                                                     self.body.winfo_reqheight()))
+            shown = self.body_scroll.winfo_manager() == "pack"
+            if self._body_overflows() and not shown:
+                self.body_scroll.pack(side="right", fill="y", before=self.body_canvas)
+            elif not self._body_overflows() and shown:
+                self.body_scroll.pack_forget()
+                self.body_canvas.yview_moveto(0)
+        except Exception:
+            pass
+
+    def _on_wheel(self, event):
+        if not self._body_overflows():
+            return
+        try:
+            self.body_canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1),
+                                          "units")
+        except Exception:
+            pass
 
     # ---------- data ----------
     def load_local(self):
@@ -2190,11 +2245,21 @@ class OverviewTab(_WidgetHelpers):
             if old:  # under 'Sources not ok': a fresh built_at must not hide old inputs
                 self.label(box, old, 9, STATUS["warning"], wraplength=self.px(900)).pack(anchor="w")
         self._render_cards(grid)
-        self._render_brands(grid)
-        self._render_warehouses(grid)
-        self._render_margin_card(grid, catalog_margin_card(self.snap, now))
-        self._render_metrics_card(grid, campaign_card(self.snap, now), 2)
-        self._render_metrics_card(grid, sales_card(self.snap, now), 3, rowspan=2)
+        # Two independent column stacks under the KPI cards (task #238), so neither column
+        # waits on the other's row heights: left Brands, Warehouses, Lowest margin; right
+        # Sales, Campaigns (both lowest-margin grids side by side at the bottom). The last
+        # card of each column stretches, so the bottoms line up.
+        left, right = self.tk.Frame(grid, bg=BG), self.tk.Frame(grid, bg=BG)
+        left.grid(row=2, column=0, sticky="nsew")
+        right.grid(row=2, column=1, sticky="nsew", padx=(6, 0))
+        for col, last in ((left, 2), (right, 1)):
+            col.columnconfigure(0, weight=1)
+            col.rowconfigure(last, weight=1)
+        self._render_brands(left, 0)
+        self._render_warehouses(left, 1)
+        self._render_margin_card(left, catalog_margin_card(self.snap, now), 2)
+        self._render_metrics_card(right, sales_card(self.snap, now), 0)
+        self._render_metrics_card(right, campaign_card(self.snap, now), 1)
 
     def _render_cards(self, grid):
         cards = self.tk.Frame(grid, bg=BG)
@@ -2210,15 +2275,15 @@ class OverviewTab(_WidgetHelpers):
             if c["note"]:
                 self.label(f, c["note"], 7, DIM, wraplength=self.px(300)).pack(anchor="w")
 
-    def _render_brands(self, grid):
-        f = self._section(grid, "Brands", 2, 0)
+    def _render_brands(self, column, at_row):
+        f = self._section(column, "Brands", at_row, 0)
         tree = self._tree(f, BRAND_TABLE_COLUMNS, 4)
         for row in brand_rows(self.snap):
             tree.insert("", "end", values=[row["brand"], fmt_num(row["skus"]), fmt_num(row["for_sale"])],
                         tags=("total",) if row["brand"] == "Total" else ())
 
-    def _render_warehouses(self, grid):
-        f = self._section(grid, "Warehouses (prices in USD)", 3, 0)
+    def _render_warehouses(self, column, row):
+        f = self._section(column, "Warehouses (prices in USD)", row, 0)
         note = warehouse_note(self.snap)
         if note:
             self.label(f, note, 9, STATUS["warning"]).pack(anchor="w")
@@ -2239,8 +2304,8 @@ class OverviewTab(_WidgetHelpers):
         if card.get("message"):
             self.label(f, card["message"], 9, MUTED, wraplength=self.px(wrap)).pack(anchor="w", pady=(4, 0))
 
-    def _render_metrics_card(self, grid, card, row, rowspan=1):
-        f = self._section(grid, card["title"], row, 1, rowspan=rowspan)
+    def _render_metrics_card(self, column, card, row):
+        f = self._section(column, card["title"], row, 0)
         self._render_card_head(f, card)
         if card["lines"]:
             table = self.tk.Frame(f, bg=CARD)
@@ -2254,9 +2319,9 @@ class OverviewTab(_WidgetHelpers):
             self._render_margin_rows(f, card.get("lowest_title") or CAMPAIGN_MARGIN_TITLE,
                                      card["lowest"])
 
-    def _render_margin_card(self, grid, card):
-        """The catalog-wide lowest-margin card: grid row 4, column 0 (under Warehouses)."""
-        f = self._section(grid, card["title"], 4, 0)
+    def _render_margin_card(self, column, card, row):
+        """The catalog-wide lowest-margin card: in the left column, under Warehouses."""
+        f = self._section(column, card["title"], row, 0)
         self._render_card_head(f, card, wrap=640)  # the wide column: the caption fits on one line
         if card.get("rows"):
             self._render_margin_rows(f, None, card["rows"])

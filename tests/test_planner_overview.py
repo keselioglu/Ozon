@@ -266,6 +266,7 @@ def test_catalog_margin_card_values_and_caption():
     card = ui.catalog_margin_card(_snapshot(), NOW)
     assert card["title"] == ui.MARGIN_TITLE == "Lowest margin (cost / live price)"
     assert card["message"] is None and card["stale"] is False and card["status_color"] is None
+    assert card["status"] is None  # like Sales: the age line only when stale
     assert card["rows"] == [MS_ROW, HM_ROW]
     assert card["caption"] == ("highest cost ÷ live Ozon price per brand · "
                                "12,974 M&S / 5,000 H&M SKUs with a cost")
@@ -1067,15 +1068,19 @@ def test_overview_margin_cards_and_click_to_copy_in_real_tk(tmp_path, monkeypatc
             assert head in texts
         assert "$25.56 / $53.27" in texts and "48.0%" in texts and "92.3%" in texts
 
-        # layout: the catalog card in row 4, column 0 (under Warehouses); Sales spans rows 3-4
+        # layout: two column stacks under the KPI cards, so the tab fits the default window:
+        # left Brands, Warehouses, Lowest margin (under Warehouses); right Sales, Campaigns
         def section_of(title):
             return next(w for w in labels if w.cget("text") == title).master
 
-        info = section_of(ui.MARGIN_TITLE).grid_info()
-        assert (int(info["row"]), int(info["column"])) == (4, 0)
-        info = section_of(ui.SALES_TITLE).grid_info()
-        assert (int(info["row"]), int(info["column"]), int(info["rowspan"])) == (3, 1, 2)
-        assert int(section_of("Warehouses (prices in USD)").grid_info()["row"]) == 3
+        def place(title):
+            sec = section_of(title)
+            return int(sec.master.grid_info()["column"]), int(sec.grid_info()["row"])
+
+        assert [place(t) for t in ("Brands", "Warehouses (prices in USD)", ui.MARGIN_TITLE)] == [
+            (0, 0), (0, 1), (0, 2)]
+        assert [place(t) for t in (ui.SALES_TITLE, ui.CAMPAIGNS_TITLE)] == [(1, 0), (1, 1)]
+        assert section_of(ui.MARGIN_TITLE).master is section_of("Brands").master
 
         offers = {w.cget("text"): w for w in labels if str(w.cget("cursor")) == "hand2"}
         assert set(offers) == {"MS-T611234-Black-M", "HM-1234567001-S", "MS-T619999-Red-XL"}
@@ -1123,5 +1128,63 @@ def test_overview_margin_cards_and_click_to_copy_in_real_tk(tmp_path, monkeypatc
         tab.load_local()
         assert tab.asof_label.cget("fg") == ui.STATUS["critical"]
         assert tab.asof_label.cget("text").endswith(" (older than 24h)")
+    finally:
+        root.destroy()
+
+
+def test_overview_scrolls_only_when_the_cards_do_not_fit_in_real_tk(tmp_path, monkeypatch):
+    """The Overview body doesn't fit a short window (e.g. the 980x640 minimum) since the
+    margin cards: it scrolls then, and only then shows a scrollbar. Heights are faked (a
+    withdrawn window lays nothing out)."""
+    tkinter = pytest.importorskip("tkinter")
+    from tkinter import ttk
+    try:
+        root = tkinter.Tk()
+    except tkinter.TclError:
+        pytest.skip("no display")
+    try:
+        root.withdraw()
+
+        class App:
+            def __init__(self):
+                self.root, self.tk, self.ttk, self.dpi = root, tkinter, ttk, 1.0
+
+            def post(self, fn, *args):
+                pass
+
+        class Wheel:
+            delta = -120  # one notch down
+
+        def walk(w):
+            yield w
+            for c in w.winfo_children():
+                yield from walk(c)
+
+        monkeypatch.setattr(ui, "HERE", tmp_path)
+        (tmp_path / ui.ACCOUNT_SNAPSHOT_FILE).write_text(json.dumps(_snapshot()), encoding="utf-8")
+        frame = tkinter.Frame(root, bg=ui.BG)
+        tab = ui.OverviewTab(App(), frame)
+        assert tab.body.master is tab.body_canvas  # the cards live in the scrolling canvas
+        assert tab.body_scroll.winfo_manager() == ""  # nothing measured yet: no scrollbar
+
+        heights = {"cards": 900, "visible": 500}
+        tab.body.winfo_reqheight = lambda: heights["cards"]
+        tab.body_canvas.winfo_height = lambda: heights["visible"]
+        scrolled = []
+        tab.body_canvas.yview_scroll = lambda n, what: scrolled.append((n, what))
+
+        tab._update_body_scroll()  # too tall: scrollbar shown, the region covers every card
+        assert tab.body_scroll.winfo_manager() == "pack"
+        assert float(root.tk.splitlist(tab.body_canvas.cget("scrollregion"))[3]) == 900
+        tab._on_wheel(Wheel())
+        assert scrolled == [(1, "units")]
+
+        heights["cards"] = 400  # fits again: no scrollbar, no wheel scrolling
+        tab._update_body_scroll()
+        assert tab.body_scroll.winfo_manager() == ""
+        tab._on_wheel(Wheel())
+        assert scrolled == [(1, "units")]
+        buttons = [w for w in walk(frame) if isinstance(w, tkinter.Button)]
+        assert [b.cget("text") for b in buttons] == ["Refresh"]
     finally:
         root.destroy()

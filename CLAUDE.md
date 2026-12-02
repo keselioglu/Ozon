@@ -279,13 +279,19 @@ tkinter window with three tabs:
   when `built_at` is missing; the text adds " (older than 24h)" when it is
   older or missing. The 26h `SNAPSHOT_STALE_HOURS` still drives the
   auto-refresh, the metrics cards and old inputs. **Lowest margin** (task
-  #238, data from task #237): a "Lowest margin (cost / live price)" card in
-  row 4 under Warehouses (`catalog_margin_card`, snapshot `lowest_margin`;
-  the Sales card spans rows 3-4) with one row each for M&S and H&M: Brand |
+  #238, data from task #237): a "Lowest margin (cost / live price)" card
+  under Warehouses (`catalog_margin_card`, snapshot `lowest_margin`) with
+  one row each for M&S and H&M: Brand |
   Cost/price (%) | Offer ID | Cost / price ("$25.56 / $53.27"), caption
   "highest cost ÷ live Ozon price per brand · N M&S / N H&M SKUs with a
-  cost", same 26h stale handling as the other metrics cards, "No margin data
-  in the last refresh: click Refresh" when it's missing. The Campaigns card
+  cost", same 26h stale handling as the other metrics cards (like Sales, the
+  age line only when stale), "No margin data
+  in the last refresh: click Refresh" when it's missing. **Layout**: under
+  the KPI cards two independent column stacks, left Brands, Warehouses,
+  Lowest margin and right Sales, Campaigns (the last card of each stretches),
+  so the tab fits the default 1180x780 window, also with two warning lines.
+  The body scrolls (Canvas, mouse wheel) when the window is shorter, e.g. at
+  the 980x640 minimum, with a scrollbar only then. The Campaigns card
   adds "Lowest margin (cost / campaign price)" rows (`campaign_card`'s
   `lowest`, from `campaigns.lowest_margin`) under its three unchanged lines.
   One click on either card's Offer ID copies the full offer_id (the shared
