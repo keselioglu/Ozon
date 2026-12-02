@@ -419,20 +419,26 @@ names come from `planner_ui.TASK_DISPLAY_NAMES` / `task_display_name()`
 only. The Task Scheduler tasks themselves are NOT renamed, and the raw name
 stays in each row's `task_name`.
 
-**Stock examples panel** (tasks #199-#201). Each stock run also writes an
+**Stock examples panel** (tasks #199-#201, #226). Each stock run also writes an
 additive `examples` key to its history line (`stock_update_history.jsonl` /
 `hm_stock_update_history.jsonl`): up to 3 random offers whose stock changed,
-`{offer_id, sku, url, stock_before, stock_after}`. `_ms_stock_metrics` /
+`{offer_id, sku, url, stock_before, stock_after, size}`. `size` (task #226,
+reporting only, max 40 chars, else None): M&S = the M&S page `size_label` that
+matched the offer (e.g. "42 (UK 14REG)", `refresh_live_stock.SIZE_BY_OFFER_ID`),
+H&M = the offer_id size token (`parse_offer`, e.g. "XS/S"). `_ms_stock_metrics` /
 `_hm_stock_metrics` copy a cleaned list into the metrics entry's `examples`
 (max 3; `url` only when it starts with http(s)://, else None; stock values
-through `_num`; anything that isn't a list of dicts, or an older line
-without the key, gives []). `build_task_sections` adds `examples`
-(`planner_ui.build_stock_examples()`: pure, never raises, rows
-`{sku_text, url, url_text, last_text, current_text}`, SKU else offer_id,
-URL shortened to the path tail, `—` for missing values) and
+through `_num`; `size` a non-empty str or None; anything that isn't a list of
+dicts, or an older line without the key, gives []). `build_task_sections` adds
+`examples` (`planner_ui.build_stock_examples()`: pure, never raises, rows
+`{offer_text, sku_text, size_text, url, url_text, last_text, current_text}`:
+offer_id, Ozon SKU only, size else the offer_id's last hyphen segment for older
+lines without `size` (only with 2+ hyphens), URL shortened to the path tail,
+`—` for missing values) and
 `examples_title` ("3 random stock updates (date)") to the MS / H&M stock
 cards only; other cards get [] / "". The card shows them on the right of the
-three counts as SKU | URL | Last stock in Ozon | Current stock in Ozon; the
+three counts as Offer ID | Ozon SKU | Size | URL | Last stock in Ozon |
+Current stock in Ozon; the
 URL is a link that opens the product page in the browser
 (`webbrowser.open`), and with no examples it reads "no stock changes
 recorded in the latest run". "Last" is Ozon's stock read just before the

@@ -663,15 +663,22 @@ EXAMPLES = [
 ]
 
 
+def test_stock_example_columns():
+    assert ui.STOCK_EXAMPLE_COLUMNS == ("Offer ID", "Ozon SKU", "Size", "URL", "Last stock in Ozon",
+                                        "Current stock in Ozon")
+
+
 def test_build_stock_examples_formats_rows():
     rows = ui.build_stock_examples({"examples": EXAMPLES})
-    assert rows[0]["sku_text"] == "1234567"
+    assert rows[0]["sku_text"] == "1234567" and rows[0]["offer_text"] == "MS-1-42"
+    assert rows[0]["size_text"] == "42"  # no `size` (older line) -> offer_id tail
     assert rows[0]["url"] == EXAMPLES[0]["url"]
     assert len(rows[0]["url_text"]) <= ui.URL_TEXT_MAX
     assert rows[0]["url_text"].endswith("p-123456") and "://" not in rows[0]["url_text"]
     assert (rows[0]["last_text"], rows[0]["current_text"]) == ("5", "0")
-    assert rows[1] == {"sku_text": "MS-2-M", "url": None, "url_text": "—",
-                       "last_text": "—", "current_text": "2,000"}
+    # no SKU -> dash, the offer_id stays in its own column
+    assert rows[1] == {"offer_text": "MS-2-M", "sku_text": "—", "size_text": "M", "url": None,
+                       "url_text": "—", "last_text": "—", "current_text": "2,000"}
     short = ui.build_stock_examples({"examples": [
         {"offer_id": "HM-1", "sku": 9, "url": "https://www2.hm.com/tr_tr/productpage.1.html",
          "stock_before": 1, "stock_after": 5}]})[0]
@@ -686,8 +693,21 @@ def test_build_stock_examples_never_raises(bad):
 
 def test_build_stock_examples_missing_everything_is_dash():
     row = ui.build_stock_examples({"examples": [{"url": "ftp://x"}]})[0]
-    assert row == {"sku_text": "—", "url": None, "url_text": "—", "last_text": "—",
-                   "current_text": "—"}
+    assert row == {"offer_text": "—", "sku_text": "—", "size_text": "—", "url": None, "url_text": "—",
+                   "last_text": "—", "current_text": "—"}
+
+
+def test_build_stock_examples_size_passed_through_and_fallback():
+    rows = ui.build_stock_examples({"examples": [
+        {"offer_id": "MS-T1-BLACK-42", "sku": 123, "size": "42 (UK 14REG)"},
+        {"offer_id": "HM-1185566013-XS/S", "sku": 9, "size": "XS/S"},
+        {"offer_id": "HM-9", "sku": 9},          # one hyphen -> no tail fallback
+        {"offer_id": "MS-A-B-38", "size": ""},   # empty size -> tail
+        {"offer_id": 5, "sku": [1], "size": None},
+    ]})
+    assert [r["size_text"] for r in rows] == ["42 (UK 14REG)", "XS/S", "—", "38", "—"]
+    assert rows[0]["offer_text"] == "MS-T1-BLACK-42" and rows[0]["sku_text"] == "123"
+    assert rows[2]["offer_text"] == "HM-9"
 
 
 def test_sections_examples_only_on_stock_cards():

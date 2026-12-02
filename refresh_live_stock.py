@@ -82,14 +82,33 @@ NOT_CREATED_SKIPPED = set()
 # offer_id -> Ozon's numeric SKU, from the same /v3/product/list pass. Only used for the
 # run-history `examples` (task #200).
 SKU_BY_OFFER_ID = {}
+# offer_id -> the M&S page size label that matched it (e.g. "42 (UK 14REG)"). Only used for
+# the run-history `examples` (task #226); filled by build_stock_updates_for_url.
+SIZE_BY_OFFER_ID = {}
+# Longest size text kept in an example.
+STOCK_EXAMPLE_SIZE_MAX = 40
 # How many stock-updated examples each run records in its history line.
 STOCK_EXAMPLES_COUNT = 3
 
 
-def pick_stock_examples(before, after, url_for, sku_for, exclude=(), k=STOCK_EXAMPLES_COUNT, rng=None):
+def _example_size(size_for, oid):
+    """Cleaned size text for an example: stripped, at most STOCK_EXAMPLE_SIZE_MAX chars, else None."""
+    try:
+        value = (size_for or {}).get(oid)
+        if value is None or isinstance(value, bool):
+            return None
+        text = str(value).strip()
+        return text[:STOCK_EXAMPLE_SIZE_MAX] or None
+    except Exception:
+        return None
+
+
+def pick_stock_examples(before, after, url_for, sku_for, exclude=(), k=STOCK_EXAMPLES_COUNT, rng=None,
+                        size_for=None):
     """Up to k random offers whose stock changed in this run (before[oid] != after[oid]),
     leaving out `exclude` (failed / routing-skipped offers). Each one is
-    {"offer_id", "sku", "url", "stock_before", "stock_after"}. Reporting only: returns []
+    {"offer_id", "sku", "url", "stock_before", "stock_after", "size"}; size comes from
+    `size_for` (task #226) and is None when unknown. Reporting only: returns []
     when `before` is None and never raises."""
     try:
         if before is None or not after:
@@ -110,7 +129,8 @@ def pick_stock_examples(before, after, url_for, sku_for, exclude=(), k=STOCK_EXA
             except (TypeError, ValueError):
                 sku = None
             examples.append({"offer_id": oid, "sku": sku, "url": url_for.get(oid) or None,
-                             "stock_before": before[oid], "stock_after": after[oid]})
+                             "stock_before": before[oid], "stock_after": after[oid],
+                             "size": _example_size(size_for, oid)})
         return examples
     except Exception as e:
         print(f"(summary) couldn't pick stock examples: {e}")
@@ -280,6 +300,15 @@ def verify_url_matches_offer_id(offer_id, page_article_code, page_parent_sku):
     return False
 
 
+def _remember_size(offer_id, label):
+    """Records the matched page size label for the history examples. Never raises."""
+    try:
+        if label:
+            SIZE_BY_OFFER_ID[offer_id] = label
+    except Exception:
+        pass
+
+
 def build_stock_updates_for_url(url, offer_ids_for_url):
     """Re-fetches one M&S product page and returns (updates, unmatched,
     wrong_url, warning): updates is [{offer_id, stock}, ...] for every
@@ -344,6 +373,8 @@ def build_stock_updates_for_url(url, offer_ids_for_url):
     # ozon_mapping.map_sock_size_to_offer_id_token), which extract_size_token cuts at the last
     # "-" -- found 2026-11-27: every M&S sock offer was zeroed nightly. Matched on the suffix.
     sock_tokens = {}
+    # Same keys -> the page's size label; reporting only (examples, task #226).
+    label_by_size_token, label_by_sock_token = {}, {}
     for v in variant_rows:
         label = (v.get("size_label") or "").strip()
         stock = v.get("stock_count")
@@ -354,11 +385,14 @@ def build_stock_updates_for_url(url, offer_ids_for_url):
 
         if eu_size:
             fresh_by_size_token[eu_size] = stock
+            label_by_size_token[eu_size] = label
         if letter_size:
             fresh_by_size_token[letter_size] = stock
+            label_by_size_token[letter_size] = label
         sock_token, _w = map_sock_size_to_offer_id_token(label)
         if sock_token and "-" in sock_token:
             sock_tokens["-" + sock_token.upper()] = stock
+            label_by_sock_token["-" + sock_token.upper()] = label
 
     updates = []
     unmatched = []
@@ -367,10 +401,14 @@ def build_stock_updates_for_url(url, offer_ids_for_url):
         sock_hit = next((s for t, s in sock_tokens.items() if offer_id.upper().endswith(t)), None)
         if sock_hit is not None:
             updates.append({"offer_id": offer_id, "stock": sock_hit})
+            sock_key = next((t for t in sock_tokens if offer_id.upper().endswith(t)), None)
+            _remember_size(offer_id, label_by_sock_token.get(sock_key))
         elif size_token and size_token.upper() in fresh_by_size_token:
             updates.append({"offer_id": offer_id, "stock": fresh_by_size_token[size_token.upper()]})
+            _remember_size(offer_id, label_by_size_token.get(size_token.upper()))
         elif size_token and size_token in fresh_by_size_token:
             updates.append({"offer_id": offer_id, "stock": fresh_by_size_token[size_token]})
+            _remember_size(offer_id, label_by_size_token.get(size_token))
         else:
             # Right product (identity verified above), but this exact size
             # doesn't appear on the page at all today — treated as sold out /
@@ -449,6 +487,7 @@ def push_stock_updates(updates):
 
 
 def main():
+    SIZE_BY_OFFER_ID.clear()
     print("Fetching live MS-* offer_ids from Ozon (for products.csv-derived matching)...")
     live_ms_offer_ids = fetch_live_ms_identifiers()
     print(f"{len(live_ms_offer_ids)} MS-* offer_id(s) live.\n")
@@ -558,7 +597,8 @@ def main():
 
     try:
         examples = pick_stock_examples(before, offer_id_to_stock, url_for_offer_id, SKU_BY_OFFER_ID,
-                                       exclude=FAILED_OFFER_IDS | skipped_ids)
+                                       exclude=FAILED_OFFER_IDS | skipped_ids,
+                                       size_for=SIZE_BY_OFFER_ID)
     except Exception as e:  # never let the examples stop the summary
         print(f"(summary) couldn't pick stock examples: {e}")
         examples = []

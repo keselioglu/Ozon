@@ -907,7 +907,8 @@ def new_products_metrics(panel):
 STOCK_EXAMPLE_KEYS = ("ms_stock", "hm_stock")
 STOCK_EXAMPLES_TITLE = "3 random stock updates"
 STOCK_EXAMPLES_EMPTY = "no stock changes recorded in the latest run"
-STOCK_EXAMPLE_COLUMNS = ("SKU", "URL", "Last stock in Ozon", "Current stock in Ozon")
+STOCK_EXAMPLE_COLUMNS = ("Offer ID", "Ozon SKU", "Size", "URL", "Last stock in Ozon",
+                         "Current stock in Ozon")
 URL_TEXT_MAX = 45
 
 
@@ -924,10 +925,20 @@ def _short_url(url):
     return tail
 
 
+def _offer_size_tail(offer_id):
+    """Size fallback for older history lines without `size` (task #226): the offer_id's last
+    hyphen segment, only when it has at least 2 hyphens; else ""."""
+    text = _text(offer_id)
+    if text.count("-") < 2:
+        return ""
+    return text.rsplit("-", 1)[-1].strip()
+
+
 def build_stock_examples(entry):
-    """task_metrics entry -> [{sku_text, url, url_text, last_text, current_text}] for the
-    stock cards' examples panel. sku_text is the Ozon SKU, else the offer_id; missing
-    values show DASH. Pure, Tk-free, never raises."""
+    """task_metrics entry -> [{offer_text, sku_text, size_text, url, url_text, last_text,
+    current_text}] for the stock cards' examples panel (task #226). offer_text is the
+    offer_id, sku_text the Ozon SKU only, size_text the example's `size`, else the offer_id
+    tail (older lines); missing values show DASH. Pure, Tk-free, never raises."""
     try:
         items = _as_dict(entry).get("examples")
         if not isinstance(items, list):
@@ -937,11 +948,15 @@ def build_stock_examples(entry):
             if not isinstance(item, dict):
                 continue
             sku = _text(item.get("sku"))
+            offer = _text(item.get("offer_id"))
+            size = _text(item.get("size")) or _offer_size_tail(offer)
             url = item.get("url")
             url = url.strip() if isinstance(url, str) and url.strip().lower().startswith(
                 ("http://", "https://")) else None
             rows.append({
-                "sku_text": sku or _text(item.get("offer_id")) or DASH,
+                "offer_text": offer or DASH,
+                "sku_text": sku or DASH,
+                "size_text": size or DASH,
                 "url": url,
                 "url_text": _short_url(url) if url else DASH,
                 "last_text": fmt_num(item.get("stock_before")),
@@ -1674,16 +1689,18 @@ class DailyTasksTab(_WidgetHelpers):
         for c, head in enumerate(STOCK_EXAMPLE_COLUMNS):
             self.label(box, head, 8, MUTED, True).grid(row=1, column=c, sticky="w", padx=(0, 12))
         for r, ex in enumerate(rows, start=2):
-            self.label(box, ex["sku_text"], 9).grid(row=r, column=0, sticky="w", padx=(0, 12))
+            self.label(box, ex["offer_text"], 9).grid(row=r, column=0, sticky="w", padx=(0, 12))
+            self.label(box, ex["sku_text"], 9).grid(row=r, column=1, sticky="w", padx=(0, 12))
+            self.label(box, ex["size_text"], 9).grid(row=r, column=2, sticky="w", padx=(0, 12))
             if ex.get("url"):
                 link = self.tk.Label(box, text=ex["url_text"], bg=CARD, fg=STATUS["running"],
                                      font=(FONT, 9, "underline"), cursor="hand2", anchor="w")
                 link.bind("<Button-1>", lambda e, u=ex["url"]: self._open_url(u))
             else:
                 link = self.label(box, ex["url_text"], 9, MUTED)
-            link.grid(row=r, column=1, sticky="w", padx=(0, 12))
-            self.label(box, ex["last_text"], 9).grid(row=r, column=2, sticky="w", padx=(0, 12))
-            self.label(box, ex["current_text"], 9).grid(row=r, column=3, sticky="w", padx=(0, 12))
+            link.grid(row=r, column=3, sticky="w", padx=(0, 12))
+            self.label(box, ex["last_text"], 9).grid(row=r, column=4, sticky="w", padx=(0, 12))
+            self.label(box, ex["current_text"], 9).grid(row=r, column=5, sticky="w", padx=(0, 12))
 
     @staticmethod
     def _open_url(url):

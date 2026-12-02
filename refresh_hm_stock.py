@@ -79,8 +79,11 @@ def build_hm_examples(before, stock_map, parsed, skipped, rng=None):
         skipped_ids = {s if isinstance(s, str) else (s.get("offer_id") if isinstance(s, dict) else str(s))
                        for s in (skipped or [])}
         url_for = {o: hm_product_url(parsed[o][0]) for o in stock_map if parsed.get(o) and parsed[o][0]}
+        # Size = the offer_id size token from parse_offer (task #226), e.g. "S", "36", "XS/S".
+        size_for = {o: parsed[o][1] for o in stock_map if parsed.get(o) and parsed[o][1]}
         return pick_stock_examples(before, stock_map, url_for=url_for, sku_for=SKU_BY_OFFER_ID,
-                                   exclude=set(FAILED_OFFER_IDS) | skipped_ids, rng=rng)
+                                   exclude=set(FAILED_OFFER_IDS) | skipped_ids, rng=rng,
+                                   size_for=size_for)
     except Exception as e:
         print(f"(summary) couldn't build stock examples: {e}")
         return []

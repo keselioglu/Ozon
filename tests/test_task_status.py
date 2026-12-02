@@ -405,11 +405,12 @@ def test_collect_status_includes_task_metrics(tmp_path, monkeypatch):
 def test_task_metrics_stock_examples_cleaned(tmp_path):
     examples = [
         {"offer_id": "MS-1-42", "sku": 111, "url": "https://www.marksandspencer.com.tr/p/x",
-         "stock_before": 5, "stock_after": 0},
+         "stock_before": 5, "stock_after": 0, "size": " 42 (UK 14REG) "},
         {"offer_id": "MS-2-M", "sku": None, "url": "javascript:alert(1)",
-         "stock_before": None, "stock_after": "lots"},
+         "stock_before": None, "stock_after": "lots", "size": 42},
         "not a dict",
-        {"offer_id": "MS-3-S", "sku": "222", "url": 7, "stock_before": 0, "stock_after": 20},
+        {"offer_id": "MS-3-S", "sku": "222", "url": 7, "stock_before": 0, "stock_after": 20,
+         "size": "  "},
         {"offer_id": "MS-4-L", "sku": 333, "url": "http://x.example/a", "stock_before": 1,
          "stock_after": 2},
     ]
@@ -424,10 +425,14 @@ def test_task_metrics_stock_examples_cleaned(tmp_path):
     assert len(ms) == 3
     assert ms[0] == {"offer_id": "MS-1-42", "sku": 111,
                      "url": "https://www.marksandspencer.com.tr/p/x",
-                     "stock_before": 5, "stock_after": 0}
+                     "stock_before": 5, "stock_after": 0, "size": "42 (UK 14REG)"}
     assert ms[1] == {"offer_id": "MS-2-M", "sku": None, "url": None,
-                     "stock_before": None, "stock_after": None}
+                     "stock_before": None, "stock_after": None, "size": None}
     assert ms[2]["offer_id"] == "MS-3-S" and ms[2]["sku"] == "222" and ms[2]["url"] is None
+    assert ms[2]["size"] is None
+    assert m["hm_stock"]["examples"][0]["size"] is None  # older line without `size`
+    long = ts._clean_examples([{"offer_id": "X", "size": "y" * 100}])[0]["size"]
+    assert long == "y" * ts.STOCK_EXAMPLE_SIZE_MAX
     assert m["hm_stock"]["examples"][0]["url"].startswith("https://www2.hm.com/")
 
 

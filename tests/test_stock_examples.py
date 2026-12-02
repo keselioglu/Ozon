@@ -18,7 +18,8 @@ def test_picks_at_most_three_changed_not_excluded():
     oids = {e["offer_id"] for e in ex}
     assert oids <= {"A", "B", "D", "E"}
     for e in ex:
-        assert set(e) == {"offer_id", "sku", "url", "stock_before", "stock_after"}
+        assert set(e) == {"offer_id", "sku", "url", "stock_before", "stock_after", "size"}
+        assert e["size"] is None  # no size_for given
         oid = e["offer_id"]
         assert e["stock_before"] == BEFORE[oid] and e["stock_after"] == AFTER[oid]
         assert e["stock_before"] != e["stock_after"]
@@ -86,7 +87,7 @@ def test_hm_examples_url_format_and_sku(monkeypatch):
     ex = rh.build_hm_examples(before, stock_map, parsed, [], rng=random.Random(0))
     assert ex == [{"offer_id": "HM-1185566013-S", "sku": 7001,
                    "url": "https://www2.hm.com/tr_tr/productpage.1185566013.html",
-                   "stock_before": 5, "stock_after": 0}]
+                   "stock_before": 5, "stock_after": 0, "size": "S"}]
     assert re.fullmatch(r"https://www2\.hm\.com/tr_tr/productpage\.\d{10}\.html", ex[0]["url"])
     assert rh.hm_product_url("1185566013") == "https://www2.hm.com/tr_tr/productpage.1185566013.html"
     # routing-skipped (dict form) and before=None are handled without raising
@@ -112,8 +113,14 @@ def test_ms_main_writes_history_line_with_examples(tmp_path, monkeypatch):
         return {"MS-A", "MS-B", "MS-C", "MS-D"}, 4
     monkeypatch.setattr(rls, "fetch_live_offer_ids_matching", fake_live)
     after = {"MS-A": 3, "MS-B": 0, "MS-C": 5, "MS-D": 2}
-    monkeypatch.setattr(rls, "build_stock_updates_for_url",
-                        lambda url, oids: ([{"offer_id": o, "stock": after[o]} for o in oids], [], [], None))
+    rls.SIZE_BY_OFFER_ID["MS-STALE"] = "left over from an earlier run"
+
+    def fake_build(url, oids):
+        assert "MS-STALE" not in rls.SIZE_BY_OFFER_ID  # main() starts clean
+        for o in oids:
+            rls.SIZE_BY_OFFER_ID[o] = "42 (UK 14REG)"
+        return [{"offer_id": o, "stock": after[o]} for o in oids], [], [], None
+    monkeypatch.setattr(rls, "build_stock_updates_for_url", fake_build)
     monkeypatch.setattr(rls.time, "sleep", lambda s: None)
     monkeypatch.setattr(rls, "build_routed_stock_updates",
                         lambda m: ([{"offer_id": o, "stock": s, "warehouse_id": 1}
@@ -131,6 +138,51 @@ def test_ms_main_writes_history_line_with_examples(tmp_path, monkeypatch):
     line = json.loads(path.read_text(encoding="utf-8").strip())
     # MS-B failed, MS-C unchanged, MS-D routing-skipped -> only MS-A qualifies
     assert line["examples"] == [{"offer_id": "MS-A", "sku": 1, "url": "https://ms/1",
-                                 "stock_before": 1, "stock_after": 3}]
+                                 "stock_before": 1, "stock_after": 3, "size": "42 (UK 14REG)"}]
     assert line["products_pushed_ok"] == 2 and line["products_push_failed"] == 1
     assert line["routing_skipped"] == 1 and "comparison" in line
+
+
+# --- task #226: size on each example ---------------------------------------------------
+
+def test_size_for_is_cleaned_and_optional():
+    sizes = {"A": "  42 (UK 14REG) ", "B": "", "D": "x" * 60, "E": None}
+    ex = rls.pick_stock_examples(BEFORE, AFTER, URLS, SKUS, exclude={"F"}, k=10, size_for=sizes)
+    got = {e["offer_id"]: e["size"] for e in ex}
+    assert got == {"A": "42 (UK 14REG)", "B": None, "D": "x" * rls.STOCK_EXAMPLE_SIZE_MAX, "E": None}
+    # garbage size_for never raises and never drops the example
+    ex = rls.pick_stock_examples(BEFORE, AFTER, URLS, SKUS, exclude={"F"}, k=10, size_for="bad")
+    assert len(ex) == 4 and all(e["size"] is None for e in ex)
+
+
+def test_hm_size_is_offer_id_token():
+    parsed = {o: rh.parse_offer(o) for o in ("HM-1185566013-XS/S", "HM-1185566013-36", "HM-1185566013")}
+    stock_map = {o: 0 for o in parsed}
+    before = {o: 5 for o in parsed}
+    ex = rh.build_hm_examples(before, stock_map, parsed, [], rng=random.Random(0))
+    assert {e["offer_id"]: e["size"] for e in ex} == {
+        "HM-1185566013-XS/S": "XS/S", "HM-1185566013-36": "36", "HM-1185566013": None}
+
+
+PAGE_ROWS = [
+    {"ms_article_code": "T61004100", "parent_sku": "P1", "size_label": "42 (UK 14REG)", "stock_count": 4},
+    {"ms_article_code": "T61004100", "parent_sku": "P1", "size_label": "M (UK M)", "stock_count": 2},
+    {"ms_article_code": "T61004100", "parent_sku": "P1", "size_label": "35.5-38 (UK 3-5)", "stock_count": 7},
+]
+
+
+def test_build_updates_records_matched_page_size_label(monkeypatch):
+    monkeypatch.setattr(rls, "extract_product", lambda url: PAGE_ROWS)
+    monkeypatch.setattr(rls, "verify_url_matches_offer_id", lambda oid, a, p: not oid.startswith("MS-X"))
+    rls.SIZE_BY_OFFER_ID.clear()
+    ids = ["MS-T61004100-KAHVE-42", "MS-T61004100-KAHVE-M", "MS-T61004100-KAHVE-355-38",
+           "MS-T61004100-KAHVE-50", "MS-X-WRONG-42"]
+    updates, unmatched, wrong, _w = rls.build_stock_updates_for_url("u", ids)
+    # stock values and matching are unchanged
+    assert {u["offer_id"]: u["stock"] for u in updates} == {ids[0]: 4, ids[1]: 2, ids[2]: 7, ids[3]: 0,
+                                                           ids[4]: 0}
+    assert unmatched == [ids[3]] and wrong == [ids[4]]
+    # sizes only for matched offers
+    assert rls.SIZE_BY_OFFER_ID == {ids[0]: "42 (UK 14REG)", ids[1]: "M (UK M)",
+                                    ids[2]: "35.5-38 (UK 3-5)"}
+    rls.SIZE_BY_OFFER_ID.clear()

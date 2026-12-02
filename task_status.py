@@ -445,9 +445,14 @@ def _clean_url(value):
     return None
 
 
+STOCK_EXAMPLE_SIZE_MAX = 40
+
+
 def _clean_examples(value):
     """Run-history `examples` (task #200) -> at most STOCK_EXAMPLES_MAX cleaned dicts
-    {offer_id, sku, url, stock_before, stock_after}. Anything else -> []. Never raises."""
+    {offer_id, sku, url, stock_before, stock_after, size}; size (task #226) is a non-empty
+    stripped str of at most STOCK_EXAMPLE_SIZE_MAX chars, else None. Anything else -> [].
+    Never raises."""
     try:
         if not isinstance(value, list):
             return []
@@ -458,6 +463,8 @@ def _clean_examples(value):
             if not isinstance(item, dict):
                 continue
             oid = item.get("offer_id")
+            size = item.get("size")
+            size = size.strip()[:STOCK_EXAMPLE_SIZE_MAX] if isinstance(size, str) else ""
             sku = item.get("sku")
             if isinstance(sku, bool) or not isinstance(sku, (int, str)) or sku in ("", 0):
                 sku = None
@@ -467,6 +474,7 @@ def _clean_examples(value):
                 "url": _clean_url(item.get("url")),
                 "stock_before": _num(item.get("stock_before")),
                 "stock_after": _num(item.get("stock_after")),
+                "size": size or None,
             })
         return out
     except Exception:
