@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 from datetime import datetime, timedelta
 
 import pytest
@@ -40,9 +41,17 @@ PRICES = {"built": "2026-11-24T14:20:19", "prices": {
     "MS-T611234-Black-M": 20.0, "MS-T611234-Black-L": 30.5, "MS-T611234-Navy-M": 75.0,
     "MS-T619999-Red-XL": 61.0, "HM-1234567001-S": 10.0}}
 
+MS_LOW = {"offer_id": "MS-T611234-Black-M", "ratio_pct": 47.98, "cost_usd": 25.56, "price_usd": 53.27}
+HM_LOW = {"offer_id": "HM-1234567001-S", "ratio_pct": 92.3, "cost_usd": 9.23, "price_usd": 10.0}
+CAMP_MS_LOW = {"offer_id": "MS-T619999-Red-XL", "ratio_pct": 46.0, "cost_usd": 23.0, "price_usd": 50.0}
+
 METRICS = {"version": 1, "built_at": "2026-11-24T10:00:05+03:00",
            "campaigns": {"live_skus": 812, "ratio_count": 640, "avg_ratio_pct": 38.24,
-                         "min_ratio_pct": 21.0, "max_ratio_pct": 46.0},
+                         "min_ratio_pct": 21.0, "max_ratio_pct": 46.0,
+                         "lowest_margin": {"M&S": CAMP_MS_LOW, "H&M": None}},
+           "lowest_margin": {"live_prices_built": "2026-11-24T04:10:00",
+                             "ratio_count": {"M&S": 12974, "H&M": 5000},
+                             "brands": {"M&S": MS_LOW, "H&M": HM_LOW}},
            "sales": {"window_from": "2026-11-23T00:00:00+03:00", "window_to": "2026-11-24T10:00:00+03:00",
                      "revenue_usd": 1234.5, "orders": 17, "units": 21, "skus": 19,
                      "avg_ms_cost_pct": 41.3,
@@ -243,6 +252,136 @@ def test_metrics_cards_never_raise_on_garbage():
     assert msg and "campaign" in msg
 
 
+# --- lowest margin: catalog card + campaign rows (task #238) --------------------------
+
+MS_ROW = {"brand": "M&S", "ratio_text": "48.0%", "offer_text": "MS-T611234-Black-M",
+          "offer_copy": "MS-T611234-Black-M", "amounts_text": "$25.56 / $53.27"}
+HM_ROW = {"brand": "H&M", "ratio_text": "92.3%", "offer_text": "HM-1234567001-S",
+          "offer_copy": "HM-1234567001-S", "amounts_text": "$9.23 / $10.00"}
+DASH_ROW = {"ratio_text": "—", "offer_text": "—", "offer_copy": None, "amounts_text": "—"}
+ROW_KEYS = {"brand", "ratio_text", "offer_text", "offer_copy", "amounts_text"}
+
+
+def test_catalog_margin_card_values_and_caption():
+    card = ui.catalog_margin_card(_snapshot(), NOW)
+    assert card["title"] == ui.MARGIN_TITLE == "Lowest margin (cost / live price)"
+    assert card["message"] is None and card["stale"] is False and card["status_color"] is None
+    assert card["rows"] == [MS_ROW, HM_ROW]
+    assert card["caption"] == ("highest cost ÷ live Ozon price per brand · "
+                               "12,974 M&S / 5,000 H&M SKUs with a cost")
+    assert card["lines"] == [] and card["lowest"] == []
+    assert ui.catalog_margin_card(_snapshot())["rows"] == [MS_ROW, HM_ROW]  # `now` optional
+
+
+def test_catalog_margin_card_caption_without_counts():
+    m = json.loads(json.dumps(METRICS))
+    m["lowest_margin"]["ratio_count"] = {"M&S": 7}
+    assert ui.catalog_margin_card(_snapshot(m), NOW)["caption"].endswith("7 M&S / — H&M SKUs with a cost")
+    for bad in (None, "x", {"M&S": "7"}):
+        m["lowest_margin"]["ratio_count"] = bad
+        assert ui.catalog_margin_card(_snapshot(m), NOW)["caption"] == ui.MARGIN_CAPTION
+
+
+def test_catalog_margin_card_stale_like_other_metrics_cards():
+    fresh = dict(_snapshot(), metrics_built_at="2026-11-23T12:20:00")  # exactly 26h
+    stale = dict(_snapshot(), metrics_built_at="2026-11-23T12:19:59")
+    assert ui.catalog_margin_card(fresh, NOW)["stale"] is False
+    card = ui.catalog_margin_card(stale, NOW)
+    assert card["stale"] is True and card["status_color"] == "warning" and "26h" in card["status"]
+    assert card["rows"] == [MS_ROW, HM_ROW]  # old data is still shown, just coloured
+
+
+def test_catalog_margin_card_no_data_texts():
+    assert ui.NO_MARGIN_DATA_TEXT == "No margin data in the last refresh: click Refresh"
+    for snap in (NULL_SNAP, _snapshot(metrics=None)):  # no overview_metrics at all
+        card = ui.catalog_margin_card(snap, NOW)
+        assert card["message"] == ui.NO_METRICS_TEXT and card["rows"] == []
+    m = {k: v for k, v in METRICS.items() if k != "lowest_margin"}  # older metrics file
+    for snap in (_snapshot(m), dict(_snapshot(), lowest_margin=None), dict(_snapshot(), lowest_margin="x"),
+                 dict(_snapshot(), lowest_margin={"brands": "x"}), dict(_snapshot(), lowest_margin={})):
+        card = ui.catalog_margin_card(snap, NOW)
+        assert card["message"] == ui.NO_MARGIN_DATA_TEXT and card["rows"] == [], snap.get("lowest_margin")
+    # both brands without a priced cost (ratio_count 0): two dash rows, no message
+    card = ui.catalog_margin_card(dict(_snapshot(), lowest_margin={
+        "ratio_count": {"M&S": 0, "H&M": 0}, "brands": {"M&S": None, "H&M": None}}), NOW)
+    assert card["rows"] == [dict(DASH_ROW, brand="M&S"), dict(DASH_ROW, brand="H&M")]
+    assert card["message"] is None and card["caption"].endswith("0 M&S / 0 H&M SKUs with a cost")
+
+
+GARBAGE_MARGIN = {"metrics_built_at": "2026-11-24T10:00:00", "lowest_margin": {
+    "ratio_count": [1], "brands": {"M&S": "x", "H&M": {"offer_id": 5, "ratio_pct": "9",
+                                                       "cost_usd": True, "price_usd": None}}}}
+
+
+def test_catalog_margin_card_never_raises_on_garbage(monkeypatch):
+    for bad in GARBAGE + (GARBAGE_MARGIN,):
+        for now in (NOW, None, "x"):
+            card = ui.catalog_margin_card(bad, now)
+            assert isinstance(card, dict) and card["title"] == ui.MARGIN_TITLE
+            assert isinstance(card["rows"], list) and card["lowest"] == []
+            for row in card["rows"]:
+                assert set(row) == ROW_KEYS
+                assert all(isinstance(row[k], str) for k in ROW_KEYS - {"offer_copy"})
+    card = ui.catalog_margin_card(GARBAGE_MARGIN, NOW)
+    assert card["rows"] == [dict(DASH_ROW, brand="M&S"), dict(DASH_ROW, brand="H&M")]
+    assert card["caption"] == ui.MARGIN_CAPTION
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ui, "_metrics_card", boom)
+    card = ui.catalog_margin_card(_snapshot(), NOW)  # unexpected error -> fallback card
+    assert card and card["title"] == ui.MARGIN_TITLE and card["rows"] == [] and card["lowest"] == []
+    assert card["message"] == ui.NO_MARGIN_DATA_TEXT
+    card = ui.campaign_card(_snapshot(), NOW)
+    assert card and card["lowest"] == [] and card["rows"] == [] and card["lines"] == []
+
+
+def test_campaign_card_lowest_rows_lines_unchanged():
+    card = ui.campaign_card(_snapshot(), NOW)
+    assert card["lines"] == [("Live SKUs in campaigns", "812"), ("Avg cost/sale", "38.2%"),
+                             ("Min cost/sale", "21.0%")]
+    assert card["caption"] == "cost/sale over 640 SKUs with an M&S cost"
+    assert card["lowest_title"] == ui.CAMPAIGN_MARGIN_TITLE == "Lowest margin (cost / campaign price)"
+    assert card["lowest"] == [{"brand": "M&S", "ratio_text": "46.0%", "offer_text": "MS-T619999-Red-XL",
+                               "offer_copy": "MS-T619999-Red-XL", "amounts_text": "$23.00 / $50.00"},
+                              dict(DASH_ROW, brand="H&M")]
+    assert card["rows"] == []
+    # an older metrics file without campaigns.lowest_margin: same lines, no lowest rows
+    m = json.loads(json.dumps(METRICS))
+    del m["campaigns"]["lowest_margin"]
+    old = ui.campaign_card(_snapshot(m), NOW)
+    assert old["lines"] == card["lines"] and old["caption"] == card["caption"] and old["lowest"] == []
+    for snap in (NULL_SNAP, dict(_snapshot(), campaigns=None)):
+        assert ui.campaign_card(snap, NOW)["lowest"] == []
+
+
+def test_every_metrics_card_has_rows_and_lowest_defaults():
+    for bad in GARBAGE + (NULL_SNAP, _snapshot()):
+        for fn in (ui.campaign_card, ui.sales_card, ui.catalog_margin_card):
+            card = fn(bad, NOW)
+            assert isinstance(card["rows"], list) and isinstance(card["lowest"], list)
+    assert ui.sales_card(_snapshot(), NOW)["rows"] == [] and ui.sales_card(_snapshot(), NOW)["lowest"] == []
+    assert ui._empty_card("X")["rows"] == [] and ui._empty_card("X")["lowest"] == []
+
+
+def test_lowest_margin_rows_garbage():
+    for bad in (None, [], "x", 5, True, ("M&S",)):
+        assert ui.lowest_margin_rows(bad) == []
+    assert ui.lowest_margin_rows({}) == [dict(DASH_ROW, brand="M&S"), dict(DASH_ROW, brand="H&M")]
+    rows = ui.lowest_margin_rows({"M&S": {"offer_id": "  MS-1-42 ", "ratio_pct": 50, "cost_usd": 10,
+                                          "price_usd": None},
+                                  "H&M": {"offer_id": "—", "ratio_pct": float("nan"), "cost_usd": 1.0,
+                                          "price_usd": 2.0},
+                                  "Other": {"offer_id": "X-1"}})
+    assert rows == [{"brand": "M&S", "ratio_text": "50.0%", "offer_text": "MS-1-42", "offer_copy": "MS-1-42",
+                     "amounts_text": "—"},
+                    {"brand": "H&M", "ratio_text": "—", "offer_text": "—", "offer_copy": None,
+                     "amounts_text": "$1.00 / $2.00"}]  # Other has no cost source: no row
+    for entry in ("x", 5, [1], {"offer_id": "   "}, {"offer_id": 12, "cost_usd": "1", "price_usd": "2"}):
+        assert ui.lowest_margin_rows({"M&S": entry})[0] == dict(DASH_ROW, brand="M&S")
+
+
 # --- staleness -----------------------------------------------------------------
 
 def test_is_stale_at_26h_boundary():
@@ -263,13 +402,30 @@ def test_parse_iso_tz_aware_becomes_naive_local():
 
 
 def test_data_as_of_colour():
+    assert ui.DATA_AS_OF_FRESH_HOURS == 24 and ui.ASOF_FONT_SIZE == 12
+    assert ui.SNAPSHOT_STALE_HOURS == 26  # auto-refresh / metrics cards / old inputs keep 26h
     text, color = ui.data_as_of({"built_at": "2026-11-24T14:00:05"}, NOW)
-    assert text == "data as of 2026-11-24 14:00" and color is None
+    assert text == "data as of 2026-11-24 14:00" and color == "good"
+    # 24h boundary: exactly 24h is still green, one second more is red
+    at = (NOW - timedelta(hours=24)).isoformat(timespec="seconds")
+    assert ui.data_as_of({"built_at": at}, NOW) == ("data as of 2026-11-23 14:20", "good")
+    over = (NOW - timedelta(hours=24, seconds=1)).isoformat(timespec="seconds")
+    assert ui.data_as_of({"built_at": over}, NOW) == ("data as of 2026-11-23 14:19 (older than 24h)",
+                                                      "critical")
+    # 25h is red although the 26h rule (auto-refresh, metrics cards) doesn't call it stale yet
+    h25 = (NOW - timedelta(hours=25)).isoformat(timespec="seconds")
+    assert ui.is_stale(h25, NOW) is False
+    text, color = ui.data_as_of({"built_at": h25}, NOW)
+    assert color == "critical" and text.endswith(" (older than 24h)") and "stale" not in text
     old = (NOW - timedelta(hours=26, seconds=1)).isoformat(timespec="seconds")
     text, color = ui.data_as_of({"built_at": old}, NOW)
-    assert color == "warning" and "stale" in text and "26h" in text
-    text, color = ui.data_as_of({}, NOW)
-    assert color == "warning" and "—" in text
+    assert color == "critical" and "24h" in text and "26h" not in text
+    assert ui.data_as_of({}, NOW) == ("data as of — (older than 24h)", "critical")
+    for bad in ("garbage", None, 5):
+        assert ui.data_as_of({"built_at": bad}, NOW) == ("data as of — (older than 24h)", "critical")
+    # an aware `now` can't be compared with the naive stamp: still no exception
+    assert ui.data_as_of({"built_at": "2026-11-24T14:00:05"},
+                         NOW.astimezone())[1] in ("good", "critical")
 
 
 def test_stale_hours_matches_catalog_status():
@@ -621,14 +777,14 @@ def test_stale_inputs_old_catalog_status_with_fresh_built_at():
     snap = _sourced_snap(NOW, stamps)
     assert ui.stale_inputs(snap, NOW) == ["catalog_status (2026-11-18 14:20)"]
     text, color = ui.data_as_of(snap, NOW)
-    assert color == "warning" and text == "data as of 2026-11-24 14:20"
+    assert color == "critical" and text == "data as of 2026-11-24 14:20"
     assert ui.old_inputs_text(snap, NOW) == "Old inputs (over 26h): catalog_status (2026-11-18 14:20)"
 
 
 def test_stale_inputs_all_fresh():
     snap = _sourced_snap(NOW, _fresh_stamps(NOW))
     assert ui.stale_inputs(snap, NOW) == []
-    assert ui.data_as_of(snap, NOW) == ("data as of 2026-11-24 14:20", None)
+    assert ui.data_as_of(snap, NOW) == ("data as of 2026-11-24 14:20", "good")
     assert ui.old_inputs_text(snap, NOW) is None
 
 
@@ -668,7 +824,7 @@ def test_stale_inputs_never_raises():
         for now in (NOW, None, "x"):
             out = ui.stale_inputs(bad, now)
             assert isinstance(out, list)
-            assert ui.data_as_of(bad, NOW)[1] in (None, "warning")
+            assert ui.data_as_of(bad, NOW)[1] == "critical"  # no built_at: red
     assert ui.stale_inputs({"sources": {"catalog_status": {"status": "ok", "built": 5}}}, NOW) == [
         "catalog_status (no date)"]
     assert ui.stale_inputs(NULL_SNAP, NOW) == ["catalog_status (no date)"]
@@ -848,6 +1004,124 @@ def test_overview_shows_old_inputs_line_in_real_tk(tmp_path, monkeypatch):
         assert "Sources not ok: live_offer_ids missing" in texts
         assert f"Old inputs (over 26h): catalog_status ({old_cs:%Y-%m-%d %H:%M})" in texts
         assert ui.OVERVIEW_FOOTNOTE in texts
-        assert tab.asof_label.cget("fg") == ui.STATUS["warning"]
+        assert tab.asof_label.cget("fg") == ui.STATUS["critical"]
+    finally:
+        root.destroy()
+
+
+def _click(widget):
+    """Runs widget's <Button-1> binding without mapping the window (event_generate needs a
+    viewable widget): the %-fields get harmless values, %W the widget itself."""
+    script = widget.bind("<Button-1>")
+    assert script
+    widget.tk.eval(re.sub(r"%[A-Za-z#]", lambda m: widget._w if m.group() == "%W" else "0", script))
+
+
+def test_overview_margin_cards_and_click_to_copy_in_real_tk(tmp_path, monkeypatch):
+    tkinter = pytest.importorskip("tkinter")
+    from tkinter import ttk
+    try:
+        root = tkinter.Tk()
+    except tkinter.TclError:
+        pytest.skip("no display")
+    errors = []
+    root.report_callback_exception = lambda *a: errors.append(a)
+    calls = []
+    # never touch the owner's real clipboard from a test
+    monkeypatch.setattr(ui, "copy_to_clipboard", lambda w, t: calls.append((w, t)) or True)
+    try:
+        root.withdraw()
+
+        class App:
+            def __init__(self):
+                self.root, self.tk, self.ttk, self.dpi = root, tkinter, ttk, 1.0
+
+            def post(self, fn, *args):
+                pass
+
+        def walk(w):
+            yield w
+            for c in w.winfo_children():
+                yield from walk(c)
+
+        monkeypatch.setattr(ui, "HERE", tmp_path)
+        now = datetime.now()
+        snap = _sourced_snap(now, _fresh_stamps(now))
+        snap["metrics_built_at"] = (now - timedelta(hours=1)).isoformat(timespec="seconds")
+        (tmp_path / ui.ACCOUNT_SNAPSHOT_FILE).write_text(json.dumps(snap), encoding="utf-8")
+        frame = tkinter.Frame(root, bg=ui.BG)
+        tab = ui.OverviewTab(App(), frame)
+
+        # 'data as of': 12pt bold, green while fresh
+        family, size, *style = root.tk.splitlist(tab.asof_label.cget("font"))
+        assert int(size) == ui.ASOF_FONT_SIZE == 12 and "bold" in style
+        assert tab.asof_label.cget("fg") == ui.STATUS["good"]
+        assert tab.asof_label.cget("text") == f"data as of {now:%Y-%m-%d %H:%M}"
+
+        labels = [w for w in walk(frame) if isinstance(w, tkinter.Label)]
+        texts = [w.cget("text") for w in labels]
+        assert "Lowest margin (cost / live price)" in texts
+        assert "Lowest margin (cost / campaign price)" in texts
+        assert texts.count(ui.STOCK_EXAMPLES_COPY_HINT) == 2  # one per rows grid
+        for head in ui.MARGIN_COLUMNS:
+            assert head in texts
+        assert "$25.56 / $53.27" in texts and "48.0%" in texts and "92.3%" in texts
+
+        # layout: the catalog card in row 4, column 0 (under Warehouses); Sales spans rows 3-4
+        def section_of(title):
+            return next(w for w in labels if w.cget("text") == title).master
+
+        info = section_of(ui.MARGIN_TITLE).grid_info()
+        assert (int(info["row"]), int(info["column"])) == (4, 0)
+        info = section_of(ui.SALES_TITLE).grid_info()
+        assert (int(info["row"]), int(info["column"]), int(info["rowspan"])) == (3, 1, 2)
+        assert int(section_of("Warehouses (prices in USD)").grid_info()["row"]) == 3
+
+        offers = {w.cget("text"): w for w in labels if str(w.cget("cursor")) == "hand2"}
+        assert set(offers) == {"MS-T611234-Black-M", "HM-1234567001-S", "MS-T619999-Red-XL"}
+        for o in offers.values():
+            assert o.bind("<Button-1>")
+        # the campaign H&M row has no offer: a plain dash, not clickable
+        camp_box = offers["MS-T619999-Red-XL"].master
+        dashes = [w for w in labels if w.master is camp_box and w.cget("text") == "—"]
+        assert dashes and not any(d.bind("<Button-1>") for d in dashes)
+        buttons = [w for w in walk(frame) if isinstance(w, tkinter.Button)]
+        assert [b.cget("text") for b in buttons] == ["Refresh"]
+
+        def hint_of(offer):
+            return next(w for w in offer.master.winfo_children() if isinstance(w, tkinter.Label)
+                        and w.cget("text").startswith(("copied ", ui.STOCK_EXAMPLES_COPY_HINT)))
+
+        def run_pending_restore():
+            aid = tab._copy_after_id
+            script = root.tk.splitlist(root.tk.call("after", "info", aid))[0]
+            root.tk.call("after", "cancel", aid)
+            root.tk.eval(script)
+
+        ms = offers["MS-T611234-Black-M"]
+        hint = hint_of(ms)
+        _click(ms)
+        assert calls == [(root, "MS-T611234-Black-M")]
+        assert hint.cget("text") == "copied MS-T611234-Black-M" and hint.cget("fg") == ui.STATUS["good"]
+        run_pending_restore()
+        assert hint.cget("text") == ui.STOCK_EXAMPLES_COPY_HINT and tab._copy_after_id is None
+
+        camp = offers["MS-T619999-Red-XL"]
+        camp_hint = hint_of(camp)
+        assert camp_hint is not hint
+        _click(camp)
+        assert calls[-1] == (root, "MS-T619999-Red-XL")
+        assert camp_hint.cget("text") == "copied MS-T619999-Red-XL"
+        tab.load_local()  # a reload destroys the cards before the restore runs: ignored
+        assert not camp_hint.winfo_exists()
+        run_pending_restore()
+        assert errors == []
+
+        # an old snapshot turns 'data as of' red
+        snap["built_at"] = (now - timedelta(hours=25)).isoformat(timespec="seconds")
+        (tmp_path / ui.ACCOUNT_SNAPSHOT_FILE).write_text(json.dumps(snap), encoding="utf-8")
+        tab.load_local()
+        assert tab.asof_label.cget("fg") == ui.STATUS["critical"]
+        assert tab.asof_label.cget("text").endswith(" (older than 24h)")
     finally:
         root.destroy()

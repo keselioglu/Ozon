@@ -8,8 +8,10 @@ noticed. This check does what the app does, then fails on what the owner would s
      read-only toward Ozon), else account_snapshot.py (offline).
   2. account_snapshot.json must be rebuilt just now, every source ok and younger than MAX_SOURCE_AGE_H.
   3. Offers and for-sale > 0; for every brand that has offers: stock and price "up to date" > 0.
-  4. The Overview tab's own helpers (kpi_cards, brand_rows, warehouse_rows, campaign_card, sales_card) run
-     on it without an error.
+  4. After a rebuild: the lowest-margin data (task #237/#238, the "Lowest margin (cost / live price)" card) is
+     there, with an offer for every margin brand (M&S, H&M) that has offers.
+  5. The Overview tab's own helpers (kpi_cards, brand_rows, warehouse_rows, campaign_card, sales_card,
+     catalog_margin_card) run on it without an error.
 
 Prints one line per problem; exit 1 if there is any, 0 if the Overview is fine.
   python health_overview_check.py              rebuild, then check
@@ -27,6 +29,9 @@ from datetime import datetime, timedelta
 HERE = os.path.dirname(os.path.abspath(__file__))
 SNAPSHOT = os.path.join(HERE, "account_snapshot.json")
 MAX_SOURCE_AGE_H = 30
+MARGIN_BRANDS = ("M&S", "H&M")  # brands with a cost source (planner_ui.MARGIN_BRANDS)
+UI_HELPERS = ("kpi_cards", "brand_rows", "warehouse_rows", "campaign_card", "sales_card",
+              "catalog_margin_card")
 REBUILD_TIMEOUT_S = {"overview_refresh.py": 45 * 60, "account_snapshot.py": 10 * 60}
 
 if sys.platform == "win32":
@@ -88,6 +93,25 @@ def check_snapshot(snap, now=None, rebuilt=True):
                     (snap.get("notes") or {}).get(key), dict) else None
                 problems.append(f"{brand}: {key.replace('_', ' ')} is {b.get(key)!r} of {b['offers']} offers"
                                 + (f" ({why})" if why else ""))
+    if rebuilt:
+        problems += check_lowest_margin(snap)
+    return problems
+
+
+def check_lowest_margin(snap):
+    """Problems when the Overview's Lowest margin card would show no data after a refresh: no
+    lowest_margin block, or a margin brand with offers but no lowest-margin offer."""
+    lm = snap.get("lowest_margin")
+    by_brand = lm.get("brands") if isinstance(lm, dict) else None
+    if not isinstance(by_brand, dict):
+        return ["lowest margin missing after the refresh: the Overview's Lowest margin card shows no data"]
+    problems = []
+    counts = lm.get("ratio_count") if isinstance(lm.get("ratio_count"), dict) else {}
+    for brand in MARGIN_BRANDS:
+        offers = ((snap.get("brands") or {}).get(brand) or {}).get("offers")
+        if offers and not isinstance(by_brand.get(brand), dict):
+            problems.append(f"{brand}: no lowest-margin offer ({counts.get(brand)!r} of {offers} offers have "
+                            f"a cost and a live price): the Lowest margin card shows a dash")
     return problems
 
 
@@ -106,7 +130,7 @@ def check_ui_helpers(snap, ui=None):
         ui = ui or load_ui()
     except Exception as e:  # noqa: BLE001
         return [f"planner_ui.pyw does not load: {type(e).__name__}: {e}"]
-    for name in ("kpi_cards", "brand_rows", "warehouse_rows", "campaign_card", "sales_card"):
+    for name in UI_HELPERS:
         fn = getattr(ui, name, None)
         if fn is None:
             problems.append(f"planner_ui.{name} is missing (update this check if it was renamed)")

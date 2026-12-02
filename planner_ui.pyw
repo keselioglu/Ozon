@@ -6,12 +6,19 @@ Tabs, in order:
     KPI cards (Total SKUs / For sale / Stock up to date (24h) / Price up to
     date (24h), each with the M&S / H&M / Other split and its share of total
     SKUs), Brands (SKUs / for sale + Total), Warehouses (live SKUs and
-    avg / min / max live price in USD), a Campaigns card and a 'Sales last
-    34 hours' card (both from overview_metrics, warning colour when
-    metrics_built_at is older than 26h), 'data as of' (warning colour when
-    older than 26h or when an input is), any source that isn't ok and the
-    'Old inputs (over 26h)' line (stale_inputs()). daily_run.py and the 10am
-    report, which used to rebuild all of this, are retired.
+    avg / min / max live price in USD), a 'Lowest margin (cost / live price)'
+    card under Warehouses (catalog_margin_card: per brand, M&S and H&M, the
+    live offer with the highest cost / live Ozon price %, '$cost / $price' and
+    its Offer ID), a Campaigns card (plus 'Lowest margin (cost / campaign
+    price)' rows) and a 'Sales last 34 hours' card (all three from
+    overview_metrics, warning colour when metrics_built_at is older than 26h).
+    One click on an Offer ID copies it ('copied <id>' for 2 s; a Label with a
+    click binding, so Refresh stays the tab's only button). 'data as of' is
+    12pt bold, green when built_at is at most 24h old and no input is old,
+    red otherwise (also when built_at is missing); then any source that
+    isn't ok and the 'Old inputs (over 26h)' line (stale_inputs()).
+    daily_run.py and the 10am report, which used to rebuild all of this, are
+    retired.
     Refresh runs overview_refresh.py (read-only toward Ozon: catalog_status.py
     -> daily_report.py --overview-metrics-only -> account_snapshot.py) and
     reloads. On open, when needs_auto_refresh() says the snapshot is missing,
@@ -1298,6 +1305,10 @@ OVERVIEW_BRANDS = ("M&S", "H&M", "Other")
 # Must match catalog_status.FRESH_HOURS (a test checks it). Not imported:
 # catalog_status pulls in ozon_client at import and reconfigures stdout.
 SNAPSHOT_STALE_HOURS = 26
+# 'data as of' (task #238): green only within 24h and with no old input, red otherwise.
+# SNAPSHOT_STALE_HOURS (26) still drives the auto-refresh, the metrics cards and old inputs.
+DATA_AS_OF_FRESH_HOURS = 24
+ASOF_FONT_SIZE = 12
 NO_SNAPSHOT_TEXT = "No snapshot yet: click Refresh"
 CORRUPT_SNAPSHOT_TEXT = "Snapshot unreadable (account_snapshot.json is corrupt): click Refresh"
 NO_METRICS_TEXT = "No sales/campaign data yet: click Refresh"
@@ -1311,6 +1322,13 @@ KPI_SPEC = (("offers", "Total SKUs"), ("for_sale", "For sale"),
             ("price_up_to_date", "Price up to date (24h)"))
 CAMPAIGNS_TITLE = "Campaigns"
 SALES_TITLE = "Sales last 34 hours"
+# Lowest margin = the offer with the HIGHEST cost / sale price % per brand (task #237 data).
+MARGIN_TITLE = "Lowest margin (cost / live price)"
+CAMPAIGN_MARGIN_TITLE = "Lowest margin (cost / campaign price)"
+NO_MARGIN_DATA_TEXT = "No margin data in the last refresh: click Refresh"
+MARGIN_CAPTION = "highest cost ÷ live Ozon price per brand"
+MARGIN_BRANDS = ("M&S", "H&M")  # Other has no cost source
+MARGIN_COLUMNS = ("Brand", "Cost/price", "Offer ID", "Cost / price")
 
 
 def _is_count(v):
@@ -1630,15 +1648,21 @@ def fmt_when(s):
 
 
 def data_as_of(snap, now):
-    """(text, color_key): color_key is 'warning' when the snapshot is stale or
-    one of its inputs is (stale_inputs), else None."""
-    built = _dict(snap).get("built_at")
-    text = f"data as of {fmt_when(built)}"
-    if is_stale(built, now):
-        return text + f" (stale: older than {SNAPSHOT_STALE_HOURS}h)", "warning"
-    if stale_inputs(snap, now):
-        return text, "warning"
-    return text, None
+    """(text, color_key) for the Overview header (task #238). color_key is 'good'
+    (green) only when built_at parses, is at most DATA_AS_OF_FRESH_HOURS old
+    (exactly 24h is still good) and no input is old (stale_inputs); otherwise
+    'critical' (red). The text gets ' (older than 24h)' when built_at is older
+    or missing ('—'). Never raises."""
+    try:
+        built = _dict(snap).get("built_at")
+        text = f"data as of {fmt_when(built)}"
+        if is_stale(built, now, DATA_AS_OF_FRESH_HOURS):
+            return text + f" (older than {DATA_AS_OF_FRESH_HOURS}h)", "critical"
+        if stale_inputs(snap, now):
+            return text, "critical"
+        return text, "good"
+    except Exception:
+        return f"data as of — (older than {DATA_AS_OF_FRESH_HOURS}h)", "critical"
 
 
 def metrics_status(snap, now):
@@ -1658,7 +1682,7 @@ def _metrics_card(title, snap, now, key, empty_text):
     """(card, block | None). block is None when there's nothing to list."""
     status, color, stale = metrics_status(snap, now)
     card = {"title": title, "caption": None, "status": status, "status_color": color,
-            "stale": stale, "message": None, "lines": []}
+            "stale": stale, "message": None, "lines": [], "rows": [], "lowest": []}
     if status == NO_METRICS_TEXT:
         card["status"], card["message"] = None, NO_METRICS_TEXT
         return card, None
@@ -1669,15 +1693,43 @@ def _metrics_card(title, snap, now, key, empty_text):
     return card, block
 
 
-def _empty_card(title, caption=None):
+def _empty_card(title, caption=None, message=NO_METRICS_TEXT):
     return {"title": title, "caption": caption, "status": None, "status_color": None,
-            "stale": False, "message": NO_METRICS_TEXT, "lines": []}
+            "stale": False, "message": message, "lines": [], "rows": [], "lowest": []}
+
+
+def lowest_margin_rows(by_brand):
+    """{'M&S': entry | None, 'H&M': ...} (task #237: entry = {offer_id, ratio_pct,
+    cost_usd, price_usd}) -> one row per brand in MARGIN_BRANDS: {brand, ratio_text,
+    offer_text, offer_copy, amounts_text}. offer_copy is the offer_id for
+    click-to-copy, None when there is none; amounts_text '$cost / $price', '—' when
+    either is missing. [] when by_brand isn't a dict. Pure, never raises."""
+    try:
+        if not isinstance(by_brand, dict):
+            return []
+        rows = []
+        for brand in MARGIN_BRANDS:
+            e = _dict(by_brand.get(brand))
+            offer = e.get("offer_id")
+            offer = offer.strip() if isinstance(offer, str) else ""
+            cost, price = e.get("cost_usd"), e.get("price_usd")
+            amounts = (f"{fmt_usd(cost)} / {fmt_usd(price)}"
+                       if _is_number(cost) and _is_number(price) else "—")
+            rows.append({"brand": brand, "ratio_text": fmt_pct(e.get("ratio_pct")),
+                         "offer_text": offer or "—",
+                         "offer_copy": offer if offer and offer != "—" else None,
+                         "amounts_text": amounts})
+        return rows
+    except Exception:
+        return []
 
 
 def campaign_card(snap, now=None):
-    """Campaigns card: live SKUs in campaigns, avg / min cost/sale %."""
+    """Campaigns card: live SKUs in campaigns, avg / min cost/sale %, plus the
+    lowest-margin offer per brand at its campaign price (card['lowest'])."""
     try:
         card, c = _metrics_card(CAMPAIGNS_TITLE, snap, now, "campaigns", NO_CAMPAIGN_DATA_TEXT)
+        card["lowest_title"] = CAMPAIGN_MARGIN_TITLE
         if c is None:
             return card
         card["lines"] = [("Live SKUs in campaigns", fmt_num(c.get("live_skus"))),
@@ -1686,9 +1738,38 @@ def campaign_card(snap, now=None):
         n = c.get("ratio_count")
         if _is_count(n):
             card["caption"] = f"cost/sale over {n:,} SKUs with an M&S cost"
+        card["lowest"] = lowest_margin_rows(c.get("lowest_margin"))
         return card
     except Exception:
         return _empty_card(CAMPAIGNS_TITLE)
+
+
+def _margin_caption(block):
+    """'highest cost ÷ live Ozon price per brand · 12,974 M&S / 5,000 H&M SKUs with a cost'."""
+    counts = _dict(block.get("ratio_count"))
+    if not any(_is_count(counts.get(b)) for b in MARGIN_BRANDS):
+        return MARGIN_CAPTION
+    cover = " / ".join(f"{fmt_num(counts.get(b))} {b}" for b in MARGIN_BRANDS)
+    return f"{MARGIN_CAPTION} · {cover} SKUs with a cost"
+
+
+def catalog_margin_card(snap, now=None):
+    """'Lowest margin (cost / live price)' card (task #238): per brand the live offer
+    with the highest cost ÷ live Ozon price (snapshot lowest_margin, task #237) as
+    rows (lowest_margin_rows) and a caption naming the coverage. Same stale handling
+    as the other metrics cards; NO_MARGIN_DATA_TEXT when the block or its brands are
+    missing. Pure, never raises."""
+    try:
+        card, block = _metrics_card(MARGIN_TITLE, snap, now, "lowest_margin", NO_MARGIN_DATA_TEXT)
+        if block is None:
+            return card
+        card["caption"] = _margin_caption(block)
+        card["rows"] = lowest_margin_rows(block.get("brands"))
+        if not card["rows"]:
+            card["message"] = NO_MARGIN_DATA_TEXT
+        return card
+    except Exception:
+        return _empty_card(MARGIN_TITLE, message=NO_MARGIN_DATA_TEXT)
 
 
 def sales_card(snap, now=None):
@@ -1777,7 +1858,8 @@ def tab_names():
 # --- UI --------------------------------------------------------------------------
 
 class _WidgetHelpers:
-    """Shared widget helpers; needs self.tk and self.dpi."""
+    """Shared widget helpers; needs self.tk and self.dpi (_copy_offer also self.app.root).
+    _copy_offer is shared by the Daily tasks and Overview tabs (click-to-copy Offer IDs)."""
 
     def px(self, n):
         return int(round(n * self.dpi))
@@ -1792,6 +1874,38 @@ class _WidgetHelpers:
                               fg=FG, activebackground="#4a4a46", activeforeground=FG, relief="flat",
                               font=(FONT, 9, "bold" if accent else "normal"), padx=10, pady=4,
                               bd=0, cursor="hand2", disabledforeground=DIM)
+
+    def _copy_offer(self, text, hint):
+        """Click on an Offer ID (UI thread): copy it to the clipboard and show "copied <id>"
+        on the hint for COPY_FEEDBACK_MS. The 60 s re-render may destroy the hint before the
+        restore runs; that is ignored. No network, no process."""
+        if not copy_to_clipboard(self.app.root, text):
+            return
+        try:
+            hint.configure(text=STOCK_EXAMPLES_COPIED.format(offer_id=text.strip()),
+                           fg=STATUS["good"])
+        except Exception:
+            return
+        pending = getattr(self, "_copy_after_id", None)
+        if pending is not None:  # a second click restarts the feedback time
+            try:
+                self.app.root.after_cancel(pending)
+            except Exception:
+                pass
+            self._copy_after_id = None
+
+        def restore():
+            self._copy_after_id = None
+            try:
+                if hint.winfo_exists():
+                    hint.configure(text=STOCK_EXAMPLES_COPY_HINT, fg=MUTED)
+            except Exception:
+                pass
+
+        try:
+            self._copy_after_id = self.app.root.after(COPY_FEEDBACK_MS, restore)
+        except Exception:
+            self._copy_after_id = None
 
 
 DAILY_FOOTNOTE = "View only — scheduled tasks are managed in Windows Task Scheduler."
@@ -1922,38 +2036,6 @@ class DailyTasksTab(_WidgetHelpers):
             self.label(box, ex["last_text"], 9).grid(row=r, column=3, sticky="w", padx=(0, 12))
             self.label(box, ex["current_text"], 9).grid(row=r, column=4, sticky="w", padx=(0, 12))
 
-    def _copy_offer(self, text, hint):
-        """Click on an Offer ID (UI thread): copy it to the clipboard and show "copied <id>"
-        on the hint for COPY_FEEDBACK_MS. The 60 s re-render may destroy the hint before the
-        restore runs; that is ignored. No network, no process."""
-        if not copy_to_clipboard(self.app.root, text):
-            return
-        try:
-            hint.configure(text=STOCK_EXAMPLES_COPIED.format(offer_id=text.strip()),
-                           fg=STATUS["good"])
-        except Exception:
-            return
-        pending = getattr(self, "_copy_after_id", None)
-        if pending is not None:  # a second click restarts the feedback time
-            try:
-                self.app.root.after_cancel(pending)
-            except Exception:
-                pass
-            self._copy_after_id = None
-
-        def restore():
-            self._copy_after_id = None
-            try:
-                if hint.winfo_exists():
-                    hint.configure(text=STOCK_EXAMPLES_COPY_HINT, fg=MUTED)
-            except Exception:
-                pass
-
-        try:
-            self._copy_after_id = self.app.root.after(COPY_FEEDBACK_MS, restore)
-        except Exception:
-            self._copy_after_id = None
-
     @staticmethod
     def _open_url(url):
         try:
@@ -2028,6 +2110,7 @@ class OverviewTab(_WidgetHelpers):
         self.busy = False
         self.auto_full_pending = True  # the full auto-refresh is considered once, on open
         self.snap, self.state = None, "missing"
+        self._copy_after_id = None  # pending restore of the "copied" hint (task #238)
         self.status_var = tk.StringVar(value="Loaded cached snapshot.")
 
         outer = tk.Frame(parent, bg=BG)
@@ -2035,7 +2118,7 @@ class OverviewTab(_WidgetHelpers):
         head = tk.Frame(outer, bg=BG)
         head.pack(fill="x")
         self.label(head, "Overview", 14, bold=True).pack(side="left")
-        self.asof_label = self.label(head, "", 9, MUTED)
+        self.asof_label = self.label(head, "", ASOF_FONT_SIZE, MUTED, True)
         self.asof_label.pack(side="right")
 
         act = tk.Frame(outer, bg=BG)
@@ -2083,8 +2166,8 @@ class OverviewTab(_WidgetHelpers):
             w.destroy()
         now = datetime.now()
         if self.state == "ok":
-            text, color = data_as_of(self.snap, now)
-            self.asof_label.configure(text=text, fg=STATUS[color] if color else MUTED)
+            text, color = data_as_of(self.snap, now)  # green within 24h, else red (task #238)
+            self.asof_label.configure(text=text, fg=STATUS.get(color, MUTED))
         else:
             self.asof_label.configure(text="", fg=MUTED)
 
@@ -2109,8 +2192,9 @@ class OverviewTab(_WidgetHelpers):
         self._render_cards(grid)
         self._render_brands(grid)
         self._render_warehouses(grid)
+        self._render_margin_card(grid, catalog_margin_card(self.snap, now))
         self._render_metrics_card(grid, campaign_card(self.snap, now), 2)
-        self._render_metrics_card(grid, sales_card(self.snap, now), 3)
+        self._render_metrics_card(grid, sales_card(self.snap, now), 3, rowspan=2)
 
     def _render_cards(self, grid):
         cards = self.tk.Frame(grid, bg=BG)
@@ -2144,16 +2228,20 @@ class OverviewTab(_WidgetHelpers):
         for r in rows:
             tree.insert("", "end", values=r)
 
-    def _render_metrics_card(self, grid, card, row):
-        f = self._section(grid, card["title"], row, 1)
-        if card["caption"]:
-            self.label(f, card["caption"], 8, MUTED, wraplength=self.px(320)).pack(anchor="w")
-        if card["status"]:
-            color = card["status_color"]
-            self.label(f, card["status"], 8, STATUS[color] if color else MUTED,
-                       wraplength=self.px(320)).pack(anchor="w")
-        if card["message"]:
-            self.label(f, card["message"], 9, MUTED, wraplength=self.px(320)).pack(anchor="w", pady=(4, 0))
+    def _render_card_head(self, f, card, wrap=320):
+        """Caption, status (age) and message of a metrics card."""
+        if card.get("caption"):
+            self.label(f, card["caption"], 8, MUTED, wraplength=self.px(wrap)).pack(anchor="w")
+        if card.get("status"):
+            color = card.get("status_color")
+            self.label(f, card["status"], 8, STATUS.get(color, MUTED) if color else MUTED,
+                       wraplength=self.px(wrap)).pack(anchor="w")
+        if card.get("message"):
+            self.label(f, card["message"], 9, MUTED, wraplength=self.px(wrap)).pack(anchor="w", pady=(4, 0))
+
+    def _render_metrics_card(self, grid, card, row, rowspan=1):
+        f = self._section(grid, card["title"], row, 1, rowspan=rowspan)
+        self._render_card_head(f, card)
         if card["lines"]:
             table = self.tk.Frame(f, bg=CARD)
             table.pack(fill="x", pady=(4, 0))
@@ -2162,6 +2250,50 @@ class OverviewTab(_WidgetHelpers):
                 self.label(table, name, 9, MUTED).grid(row=i, column=0, sticky="w")
                 self.label(table, value, 9, FG, True, anchor="e",
                            wraplength=self.px(300)).grid(row=i, column=1, sticky="e", padx=(10, 0))
+        if card.get("lowest"):  # the Campaigns card's lowest margin at campaign price
+            self._render_margin_rows(f, card.get("lowest_title") or CAMPAIGN_MARGIN_TITLE,
+                                     card["lowest"])
+
+    def _render_margin_card(self, grid, card):
+        """The catalog-wide lowest-margin card: grid row 4, column 0 (under Warehouses)."""
+        f = self._section(grid, card["title"], 4, 0)
+        self._render_card_head(f, card, wrap=640)  # the wide column: the caption fits on one line
+        if card.get("rows"):
+            self._render_margin_rows(f, None, card["rows"])
+
+    def _render_margin_rows(self, parent, title, rows):
+        """Brand | Cost/price | Offer ID | Cost / price (lowest_margin_rows), optional title
+        above, and under the rows the 'click an Offer ID to copy it' hint. An Offer ID with
+        offer_copy is a Label with a click binding (not a Button: Refresh stays the
+        Overview's only button). Labels get pady=0 so the Overview fits the default window.
+        UI thread only; no network, no process."""
+        box = self.tk.Frame(parent, bg=CARD)
+        box.pack(fill="x", anchor="w", pady=(4 if title else 2, 0))
+        r = 0
+        if title:
+            self.label(box, title, 8, MUTED, True, pady=0).grid(
+                row=r, column=0, columnspan=len(MARGIN_COLUMNS), sticky="w")
+            r += 1
+        for c, head in enumerate(MARGIN_COLUMNS):
+            self.label(box, head, 8, MUTED, True, pady=0).grid(row=r, column=c, sticky="w", padx=(0, 12))
+        hint = None  # "click an Offer ID to copy it", briefly "copied <id>"; only with a clickable id
+        if any(row.get("offer_copy") for row in rows):
+            hint = self.label(box, STOCK_EXAMPLES_COPY_HINT, 8, MUTED, pady=0)
+            hint.grid(row=r + 1 + len(rows), column=0, columnspan=len(MARGIN_COLUMNS), sticky="w")
+        for i, row in enumerate(rows, start=r + 1):
+            self.label(box, row["brand"], 9, MUTED, pady=0).grid(row=i, column=0, sticky="w",
+                                                                 padx=(0, 12))
+            self.label(box, row["ratio_text"], 9, FG, True, pady=0).grid(row=i, column=1, sticky="w",
+                                                                         padx=(0, 12))
+            if row.get("offer_copy"):
+                offer = self.tk.Label(box, text=row["offer_text"], bg=CARD, fg=FG, font=(FONT, 9),
+                                      cursor="hand2", anchor="w", pady=0)
+                offer.bind("<Button-1>", lambda e, t=row["offer_copy"]: self._copy_offer(t, hint))
+            else:
+                offer = self.label(box, row["offer_text"], 9, MUTED, pady=0)
+            offer.grid(row=i, column=2, sticky="w", padx=(0, 12))
+            self.label(box, row["amounts_text"], 9, pady=0).grid(row=i, column=3, sticky="w",
+                                                                 padx=(0, 12))
 
     # ---------- actions (the subprocess runs in a thread) ----------
     def on_refresh(self, auto=False):

@@ -104,8 +104,10 @@ something but in the near future it gets broken".)
 What the Ozon checks cover:
 - `unit-tests` (pre_merge): `pytest tests`.
 - `overview`: `health_overview_check.py` rebuilds the Overview data like the app's Refresh, then fails on a
-  stale source (> 30 h), zero offers / for sale, a brand with zero stock- or price-up-to-date, or an error in
-  the Overview tab's own helpers. (2026-12-02: the Overview silently showed week-old numbers and "price up to
+  stale source (> 30 h), zero offers / for sale, a brand with zero stock- or price-up-to-date, missing
+  lowest-margin data after the rebuild (no `lowest_margin`, or M&S / H&M with offers but no lowest-margin
+  offer: the Lowest margin card would show nothing or a dash), or an error in the Overview tab's own helpers
+  (`catalog_margin_card` included). (2026-12-02: the Overview silently showed week-old numbers and "price up to
   date 0" after the job that fed it was retired.)
 - Per daily job: `job-*` (scheduled task ran in the last 26 h with result 0) and `log-*` (today's log has the
   job's `Done.` summary and `Finished with exit code 0`, no traceback). The two stock .bat files always exit
@@ -270,7 +272,27 @@ tkinter window with three tabs:
   `campaigns` / `sales` / `metrics_built_at`; caption "updated on Refresh ·
   <window>", warning colour past 26h, and "No sales/campaign data yet:
   click Refresh" until it has run), plus "data as of"
-  (warning past 26h) and any source that isn't ok. Each KPI card shows the
+  and any source that isn't ok. **"data as of"** (task #238) is 12pt bold
+  (`ASOF_FONT_SIZE`): green (`STATUS["good"]`) only when `built_at` is at
+  most 24h old (`DATA_AS_OF_FRESH_HOURS`; exactly 24h is still green) and no
+  input is old (`stale_inputs`), otherwise red (`STATUS["critical"]`), also
+  when `built_at` is missing; the text adds " (older than 24h)" when it is
+  older or missing. The 26h `SNAPSHOT_STALE_HOURS` still drives the
+  auto-refresh, the metrics cards and old inputs. **Lowest margin** (task
+  #238, data from task #237): a "Lowest margin (cost / live price)" card in
+  row 4 under Warehouses (`catalog_margin_card`, snapshot `lowest_margin`;
+  the Sales card spans rows 3-4) with one row each for M&S and H&M: Brand |
+  Cost/price (%) | Offer ID | Cost / price ("$25.56 / $53.27"), caption
+  "highest cost ÷ live Ozon price per brand · N M&S / N H&M SKUs with a
+  cost", same 26h stale handling as the other metrics cards, "No margin data
+  in the last refresh: click Refresh" when it's missing. The Campaigns card
+  adds "Lowest margin (cost / campaign price)" rows (`campaign_card`'s
+  `lowest`, from `campaigns.lowest_margin`) under its three unchanged lines.
+  One click on either card's Offer ID copies the full offer_id (the shared
+  `_WidgetHelpers._copy_offer`, same as the Daily tasks examples: a
+  hand-cursor Label, not a Button, so Refresh stays the Overview's only
+  button; "copied <offer_id>" for 2 s). The pure helpers
+  (`lowest_margin_rows`, `catalog_margin_card`) never raise. Each KPI card shows the
   snapshot's `notes` for it, e.g. "H&M: prices not pushed in the last 24h ·
   Other: no price run" (H&M price is counted from the H&M part of the price
   run, see step 15; H&M prices are pushed daily since 2026-12-03 (task #234), so a 0
@@ -304,8 +326,7 @@ tkinter window with three tabs:
   with status ok whose own stamp (`built`; `date` for `hm_last_run`,
   date-only = end of that day) is over 26h old or missing/unparsable, e.g.
   "catalog_status (2026-11-26 11:51)"; the tab shows them as "Old inputs
-  (over 26h): …" under "Sources not ok", and "data as of" turns the
-  warning colour.
+  (over 26h): …" under "Sources not ok", and "data as of" turns red.
   **Offline rebuild** (task #229, unchanged): on open (when no full refresh
   starts) and every 15 min it calls the pure
   `snapshot_needs_rebuild(snapshot, SNAPSHOT_INPUT_FILES, now)` (True when
