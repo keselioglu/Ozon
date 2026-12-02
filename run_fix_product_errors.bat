@@ -5,6 +5,7 @@ REM fix_product_errors.py --apply: weight error -> per-type package (realistic w
 REM SPU duplicate of a live offer of ours -> archive; hashtags in description -> removed;
 REM hashtag symbol/brand errors -> hashtags removed; attribute out of range -> archive;
 REM stuck with no error -> small description change, still stuck 3 days later -> archive.
+REM First rule (task #236): any Ozon error on a card created over 90 days ago -> archive, except taken off sale / fixed in the last 2 days.
 REM Log: fix_product_errors_daily_YYYY-MM-DD.log (UTF-8). Report: product_errors_report.json.
 cd /d "%~dp0"
 set PYTHONUTF8=1

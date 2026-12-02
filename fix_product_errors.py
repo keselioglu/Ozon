@@ -2,6 +2,11 @@
 Daily check-and-fix for offers Ozon shows as not for sale ("Не продаётся") because of
 card errors (owner decision 2026-12-01, Dev Manager #190).
 
+First rule (owner task #236): an offer with an Ozon error (any ERROR_LEVEL_ERROR code) created more
+than 3 months (OLD_ERROR_DAYS = 90 days) ago is archived, whatever the code
+(older_than_3_months). Not for "Убран из продажи" offers, and an offer we fixed or nudged less
+than 2 days ago waits for Ozon first.
+
 Per error code (only ERROR_LEVEL_ERROR entries count):
 
   ML_INCORRECT_VOLUME_WEIGHT              re-import with a per-type package: realistic folded-garment
@@ -24,7 +29,9 @@ to archive_pending.txt (archive_pending.py archives it once sold).
 
 Dry run by default (writes product_errors_report.json, changes nothing on Ozon); --apply pushes.
 State: product_error_fixes.json. Log: product_error_fixes_log.jsonl. History line per run:
-product_error_fixes_history.jsonl. Restore an archived offer with /v1/product/unarchive.
+product_error_fixes_history.jsonl (also date, with_errors, old_errors, reported; archived_old on
+--apply). The last stdout line is "Done. N with Ozon errors (...)". Restore an archived offer with
+/v1/product/unarchive.
 """
 import argparse
 import json
@@ -53,6 +60,8 @@ C_TAG_SYMBOLS = "BR_hashtags_symbols_validation"
 C_TAG_BRAND = "BR_hashtag_brand"
 C_RANGE = "error_attribute_values_out_of_range"
 STUCK = "stuck_no_error"
+OLD_ERROR = "older_than_3_months"
+OLD_ERROR_DAYS = 90       # owner task #236: an error offer created over 3 months ago is archived
 ARCHIVE_CODES = (C_SPU, C_RANGE)
 FIX_CODES = (C_WEIGHT, C_DESC, C_TAG_SYMBOLS, C_TAG_BRAND)
 
@@ -113,10 +122,35 @@ def spu_duplicates(info):
     return out
 
 
+def taken_off_sale(info):
+    """"Убран из продажи" (status price_sent) = taken off sale on purpose, not an Ozon processing problem."""
+    st = info.get("statuses") or {}
+    return st.get("status") == "price_sent" or st.get("status_description") == "Убран из продажи"
+
+
+def card_age_days(info, ref=None):
+    """Days since Ozon created the card (created_at); None when missing or unparseable."""
+    created = info.get("created_at")
+    if not isinstance(created, str):
+        return None
+    try:
+        return days_since(created, ref)
+    except (TypeError, ValueError):  # e.g. a timestamp without a time zone
+        return None
+
+
+def is_old_error(info, ref=None):
+    """An offer with an Ozon error created more than OLD_ERROR_DAYS ago, not taken off sale on purpose.
+    No (or an unparseable) created_at -> False: skip rather than guess."""
+    if not error_codes(info) or taken_off_sale(info):
+        return False
+    age = card_age_days(info, ref)
+    return age is not None and age > OLD_ERROR_DAYS
+
+
 def is_stuck(info, ref=None):
     st = info.get("statuses") or {}
-    # "Убран из продажи" (status price_sent) = taken off sale on purpose, not an Ozon processing problem
-    if st.get("status") == "price_sent" or st.get("status_description") == "Убран из продажи":
+    if taken_off_sale(info):
         return False
     age, idle = days_since(info.get("created_at"), ref), days_since(st.get("status_updated_at"), ref)
     return (not error_codes(info) and age is not None and age > STUCK_MIN_AGE_DAYS
@@ -210,7 +244,8 @@ def build_item(record, price_info, *, package=None, description=None, drop_hasht
 
 def plan(infos, twins, state, type_dims, ref=None):
     """Decide per offer. infos: not-for-sale info records; twins: offer_id -> info for SPU duplicates.
-    -> list of {"offer_id", "action": archive|fix|nudge|skip|report, "codes", "reason", ...}."""
+    -> list of {"offer_id", "action": archive|fix|nudge|skip|report, "codes", "reason", ...}.
+    Age-rule decisions (is_old_error) also carry "old_error": True and "age_days"."""
     ref = ref or now()
     out = []
     for info in infos:
@@ -219,6 +254,20 @@ def plan(infos, twins, state, type_dims, ref=None):
         d = {"offer_id": oid, "product_id": info["id"], "codes": codes, "name": info.get("name", ""),
              "type_id": info.get("type_id"), "status": (info.get("statuses") or {}).get("status")}
         last = days_since(st.get("last_fix_at"), ref)
+
+        # Owner task #236: an error offer created over 3 months ago is archived, whatever the code.
+        # Wins over every code rule below; only our own fresh fix/nudge makes it wait for Ozon.
+        if is_old_error(info, ref):
+            age = int(card_age_days(info, ref))
+            ours = [x for x in (last, days_since(st.get("nudged_at"), ref)) if x is not None and x < SETTLE_DAYS]
+            if ours:
+                out.append({**d, "action": "skip", "old_error": True, "age_days": age,
+                            "reason": f"older than 3 months but fixed {min(ours):.1f} days ago, waiting for Ozon"})
+            else:
+                out.append({**d, "action": "archive", "old_error": True, "age_days": age,
+                            "reason": f"{OLD_ERROR}: created {age} days ago (> {OLD_ERROR_DAYS}) with Ozon errors: "
+                                      f"{', '.join(codes)}"})
+            continue
 
         if C_SPU in codes:
             dups = spu_duplicates(info)
@@ -399,7 +448,8 @@ def main(argv=None):
     ap.add_argument("--only", action="append", default=[], metavar="OFFER_ID",
                     help="limit to these offer_ids (repeatable), e.g. for a pilot")
     ap.add_argument("--codes", default="", help="comma list of actions/codes to act on (default: all), e.g. "
-                                                 f"{C_WEIGHT},{STUCK}")
+                                                 f"{C_WEIGHT},{STUCK}; {OLD_ERROR} selects only the archives of "
+                                                 f"error offers created more than {OLD_ERROR_DAYS} days ago")
     args = ap.parse_args(argv)
 
     from upload_to_ozon import TYPE_DIMS
@@ -409,12 +459,14 @@ def main(argv=None):
     infos = [i for i in info_list("product_id", pids) if not_for_sale(i)]
     if args.only:
         infos = [i for i in infos if i["offer_id"] in set(args.only)]
+    with_errors = sum(1 for i in infos if error_codes(i))
     twin_ids = {o for i in infos for o, acc in spu_duplicates(i) if acc == OUR_ACCOUNT}
     twins = {t["offer_id"]: t for t in info_list("offer_id", twin_ids)} if twin_ids else {}
     decisions = plan(infos, twins, state, TYPE_DIMS)
     if args.codes:
         want = set(args.codes.split(","))
-        decisions = [d for d in decisions if want & (set(d["codes"]) | ({STUCK} if not d["codes"] else set()))]
+        decisions = [d for d in decisions if want & (set(d["codes"]) | ({STUCK} if not d["codes"] else set())
+                                                     | ({OLD_ERROR} if d.get("old_error") else set()))]
 
     to_archive = [d for d in decisions if d["action"] == "archive"]
     to_import = [d for d in decisions if d["action"] in ("fix", "nudge")]
@@ -432,9 +484,12 @@ def main(argv=None):
 
     counts = {}
     for d in decisions:
-        key = f"{d['action']}:" + (",".join(d["codes"]) or STUCK)
+        action = (d["action"] + "_old") if d.get("old_error") else d["action"]   # archive_old / skip_old
+        key = f"{action}:" + (",".join(d["codes"]) or STUCK)
         counts[key] = counts.get(key, 0) + 1
-    print(f"\n{len(infos)} offer(s) not for sale. Plan:")
+    old_ids = {d["offer_id"] for d in to_archive if d.get("old_error")}
+    reported = sum(1 for d in decisions if d["action"] == "report")
+    print(f"\n{len(infos)} offer(s) not for sale, {with_errors} with Ozon errors. Plan:")
     for k, v in sorted(counts.items(), key=lambda kv: -kv[1]):
         print(f"  {v:5}  {k}")
     for oid, why in problems:
@@ -445,7 +500,12 @@ def main(argv=None):
     print(f"Report: {REPORT}")
 
     result = {"at": now().isoformat(timespec="seconds"), "apply": args.apply, "not_for_sale": len(infos),
-              "counts": counts, "build_problems": len(problems)}
+              "counts": counts, "build_problems": len(problems),
+              "date": datetime.now().strftime("%Y-%m-%d"), "with_errors": with_errors, "old_errors": len(old_ids),
+              "reported": reported}
+    head = f"Done. {with_errors} with Ozon errors ({len(infos)} not for sale): "
+    done = (head + f"dry run: would archive {len(to_archive)} ({len(old_ids)} older than 3 months), "
+                   f"would re-import {len(items)}, left for the owner {reported}.")
     if args.apply:
         archived, fbo, arch_failed = archive(to_archive) if to_archive else ([], [], [])
         imported, imp_failed = import_items(items) if items else ([], [])
@@ -464,12 +524,16 @@ def main(argv=None):
         tmp = STATE.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(STATE)
+        archived_old = sum(1 for oid in archived if oid in old_ids)
         result.update(archived=len(archived), archive_fbo_pending=len(fbo), archive_failed=len(arch_failed),
-                      imported=len(imported), import_failed=len(imp_failed))
+                      imported=len(imported), import_failed=len(imp_failed), archived_old=archived_old)
         print(f"\nArchived {len(archived)}, waiting for FBO units {len(fbo)}, archive failed {len(arch_failed)}; "
               f"re-imported {len(imported)}, import failed {len(imp_failed)}.")
+        done = (head + f"archived {len(archived)} ({archived_old} older than 3 months), "
+                       f"re-imported {len(imported)}, left for the owner {reported}.")
     with HISTORY.open("a", encoding="utf-8") as f:
         f.write(json.dumps(result, ensure_ascii=False) + "\n")
+    print(done)
     return 1 if args.apply and (result.get("archive_failed") or result.get("import_failed")) else 0
 
 

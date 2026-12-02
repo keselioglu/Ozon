@@ -30,7 +30,7 @@ start-when-available, no parallel instance):
 | 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 5/1/0, H&M cost capture |
 | 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers (daily plan) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
-| 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors (see below) |
+| 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 150`: content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, only where Ozon's 100-500 condition is unmet (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). Exits 2 and pushes nothing if yesterday's batch lowered the rating |
 
 `daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
@@ -47,7 +47,14 @@ Rules shared by the jobs (2026-11-30):
   taken over). After a power cut, Task Scheduler starts all missed jobs at once; this keeps them apart.
 - **Card errors are fixed daily** (`fix_product_errors.py`, owner rules 2026-12-01, Dev Manager #190).
   Only offers Ozon shows as "Не продаётся" with an ERROR_LEVEL_ERROR code; "Убран из продажи"
-  (taken off sale on purpose) is never touched. `ML_INCORRECT_VOLUME_WEIGHT` → re-import with
+  (taken off sale on purpose) is never touched. **First rule** (owner task #236, task #240): an
+  offer with any error code whose Ozon `created_at` is more than 90 days (`OLD_ERROR_DAYS`, "3 months")
+  before the run is archived (`older_than_3_months`, decision `old_error: true` + `age_days`), whatever
+  the code: it wins over every rule below (fixable codes, SPU foreign duplicates, needs_owner, codes
+  with no fix). Two exceptions: "Убран из продажи"/`price_sent` offers, and an offer we fixed or nudged
+  less than 2 days ago (`SETTLE_DAYS`, it waits for Ozon: `skip_old`). A missing/unparseable
+  `created_at` never triggers it; offers of 90 days or less and offers without an error code keep the
+  rules below. `--codes older_than_3_months` acts on just these (pilot). `ML_INCORRECT_VOLUME_WEIGHT` → re-import with
   `upload_to_ozon.TYPE_DIMS` size and **weight × 0.7** (no rule for the type → reported, not guessed);
   `SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT` → archive only if every named duplicate is ours (848091) and
   one of them is for sale/ready, otherwise reported; `DESCRIPTION_DECLINE` → #hashtags removed from
@@ -56,7 +63,13 @@ Rules shared by the jobs (2026-11-30):
   >3 days) → small description change, still stuck 3 days later (or no price) → archive. A fixed offer
   waits 2 days; a code back after 2 fixes is reported as needs_owner. FBO-blocked archives go to
   `archive_pending.txt`. Dry run without `--apply`; state `product_error_fixes.json`, log
-  `product_error_fixes_log.jsonl`, run history `product_error_fixes_history.jsonl`. Undo an archive
+  `product_error_fixes_log.jsonl`, run history `product_error_fixes_history.jsonl` (counts keys
+  `archive_old:<codes>` / `skip_old:<codes>` for the age rule; since task #240 also `date` (local),
+  `with_errors` (offers with an error code), `old_errors` (age-rule archive decisions), `reported`, and
+  with `--apply` `archived_old` (age-rule offers really archived); older keys unchanged). The last
+  stdout line is `Done. <with_errors> with Ozon errors (<N> not for sale): archived A (B older than 3
+  months), re-imported R, left for the owner O.` (dry run: `dry run: would archive ...`); the
+  `log-fix-errors` health check needs it. Undo an archive
   with `/v1/product/unarchive`. The script is in Dev Manager's merge guard (`busy_check.scripts`).
 - **One code version per run.** `run_new_products.py` imports all its lazily-used modules at start
   (`PRELOAD`), because this folder is the live install and Dev Manager merges into it. An H&M
@@ -98,6 +111,7 @@ What the Ozon checks cover:
   job's `Done.` summary and `Finished with exit code 0`, no traceback). The two stock .bat files always exit
   0, so only their logs tell the truth.
 - `log-content` also fails when the content job stopped itself because yesterday's batch lowered the rating.
+- `log-fix-errors` needs the fixer's `Done. N with Ozon errors` line and fails on a traceback.
 
 ## Daily pipeline (legacy `daily_run.py`, retired 2026-11-30)
 

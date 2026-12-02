@@ -95,18 +95,22 @@
   {
    "id": "job-fix-errors",
    "name": "Product error fixer (06:30) ran",
-   "why": "Offers blocked by Ozon card errors get fixed or archived daily.",
+   "why": "Offers blocked by Ozon card errors get fixed or archived daily; error offers created more than 3 months ago are archived.",
    "kind": "scheduled_task",
    "task": "OzonSales_DailyFixProductErrors"
   },
   {
    "id": "log-fix-errors",
    "name": "Product error fixer finished cleanly",
-   "why": "No crash in the fixer.",
+   "why": "No crash in the fixer, and its Done line carries the count of offers with Ozon errors that the Daily tasks card shows.",
    "kind": "log",
    "glob": "fix_product_errors_daily_{date}.log",
    "must_match": [
-    "Finished with exit code 0\\s*$"
+    "Finished with exit code 0\\s*$",
+    "^Done\\. \\d+ with Ozon errors"
+   ],
+   "must_not_match": [
+    "Traceback \\(most recent call last\\)"
    ],
    "task": "OzonSales_DailyFixProductErrors"
   },
