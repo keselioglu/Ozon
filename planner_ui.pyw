@@ -7,14 +7,19 @@ Tabs, in order:
     date (24h), each with the M&S / H&M / Other split and its share of total
     SKUs), Brands (SKUs / for sale + Total), Warehouses (live SKUs and
     avg / min / max live price in USD), a Campaigns card and a 'Sales last
-    34 hours' card (both from the 10:00 daily report's overview_metrics,
-    warning colour when metrics_built_at is older than 26h), 'data as of'
-    (warning colour when older than 26h) and any source that isn't ok.
-    Refresh runs account_snapshot.py (offline) and reloads. The tab also
-    rebuilds the snapshot itself (same worker-thread path, never two runs at
-    once) on open and every 15 min when snapshot_needs_rebuild() says it is
-    missing, corrupt, over 1h old or older than one of its input files:
-    daily_run.py and the 10am report, which used to rebuild it, are retired.
+    34 hours' card (both from overview_metrics, warning colour when
+    metrics_built_at is older than 26h), 'data as of' (warning colour when
+    older than 26h or when an input is), any source that isn't ok and the
+    'Old inputs (over 26h)' line (stale_inputs()). daily_run.py and the 10am
+    report, which used to rebuild all of this, are retired.
+    Refresh runs overview_refresh.py (read-only toward Ozon: catalog_status.py
+    -> daily_report.py --overview-metrics-only -> account_snapshot.py) and
+    reloads. On open, when needs_auto_refresh() says the snapshot is missing,
+    corrupt, older than 26h or built on old Ozon inputs, the same refresh
+    starts once per app session. On open and every 15 min the tab also
+    rebuilds just the snapshot (offline account_snapshot.py) when
+    snapshot_needs_rebuild() says it is over 1h old or older than one of its
+    input files. All of it runs on a worker thread, never two runs at once.
   * Daily tasks -- view-only status (DailyTasksTab): scheduled MandsOzon* /
     OzonSales_* tasks, one scrollable card per task (build_task_sections:
     display name via TASK_DISPLAY_NAMES, next run, last run, coloured result
@@ -61,8 +66,9 @@ New Product Adding tab:
     (upload_to_ozon.py --dry-run)
 
 The app is still READ-ONLY toward Ozon: the only Ozon call is the quota read, and the only
-scripts it starts are the read-only snapshots (catalog_status.py,
-category_inventory.py, the offline account_snapshot.py) plus the upload's --dry-run.
+scripts it starts are the read-only snapshots (catalog_status.py, category_inventory.py, the offline
+account_snapshot.py, overview_refresh.py which chains catalog_status.py,
+daily_report.py --overview-metrics-only and account_snapshot.py) plus the upload's --dry-run.
 Uploads happen in the scheduled runs, never from here. Every Ozon call and
 subprocess runs off the UI thread; results come back through a queue
 that the UI thread drains on a root.after poll.
@@ -118,10 +124,13 @@ HM_NOTE = "no add pipeline yet"
 QUOTA_ENDPOINT = "/v4/product/info/limit"
 READ_ONLY_ENDPOINTS = frozenset({QUOTA_ENDPOINT})
 
-# Every subprocess the app can start. None of them writes to Ozon:
-# catalog_status.py / category_inventory.py are read-only snapshots,
-# account_snapshot.py is offline (local JSON only, writes just the local
-# account_snapshot.json) and the upload only runs with --dry-run (exits
+# Every subprocess the app can start. None of them writes to Ozon (all are
+# read-only toward Ozon): catalog_status.py / category_inventory.py are
+# read-only snapshots, account_snapshot.py is offline (local JSON only, writes
+# just the local account_snapshot.json), overview_refresh.py only chains
+# catalog_status.py -> daily_report.py --overview-metrics-only (campaign and
+# sales reads -> overview_metrics.json; no GitHub post or Telegram) ->
+# account_snapshot.py, and the upload only runs with --dry-run (exits
 # before /v3/product/import).
 COMMANDS = {
     "catalog_status": ["catalog_status.py"],
@@ -129,9 +138,10 @@ COMMANDS = {
     "walk": ["category_inventory.py", "--walk"],
     "preview": ["upload_to_ozon.py", "--dry-run"],
     "account_snapshot": ["account_snapshot.py"],
+    "overview_refresh": ["overview_refresh.py"],
 }
 TIMEOUTS = {"catalog_status": 15 * 60, "inventory": 15 * 60, "walk": 8 * 3600, "preview": 30 * 60,
-            "account_snapshot": 5 * 60}
+            "account_snapshot": 5 * 60, "overview_refresh": 40 * 60}
 
 BG, CARD, FG, MUTED, LINE = "#1c1c1a", "#262624", "#ecebe7", "#a09f9a", "#3a3a37"
 STATUS = {"good": "#3fa66a", "warning": "#d9a43a", "serious": "#e07b39", "critical": "#e5534b", "running": "#4c8bf5"}
@@ -1211,7 +1221,10 @@ OVERVIEW_BRANDS = ("M&S", "H&M", "Other")
 SNAPSHOT_STALE_HOURS = 26
 NO_SNAPSHOT_TEXT = "No snapshot yet: click Refresh"
 CORRUPT_SNAPSHOT_TEXT = "Snapshot unreadable (account_snapshot.json is corrupt): click Refresh"
-NO_METRICS_TEXT = "No sales/campaign data yet: the 10:00 daily report writes it"
+NO_METRICS_TEXT = "No sales/campaign data yet: click Refresh"
+NO_CAMPAIGN_DATA_TEXT = "No campaign data in the last refresh: click Refresh"
+NO_SALES_DATA_TEXT = "No sales data in the last refresh: click Refresh"
+SALES_CAPTION_PREFIX = "updated on Refresh · "  # no 10:00 report any more (retired 2026-11-30)
 WAREHOUSE_FIXED = ("Small items", "Regular", "Unassigned")
 WAREHOUSE_UNKNOWN_NOTE = "Unknown: no live offer_id list"
 KPI_SPEC = (("offers", "Total SKUs"), ("for_sale", "For sale"),
@@ -1293,6 +1306,123 @@ def snapshot_needs_rebuild(snapshot_path, input_paths, now=None, max_age_hours=S
         return False
     except Exception:
         return True
+
+
+# --- Old inputs and the full auto-refresh (task #232) ---------------------------
+# A fresh built_at must not hide old inputs: each source's own stamp in
+# snapshot["sources"] (source -> stamp field) is checked against
+# SNAPSHOT_STALE_HOURS.
+INPUT_STAMP_FIELDS = (("catalog_status", "built"), ("live_offer_ids", "built"),
+                      ("live_prices", "built"), ("overview_metrics", "built"),
+                      ("hm_last_run", "date"))
+# The inputs overview_refresh.py rebuilds; an old one triggers the auto-refresh
+# (hm_last_run comes from the 02:00 H&M stock job, a refresh can't renew it).
+REFRESHED_INPUTS = ("catalog_status", "live_offer_ids", "live_prices", "overview_metrics")
+OLD_INPUTS_PREFIX = f"Old inputs (over {SNAPSHOT_STALE_HOURS}h): "
+OVERVIEW_REFRESH_ACTION = "overview_refresh"  # Refresh button + once-per-session auto-refresh
+SNAPSHOT_REBUILD_ACTION = "account_snapshot"  # the offline 15-min rebuild (task #229)
+OVERVIEW_FOOTNOTE = "Refresh reads Ozon (read-only) and rebuilds the snapshot."
+
+
+def _stamp(value):
+    """(naive local datetime | None, display text) for a source stamp. A
+    date-only value counts as the end of that day (like account_snapshot)."""
+    if not isinstance(value, str) or not value.strip():
+        return None, "no date"
+    v = value.strip()
+    t = parse_iso(v)
+    if t is None:
+        return None, "no date"
+    if len(v) == 10:
+        return t + timedelta(hours=23, minutes=59, seconds=59), v
+    return t, f"{t:%Y-%m-%d %H:%M}"
+
+
+def stale_inputs(snap, now, names=None):
+    """['catalog_status (2026-11-26 11:51)', ...]: the snapshot's sources with
+    status 'ok' whose stamp (built; date for hm_last_run) is older than
+    SNAPSHOT_STALE_HOURS, missing or unparsable ('<name> (no date)'). Sources
+    that aren't ok are left to sources_warnings(). `names` limits the check
+    to those sources. Never raises; [] when nothing is old."""
+    try:
+        sources = _dict(_dict(snap).get("sources"))
+        now = now if isinstance(now, datetime) else datetime.now()
+        if now.tzinfo is not None:
+            now = now.astimezone().replace(tzinfo=None)
+        out = []
+        for name, field in INPUT_STAMP_FIELDS:
+            if names is not None and name not in names:
+                continue
+            info = _dict(sources.get(name))
+            if info.get("status") != "ok":
+                continue
+            t, text = _stamp(info.get(field))
+            if t is None or now - t > timedelta(hours=SNAPSHOT_STALE_HOURS):
+                out.append(f"{name} ({text})")
+        return out
+    except Exception:
+        return []
+
+
+def old_inputs_text(snap, now):
+    """'Old inputs (over 26h): catalog_status (...), ...', or None when none is old."""
+    old = stale_inputs(snap, now)
+    return OLD_INPUTS_PREFIX + ", ".join(old) if old else None
+
+
+def needs_auto_refresh(state, snap, now):
+    """True when opening the Overview should start the full read-only refresh
+    (overview_refresh.py): the snapshot is missing / corrupt (state != 'ok'),
+    its built_at is older than SNAPSHOT_STALE_HOURS (or unreadable), or one of
+    the inputs the refresh rebuilds is old (stale_inputs over
+    REFRESHED_INPUTS), so a fresh built_at can't hide old Ozon data. The tab
+    starts it at most once per app session. Never raises."""
+    try:
+        if state != "ok" or not isinstance(snap, dict):
+            return True
+        now = now if isinstance(now, datetime) else datetime.now()
+        if is_stale(snap.get("built_at"), now):
+            return True
+        return bool(stale_inputs(snap, now, REFRESHED_INPUTS))
+    except Exception:
+        return True
+
+
+def refresh_running_text(action, auto, when):
+    """Status line while a refresh runs."""
+    hhmm = f"{when:%H:%M}" if isinstance(when, datetime) else "?"
+    if action == OVERVIEW_REFRESH_ACTION:
+        text = f"from Ozon (catalog, campaigns, sales) since {hhmm}… (takes several minutes)"
+        return ("Auto-refresh: refreshing " if auto else "Refreshing ") + text
+    script = (COMMANDS.get(action) or [str(action)])[0]
+    return f"{'Auto-refresh: running' if auto else 'Running'} {script} since {hhmm}…"
+
+
+def refresh_failed_steps(out):
+    """Step names overview_refresh.py printed with a non-zero / missing exit
+    ('catalog_status: exit 1, 3.0s | ...'). [] when none or unreadable."""
+    failed = []
+    for line in (out if isinstance(out, str) else "").splitlines():
+        name, sep, rest = line.strip().partition(": exit ")
+        if sep and name.isidentifier() and not rest.startswith("0,"):
+            failed.append(name)
+    return failed
+
+
+def refresh_done_text(action, rc, out, auto, when):
+    """Status line after a refresh; a step that failed inside overview_refresh.py
+    is named even when the snapshot step (and so the run) succeeded."""
+    hhmm = f"{when:%H:%M}" if isinstance(when, datetime) else "?"
+    script = (COMMANDS.get(action) or [str(action)])[0]
+    ok = "ok" if rc == 0 else ("failed" if rc is not None else "not run")
+    text = f"{'Auto-refreshed' if auto else 'Refreshed'} {hhmm}: {script} {ok}"
+    if rc != 0:
+        return text + f" ({tail(out, 1)})"
+    if action == OVERVIEW_REFRESH_ACTION:
+        failed = refresh_failed_steps(out)
+        if failed:
+            text += " (failed: " + ", ".join(failed) + ")"
+    return text
 
 
 def snapshot_placeholder(state):
@@ -1421,11 +1551,14 @@ def fmt_when(s):
 
 
 def data_as_of(snap, now):
-    """(text, color_key): color_key is 'warning' when stale, else None."""
+    """(text, color_key): color_key is 'warning' when the snapshot is stale or
+    one of its inputs is (stale_inputs), else None."""
     built = _dict(snap).get("built_at")
     text = f"data as of {fmt_when(built)}"
     if is_stale(built, now):
         return text + f" (stale: older than {SNAPSHOT_STALE_HOURS}h)", "warning"
+    if stale_inputs(snap, now):
+        return text, "warning"
     return text, None
 
 
@@ -1465,8 +1598,7 @@ def _empty_card(title, caption=None):
 def campaign_card(snap, now=None):
     """Campaigns card: live SKUs in campaigns, avg / min cost/sale %."""
     try:
-        card, c = _metrics_card(CAMPAIGNS_TITLE, snap, now, "campaigns",
-                                "No campaign data in the last daily report")
+        card, c = _metrics_card(CAMPAIGNS_TITLE, snap, now, "campaigns", NO_CAMPAIGN_DATA_TEXT)
         if c is None:
             return card
         card["lines"] = [("Live SKUs in campaigns", fmt_num(c.get("live_skus"))),
@@ -1484,10 +1616,9 @@ def sales_card(snap, now=None):
     """'Sales last 34 hours' card: revenue, orders, SKUs (units), avg
     cost/sale, small / regular %, brand sale %, top sold category."""
     try:
-        card, s = _metrics_card(SALES_TITLE, snap, now, "sales",
-                                "No sales data in the last daily report")
+        card, s = _metrics_card(SALES_TITLE, snap, now, "sales", NO_SALES_DATA_TEXT)
         win = s if isinstance(s, dict) else {}
-        card["caption"] = (f"updated daily 10:00 · {fmt_when(win.get('window_from'))}"
+        card["caption"] = (f"{SALES_CAPTION_PREFIX}{fmt_when(win.get('window_from'))}"
                            f" → {fmt_when(win.get('window_to'))}")
         if not card["stale"]:
             card["status"] = None  # the caption already dates it; only a stale age is shown
@@ -1517,7 +1648,7 @@ def sales_card(snap, now=None):
                          ("Top sold category", top_text)]
         return card
     except Exception:
-        return _empty_card(SALES_TITLE, "updated daily 10:00 · — → —")
+        return _empty_card(SALES_TITLE, SALES_CAPTION_PREFIX + "— → —")
 
 
 def sources_warnings(snap):
@@ -1774,6 +1905,7 @@ class OverviewTab(_WidgetHelpers):
         self.dpi = app.dpi
         tk = self.tk
         self.busy = False
+        self.auto_full_pending = True  # the full auto-refresh is considered once, on open
         self.snap, self.state = None, "missing"
         self.status_var = tk.StringVar(value="Loaded cached snapshot.")
 
@@ -1791,8 +1923,7 @@ class OverviewTab(_WidgetHelpers):
         self.refresh_btn.pack(side="left")
         tk.Label(act, textvariable=self.status_var, bg=BG, fg=MUTED, font=(FONT, 8),
                  anchor="w").pack(side="left", fill="x", expand=True, padx=(10, 0))
-        self.label(act, "Refresh runs account_snapshot.py (offline, local files only); "
-                        "it also rebuilds itself when stale.", 8, MUTED).pack(side="right")
+        self.label(act, OVERVIEW_FOOTNOTE, 8, MUTED).pack(side="right")
 
         self.body = tk.Frame(outer, bg=BG)
         self.body.pack(fill="both", expand=True)
@@ -1846,9 +1977,14 @@ class OverviewTab(_WidgetHelpers):
                 row=0, column=0, columnspan=2, sticky="w", pady=(10, 0))
             return
         warn = sources_warnings(self.snap)
-        if warn:
-            self.label(grid, "Sources not ok: " + ", ".join(warn), 9, STATUS["warning"]).grid(
-                row=0, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        old = old_inputs_text(self.snap, now)
+        if warn or old:
+            box = self.tk.Frame(grid, bg=BG)
+            box.grid(row=0, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            if warn:
+                self.label(box, "Sources not ok: " + ", ".join(warn), 9, STATUS["warning"]).pack(anchor="w")
+            if old:  # under 'Sources not ok': a fresh built_at must not hide old inputs
+                self.label(box, old, 9, STATUS["warning"], wraplength=self.px(900)).pack(anchor="w")
         self._render_cards(grid)
         self._render_brands(grid)
         self._render_warehouses(grid)
@@ -1908,34 +2044,47 @@ class OverviewTab(_WidgetHelpers):
 
     # ---------- actions (the subprocess runs in a thread) ----------
     def on_refresh(self, auto=False):
+        """Refresh button (and the once-per-session auto-refresh): the full
+        read-only chain, overview_refresh.py."""
+        return self._start(OVERVIEW_REFRESH_ACTION, auto)
+
+    def _start(self, action, auto=False):
+        """Runs one COMMANDS entry on a worker thread; the result comes back
+        through app.post. False (nothing started) while another run is busy."""
         if self.busy:
-            return
+            return False
         self.busy = True
         self.refresh_btn.configure(state="disabled")
-        self.status_var.set(f"{'Auto-refresh: running' if auto else 'Running'} account_snapshot.py "
-                            f"since {datetime.now():%H:%M}…")
+        self.status_var.set(refresh_running_text(action, auto, datetime.now()))
 
         def work():
-            rc, out = run_script("account_snapshot")
-            self.app.post(self._refresh_done, rc, out, auto)
+            rc, out = run_script(action)
+            self.app.post(self._refresh_done, rc, out, auto, action)
 
         threading.Thread(target=work, daemon=True).start()
+        return True
 
-    def _refresh_done(self, rc, out, auto=False):
+    def _refresh_done(self, rc, out, auto=False, action=OVERVIEW_REFRESH_ACTION):
         self.busy = False
         self.refresh_btn.configure(state="normal")
-        ok = "ok" if rc == 0 else ("failed" if rc is not None else "not run")
-        self.status_var.set(f"{'Auto-refreshed' if auto else 'Refreshed'} {datetime.now():%H:%M}: "
-                            f"account_snapshot.py {ok}" + ("" if rc == 0 else f" ({tail(out, 1)})"))
+        self.status_var.set(refresh_done_text(action, rc, out, auto, datetime.now()))
         self.load_local()
 
     def _auto_check(self):
-        """On open and every 15 min (UI thread, a few local stat calls): rebuilds
-        the snapshot through on_refresh when snapshot_needs_rebuild says so."""
+        """On open and every 15 min (UI thread, local reads only). The first
+        call (on open, after the cached snapshot is drawn) starts the full
+        refresh once per app session when needs_auto_refresh says so; otherwise
+        it rebuilds just the snapshot (offline) when snapshot_needs_rebuild says so."""
         try:
-            if not self.busy and snapshot_needs_rebuild(
-                    HERE / ACCOUNT_SNAPSHOT_FILE, [HERE / n for n in SNAPSHOT_INPUT_FILES]):
-                self.on_refresh(auto=True)
+            first = getattr(self, "auto_full_pending", True)
+            self.auto_full_pending = False  # also when busy: a manual Refresh is already running
+            if not self.busy:
+                path = HERE / ACCOUNT_SNAPSHOT_FILE
+                snap, state = load_snapshot(path)
+                if first and needs_auto_refresh(state, snap, datetime.now()):
+                    self.on_refresh(auto=True)
+                elif snapshot_needs_rebuild(path, [HERE / n for n in SNAPSHOT_INPUT_FILES]):
+                    self._start(SNAPSHOT_REBUILD_ACTION, auto=True)
         finally:
             self.app.root.after(OVERVIEW_AUTO_EVERY_MS, self._auto_check)
 

@@ -382,12 +382,14 @@ def test_parse_rules_inputs_and_category_rows():
 
 def test_read_only_endpoints_and_commands_unchanged():
     assert ui.READ_ONLY_ENDPOINTS == frozenset({"/v4/product/info/limit"})
-    assert set(ui.COMMANDS) == {"catalog_status", "inventory", "walk", "preview", "account_snapshot"}
+    assert set(ui.COMMANDS) == {"catalog_status", "inventory", "walk", "preview", "account_snapshot",
+                                "overview_refresh"}
     assert ui.COMMANDS["catalog_status"] == ["catalog_status.py"]
     assert ui.COMMANDS["inventory"] == ["category_inventory.py"]
     assert ui.COMMANDS["walk"] == ["category_inventory.py", "--walk"]
     assert ui.COMMANDS["preview"] == ["upload_to_ozon.py", "--dry-run"]
     assert ui.COMMANDS["account_snapshot"] == ["account_snapshot.py"]
+    assert ui.COMMANDS["overview_refresh"] == ["overview_refresh.py"]
 
 
 # --- New Product Adding table -------------------------------------------------

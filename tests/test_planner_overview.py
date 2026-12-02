@@ -184,7 +184,8 @@ def test_campaign_card_values():
 def test_sales_card_values():
     card = ui.sales_card(_snapshot(), NOW)
     assert card["title"] == "Sales last 34 hours" and card["message"] is None
-    assert card["caption"].startswith("updated daily 10:00 · ") and " → " in card["caption"]
+    assert card["caption"].startswith("updated on Refresh · ") and " → " in card["caption"]
+    assert "10:00" not in card["caption"].split(" · ")[0]
     lines = dict(card["lines"])
     assert lines["Revenue"] == "$1,234.50"
     assert lines["Orders"] == "17"
@@ -208,9 +209,9 @@ def test_sales_card_unknown_warehouse_share_shown():
 def test_metrics_null_shows_no_data_text():
     for snap in (NULL_SNAP, _snapshot(metrics=None)):
         for card in (ui.campaign_card(snap, NOW), ui.sales_card(snap, NOW)):
-            assert card["message"] == "No sales/campaign data yet: the 10:00 daily report writes it"
+            assert card["message"] == "No sales/campaign data yet: click Refresh"
             assert card["lines"] == [] and card["stale"] is False
-    assert ui.sales_card(NULL_SNAP, NOW)["caption"] == "updated daily 10:00 · — → —"
+    assert ui.sales_card(NULL_SNAP, NOW)["caption"] == "updated on Refresh · — → —"
 
 
 def test_metrics_stale_flag():
@@ -352,7 +353,8 @@ def test_snapshot_written_by_script_loads(tmp_path):
 
 # --- commands stay read-only --------------------------------------------------------
 
-READ_ONLY_SCRIPTS = {"catalog_status.py", "category_inventory.py", "account_snapshot.py"}
+READ_ONLY_SCRIPTS = {"catalog_status.py", "category_inventory.py", "account_snapshot.py",
+                     "overview_refresh.py"}
 
 
 def test_account_snapshot_command():
@@ -534,11 +536,8 @@ def _fake_tab(tmp_path, monkeypatch):
     return tab
 
 
-def test_auto_check_rebuilds_when_stale_and_reschedules(tmp_path, monkeypatch):
-    tab = _fake_tab(tmp_path, monkeypatch)
-    calls = []
+def _fake_threads(monkeypatch):
     threads = []
-    monkeypatch.setattr(ui, "run_script", lambda action: calls.append(action) or (0, "ok"))
 
     class T:
         def __init__(self, target, daemon):
@@ -548,7 +547,15 @@ def test_auto_check_rebuilds_when_stale_and_reschedules(tmp_path, monkeypatch):
             threads.append(self.target)
 
     monkeypatch.setattr(ui.threading, "Thread", T)
-    tab._auto_check()  # no snapshot -> rebuild
+    return threads
+
+
+def test_auto_check_rebuilds_when_stale_and_reschedules(tmp_path, monkeypatch):
+    tab = _fake_tab(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr(ui, "run_script", lambda action: calls.append(action) or (0, "ok"))
+    threads = _fake_threads(monkeypatch)
+    tab._auto_check()  # no snapshot on open -> the full refresh (task #232)
     assert tab.busy is True and len(threads) == 1
     assert tab.app.root.after_calls[-1] == (ui.OVERVIEW_AUTO_EVERY_MS, tab._auto_check)
 
@@ -558,12 +565,21 @@ def test_auto_check_rebuilds_when_stale_and_reschedules(tmp_path, monkeypatch):
     assert len(threads) == 1
 
     threads[0]()  # worker: result handed back through app.post only
-    assert calls == ["account_snapshot"]
+    assert calls == ["overview_refresh"]
     fn, args = tab.app.posted[0]
     fn(*args)
     assert tab.busy is False
     assert tab.status_var.value.startswith("Auto-refreshed ") and tab.status_var.value.endswith(
-        "account_snapshot.py ok")
+        "overview_refresh.py ok")
+
+    # later ticks never start the full refresh again; the offline rebuild still runs
+    tab._auto_check()
+    assert len(threads) == 2
+    threads[1]()
+    assert calls == ["overview_refresh", "account_snapshot"]
+    fn, args = tab.app.posted[1]
+    fn(*args)
+    assert tab.status_var.value.endswith("account_snapshot.py ok")
 
 
 def test_auto_check_skips_fresh_snapshot(tmp_path, monkeypatch):
@@ -575,3 +591,263 @@ def test_auto_check_skips_fresh_snapshot(tmp_path, monkeypatch):
     tab._auto_check()
     assert started == [] and tab.busy is False
     assert len(tab.app.root.after_calls) == 1
+
+
+# --- full refresh, old inputs, auto-refresh on open (task #232) ---------------------
+
+def _sourced_snap(built_at, stamps, statuses=None):
+    """A snapshot whose sources carry the given stamps (built / date) with status ok."""
+    snap = _snapshot()
+    snap["built_at"] = built_at.isoformat(timespec="seconds")
+    statuses = statuses or {}
+    sources = {}
+    for name, field in ui.INPUT_STAMP_FIELDS:
+        sources[name] = {"path": name, "status": statuses.get(name, "ok"), "mtime": None,
+                         field: stamps.get(name)}
+    snap["sources"] = sources
+    return snap
+
+
+def _fresh_stamps(now):
+    t = (now - timedelta(hours=1)).isoformat(timespec="seconds")
+    return {"catalog_status": t, "live_offer_ids": t, "live_prices": t,
+            "overview_metrics": (now - timedelta(hours=2)).astimezone().isoformat(timespec="seconds"),
+            "hm_last_run": now.strftime("%Y-%m-%d")}
+
+
+def test_stale_inputs_old_catalog_status_with_fresh_built_at():
+    stamps = _fresh_stamps(NOW)
+    stamps["catalog_status"] = (NOW - timedelta(days=6)).isoformat(timespec="seconds")
+    snap = _sourced_snap(NOW, stamps)
+    assert ui.stale_inputs(snap, NOW) == ["catalog_status (2026-11-18 14:20)"]
+    text, color = ui.data_as_of(snap, NOW)
+    assert color == "warning" and text == "data as of 2026-11-24 14:20"
+    assert ui.old_inputs_text(snap, NOW) == "Old inputs (over 26h): catalog_status (2026-11-18 14:20)"
+
+
+def test_stale_inputs_all_fresh():
+    snap = _sourced_snap(NOW, _fresh_stamps(NOW))
+    assert ui.stale_inputs(snap, NOW) == []
+    assert ui.data_as_of(snap, NOW) == ("data as of 2026-11-24 14:20", None)
+    assert ui.old_inputs_text(snap, NOW) is None
+
+
+def test_stale_inputs_missing_unparsable_and_not_ok():
+    stamps = _fresh_stamps(NOW)
+    stamps["live_prices"] = None
+    stamps["overview_metrics"] = "garbage"
+    stamps["live_offer_ids"] = "2026-11-01T00:00:00"
+    snap = _sourced_snap(NOW, stamps, statuses={"live_offer_ids": "corrupt"})
+    # live_offer_ids isn't ok: that's sources_warnings' job, not an old input
+    assert ui.stale_inputs(snap, NOW) == ["live_prices (no date)", "overview_metrics (no date)"]
+    assert ui.sources_warnings(snap) == ["live_offer_ids corrupt"]
+
+
+def test_stale_inputs_hm_date_only_counts_to_end_of_day():
+    stamps = _fresh_stamps(NOW)
+    stamps["hm_last_run"] = "2026-11-23"  # end of 23 Nov is 14h20m before NOW: fresh
+    assert ui.stale_inputs(_sourced_snap(NOW, stamps), NOW) == []
+    stamps["hm_last_run"] = "2026-11-22"  # end of 22 Nov is 38h before NOW
+    assert ui.stale_inputs(_sourced_snap(NOW, stamps), NOW) == ["hm_last_run (2026-11-22)"]
+
+
+def test_stale_inputs_26h_boundary_and_names_filter():
+    stamps = _fresh_stamps(NOW)
+    stamps["catalog_status"] = (NOW - timedelta(hours=26)).isoformat(timespec="seconds")
+    assert ui.stale_inputs(_sourced_snap(NOW, stamps), NOW) == []  # exactly 26h: fresh
+    stamps["catalog_status"] = (NOW - timedelta(hours=26, seconds=1)).isoformat(timespec="seconds")
+    stamps["hm_last_run"] = "2026-11-01"
+    snap = _sourced_snap(NOW, stamps)
+    assert [s.split(" ")[0] for s in ui.stale_inputs(snap, NOW)] == ["catalog_status", "hm_last_run"]
+    assert ui.stale_inputs(snap, NOW, ("hm_last_run",)) == ["hm_last_run (2026-11-01)"]
+
+
+def test_stale_inputs_never_raises():
+    for bad in (None, [], "x", 5, {"sources": "x"}, {"sources": {"catalog_status": "ok"}},
+                {"sources": {"catalog_status": {"status": "ok", "built": 5}}}):
+        for now in (NOW, None, "x"):
+            out = ui.stale_inputs(bad, now)
+            assert isinstance(out, list)
+            assert ui.data_as_of(bad, NOW)[1] in (None, "warning")
+    assert ui.stale_inputs({"sources": {"catalog_status": {"status": "ok", "built": 5}}}, NOW) == [
+        "catalog_status (no date)"]
+    assert ui.stale_inputs(NULL_SNAP, NOW) == ["catalog_status (no date)"]
+
+
+def test_needs_auto_refresh():
+    fresh = _fresh_stamps(NOW)
+    assert ui.needs_auto_refresh("missing", None, NOW) is True
+    assert ui.needs_auto_refresh("corrupt", None, NOW) is True
+    assert ui.needs_auto_refresh("ok", None, NOW) is True
+    assert ui.needs_auto_refresh("ok", _sourced_snap(NOW - timedelta(hours=27), fresh), NOW) is True
+    assert ui.needs_auto_refresh("ok", _sourced_snap(NOW - timedelta(hours=1), fresh), NOW) is False
+    snap = dict(_snapshot(), built_at=(NOW - timedelta(hours=1)).isoformat())  # no ok sources
+    assert ui.needs_auto_refresh("ok", snap, NOW) is False
+    assert ui.needs_auto_refresh("ok", dict(snap, built_at="garbage"), NOW) is True
+    # a fresh built_at on old Ozon inputs still refreshes ...
+    old = dict(fresh, catalog_status=(NOW - timedelta(days=6)).isoformat(timespec="seconds"))
+    assert ui.needs_auto_refresh("ok", _sourced_snap(NOW - timedelta(hours=1), old), NOW) is True
+    # ... but an old H&M stock run can't be fixed by a refresh, so it doesn't trigger one
+    hm_old = dict(fresh, hm_last_run="2026-11-01")
+    assert ui.needs_auto_refresh("ok", _sourced_snap(NOW - timedelta(hours=1), hm_old), NOW) is False
+    for bad in (None, [], "x", 5):
+        assert ui.needs_auto_refresh("ok", bad, NOW) is True
+        assert ui.needs_auto_refresh("ok", _sourced_snap(NOW, fresh), bad) in (True, False)
+
+
+def test_overview_refresh_command_and_timeout():
+    assert ui.COMMANDS["overview_refresh"] == ["overview_refresh.py"]
+    assert ui.TIMEOUTS["overview_refresh"] == 40 * 60
+    assert ui.OVERVIEW_REFRESH_ACTION == "overview_refresh"
+    assert ui.OVERVIEW_FOOTNOTE == "Refresh reads Ozon (read-only) and rebuilds the snapshot."
+
+
+def test_sales_and_campaign_texts_point_at_refresh():
+    snap = dict(_snapshot(), sales=None, campaigns=None)
+    assert ui.sales_card(snap, NOW)["message"] == "No sales data in the last refresh: click Refresh"
+    assert ui.sales_card(snap, NOW)["caption"] == "updated on Refresh · — → —"
+    assert ui.campaign_card(snap, NOW)["message"] == "No campaign data in the last refresh: click Refresh"
+    with open(APP_PATH, encoding="utf-8") as f:
+        src = f.read()
+    assert "updated daily 10:00" not in src and "in the last daily report" not in src
+
+
+def test_refresh_status_texts():
+    when = datetime(2026, 12, 2, 9, 5)
+    assert ui.refresh_running_text("overview_refresh", False, when) == (
+        "Refreshing from Ozon (catalog, campaigns, sales) since 09:05… (takes several minutes)")
+    assert ui.refresh_running_text("overview_refresh", True, when).startswith(
+        "Auto-refresh: refreshing from Ozon (catalog, campaigns, sales) since 09:05…")
+    assert ui.refresh_running_text("account_snapshot", True, when) == (
+        "Auto-refresh: running account_snapshot.py since 09:05…")
+    out = ("catalog_status: exit 1, 3.0s | boom\noverview_metrics: exit timeout/not started, 900.0s\n"
+           "account_snapshot: exit 0, 1.2s\n")
+    assert ui.refresh_failed_steps(out) == ["catalog_status", "overview_metrics"]
+    assert ui.refresh_failed_steps(None) == []
+    assert ui.refresh_done_text("overview_refresh", 0, out, False, when) == (
+        "Refreshed 09:05: overview_refresh.py ok (failed: catalog_status, overview_metrics)")
+    assert ui.refresh_done_text("overview_refresh", 0, "account_snapshot: exit 0, 1.0s", True, when) == (
+        "Auto-refreshed 09:05: overview_refresh.py ok")
+    assert ui.refresh_done_text("overview_refresh", 1, "account_snapshot: exit 1, 1.0s | bad", False,
+                                when) == ("Refreshed 09:05: overview_refresh.py failed "
+                                          "(account_snapshot: exit 1, 1.0s | bad)")
+    assert ui.refresh_done_text("overview_refresh", None, "Timed out after 2400s.", False, when).endswith(
+        "overview_refresh.py not run (Timed out after 2400s.)")
+
+
+def test_refresh_button_runs_overview_refresh(tmp_path, monkeypatch):
+    tab = _fake_tab(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr(ui, "run_script", lambda action: calls.append(action) or (0, "ok"))
+    threads = _fake_threads(monkeypatch)
+    assert tab.on_refresh() is True
+    assert tab.status_var.value.startswith("Refreshing from Ozon (catalog, campaigns, sales) since ")
+    assert tab.on_refresh() is False  # busy guard
+    threads[0]()
+    assert calls == ["overview_refresh"]
+    # the worker touched nothing but run_script and app.post
+    assert tab.busy is True and tab.status_var.value.startswith("Refreshing")
+    loaded = []
+    tab.load_local = lambda: loaded.append(1)
+    fn, args = tab.app.posted[0]
+    fn(*args)
+    assert tab.busy is False and loaded == [1]
+    assert tab.status_var.value.startswith("Refreshed ") and tab.status_var.value.endswith(
+        "overview_refresh.py ok")
+
+
+def test_auto_check_full_refresh_once_per_session_when_old(tmp_path, monkeypatch):
+    tab = _fake_tab(tmp_path, monkeypatch)
+    _write_snap(tmp_path / ui.ACCOUNT_SNAPSHOT_FILE, datetime.now() - timedelta(hours=27))
+    calls = []
+    monkeypatch.setattr(ui, "run_script", lambda action: calls.append(action) or (0, "ok"))
+    threads = _fake_threads(monkeypatch)
+    tab._auto_check()
+    assert tab.status_var.value.startswith("Auto-refresh: refreshing from Ozon")
+    threads[0]()
+    assert calls == ["overview_refresh"]
+    fn, args = tab.app.posted[0]
+    fn(*args)
+    tab._auto_check()  # still 27h old (fake run): only the offline rebuild, never a second full one
+    threads[1]()
+    assert calls == ["overview_refresh", "account_snapshot"]
+
+
+def test_auto_check_fresh_snapshot_with_old_inputs_full_refresh(tmp_path, monkeypatch):
+    tab = _fake_tab(tmp_path, monkeypatch)
+    now = datetime.now()
+    stamps = dict(_fresh_stamps(now), catalog_status=(now - timedelta(days=6)).isoformat(timespec="seconds"))
+    (tmp_path / ui.ACCOUNT_SNAPSHOT_FILE).write_text(
+        json.dumps(_sourced_snap(now - timedelta(minutes=5), stamps)), encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(ui, "run_script", lambda action: calls.append(action) or (0, "ok"))
+    threads = _fake_threads(monkeypatch)
+    tab._auto_check()
+    threads[0]()
+    assert calls == ["overview_refresh"]
+
+
+def test_auto_check_skips_full_refresh_when_button_already_running(tmp_path, monkeypatch):
+    tab = _fake_tab(tmp_path, monkeypatch)  # no snapshot at all
+    monkeypatch.setattr(ui, "run_script", lambda action: (0, "ok"))
+    threads = _fake_threads(monkeypatch)
+    tab.on_refresh()  # clicked before the first auto check
+    tab._auto_check()
+    assert len(threads) == 1 and tab.auto_full_pending is False
+
+
+def test_overview_refresh_path_in_source():
+    """AST: the Refresh button's command is on_refresh, which starts OVERVIEW_REFRESH_ACTION;
+    the worker only calls run_script and app.post (never Tk)."""
+    with open(APP_PATH, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "OverviewTab")
+    methods = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
+    button_cmds = [c.args[2].attr for c in ast.walk(methods["__init__"]) if isinstance(c, ast.Call)
+                   and isinstance(c.func, ast.Attribute) and c.func.attr == "button"]
+    assert button_cmds == ["on_refresh"]
+    names = {n.id for n in ast.walk(methods["on_refresh"]) if isinstance(n, ast.Name)}
+    assert "OVERVIEW_REFRESH_ACTION" in names
+    work = next(n for n in ast.walk(methods["_start"]) if isinstance(n, ast.FunctionDef) and n.name == "work")
+    called = {c.func.attr if isinstance(c.func, ast.Attribute) else c.func.id
+              for c in ast.walk(work) if isinstance(c, ast.Call)}
+    assert called == {"run_script", "post"}
+
+
+def test_overview_shows_old_inputs_line_in_real_tk(tmp_path, monkeypatch):
+    tkinter = pytest.importorskip("tkinter")
+    from tkinter import ttk
+    try:
+        root = tkinter.Tk()
+    except tkinter.TclError:
+        pytest.skip("no display")
+    try:
+        root.withdraw()
+
+        class App:
+            def __init__(self):
+                self.root, self.tk, self.ttk, self.dpi = root, tkinter, ttk, 1.0
+
+            def post(self, fn, *args):
+                pass
+
+        def walk(w):
+            yield w
+            for c in w.winfo_children():
+                yield from walk(c)
+
+        monkeypatch.setattr(ui, "HERE", tmp_path)
+        now = datetime.now()
+        old_cs = (now - timedelta(days=6)).replace(second=0, microsecond=0)
+        stamps = dict(_fresh_stamps(now), catalog_status=old_cs.isoformat(timespec="seconds"))
+        snap = _sourced_snap(now, stamps, statuses={"live_offer_ids": "missing"})
+        (tmp_path / ui.ACCOUNT_SNAPSHOT_FILE).write_text(json.dumps(snap), encoding="utf-8")
+        frame = tkinter.Frame(root, bg=ui.BG)
+        tab = ui.OverviewTab(App(), frame)
+        texts = [w.cget("text") for w in walk(frame) if isinstance(w, tkinter.Label)]
+        assert "Sources not ok: live_offer_ids missing" in texts
+        assert f"Old inputs (over 26h): catalog_status ({old_cs:%Y-%m-%d %H:%M})" in texts
+        assert ui.OVERVIEW_FOOTNOTE in texts
+        assert tab.asof_label.cget("fg") == ui.STATUS["warning"]
+    finally:
+        root.destroy()

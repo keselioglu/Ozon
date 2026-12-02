@@ -234,36 +234,60 @@ task.
 `install_desktop_shortcut.py`, see "Launching the app" below): a tabbed
 tkinter window with three tabs:
 
-- **Overview**: account snapshot from `account_snapshot.json` (built daily by
-  `account_snapshot.py`, pipeline step 15, and rebuilt again by the 10am
-  `MandsOzonDailyReport` launcher after `catalog_status.py`): KPI cards
+- **Overview**: account snapshot from `account_snapshot.json`. The 4am
+  daily_run (step 15) and the 10:00 `MandsOzonDailyReport` job that used to
+  build it and its inputs are **retired** (2026-11-30); since task #232 the
+  Overview data comes from `overview_refresh.py` (see below), run by the
+  Refresh button and automatically on open when the data is older than 26h.
+  KPI cards
   (Total SKUs, For sale, Stock / Price up to date (24h), each split
   M&S / H&M / Other with its % of total SKUs), Brands (SKUs / for sale), Warehouses (live SKUs, avg/min/max
   live price in USD), a Campaigns card and a "Sales last 34 hours" card
-  (from the 10:00 report's `overview_metrics.json`, copied in as
-  `campaigns` / `sales` / `metrics_built_at`; warning colour past 26h, and
-  "No sales/campaign data yet" until it has run), plus "data as of"
+  (from `overview_metrics.json`, copied in as
+  `campaigns` / `sales` / `metrics_built_at`; caption "updated on Refresh ·
+  <window>", warning colour past 26h, and "No sales/campaign data yet:
+  click Refresh" until it has run), plus "data as of"
   (warning past 26h) and any source that isn't ok. Each KPI card shows the
   snapshot's `notes` for it, e.g. "H&M: prices not pushed in the last 24h ·
   Other: no price run" (H&M price is counted from the H&M part of the price
   run, see step 15, so it reads 0 until H&M prices are pushed). Products, articles,
   unparsed, sizes and catalog freshness are no longer shown (snapshot v2).
-  Its Refresh runs `account_snapshot.py`, which is offline and only writes
-  that local file. Since daily_run and the 10am report are retired, the
-  Overview also rebuilds the snapshot itself (task #229): on open (after
-  100 ms) and every 15 min it calls the pure
+  **Refresh** (task #232) runs `overview_refresh.py` (task #231, read-only
+  toward Ozon; app timeout 40 min, worker thread, status "Refreshing from
+  Ozon (catalog, campaigns, sales) since HH:MM… (takes several minutes)",
+  then "Refreshed HH:MM: overview_refresh.py ok", naming any step that
+  failed), which rebuilds every input and then the snapshot:
+  `catalog_status.py` (live ids, stock, prices → `catalog_status.json`,
+  `catalog_live_offer_ids.json`, `catalog_live_prices.json`) →
+  `daily_report.py --overview-metrics-only` (campaign + 34h sales reads →
+  only `overview_metrics.json`: no GitHub post, Telegram or report
+  history) → `account_snapshot.py` (offline), each step in its own
+  subprocess (timeouts 15/15/5 min, a failed step doesn't stop the next).
+  Exit 0 iff the snapshot step succeeded; one line per run in gitignored
+  `overview_refresh_history.jsonl`. All of these outputs are gitignored
+  state files. Footnote: "Refresh reads Ozon (read-only) and rebuilds the
+  snapshot."
+  **Auto-refresh on open** (task #232): the first check after the cached
+  snapshot is drawn (100 ms) starts the same full refresh, once per app
+  session, when the pure `needs_auto_refresh(state, snap, now)` is True:
+  snapshot missing/corrupt, `built_at` older than 26h
+  (`SNAPSHOT_STALE_HOURS`), or one of the inputs the refresh rebuilds
+  (catalog_status, live_offer_ids, live_prices, overview_metrics) is old,
+  so a fresh `built_at` can't hide old Ozon data (an old `hm_last_run`
+  alone doesn't trigger it: only the 02:00 H&M job renews it).
+  **Old inputs**: the pure `stale_inputs(snap, now)` lists every source
+  with status ok whose own stamp (`built`; `date` for `hm_last_run`,
+  date-only = end of that day) is over 26h old or missing/unparsable, e.g.
+  "catalog_status (2026-11-26 11:51)"; the tab shows them as "Old inputs
+  (over 26h): …" under "Sources not ok", and "data as of" turns the
+  warning colour.
+  **Offline rebuild** (task #229, unchanged): on open (when no full refresh
+  starts) and every 15 min it calls the pure
   `snapshot_needs_rebuild(snapshot, SNAPSHOT_INPUT_FILES, now)` (True when
   missing/corrupt, `built_at` over 1h old, or any input file such as
   `price_update_history.jsonl` modified after `built_at`; never raises) and
-  then runs the same worker-thread path as Refresh (never two runs at once),
-  status "Auto-refreshed HH:MM: account_snapshot.py ok".
-  `overview_refresh.py` (task #231, read-only) also rebuilds every input
-  first: `catalog_status.py` → `daily_report.py --overview-metrics-only`
-  (only `overview_metrics.json`: no GitHub post, Telegram or report
-  history) → `account_snapshot.py`, each step in its own subprocess
-  (timeouts 15/15/5 min, a failed step doesn't stop the next). Exit 0 iff
-  the snapshot step succeeded; one line per run in gitignored
-  `overview_refresh_history.jsonl`.
+  runs just `account_snapshot.py` on the same worker-thread path (never two
+  runs at once), status "Auto-refreshed HH:MM: account_snapshot.py ok".
 - **Daily tasks**: `task_status.py` → `schtasks /query /fo CSV /v` +
   `daily_run_status.json` + the run-history files. One scrollable card per
   scheduled task (display names: "MS stock update", "H&M stock update",
@@ -299,8 +323,9 @@ tkinter window with three tabs:
   pool size.
 
 The app is read-only toward Ozon: only `/v4/product/info/limit`, plus the
-read-only `catalog_status.py` / `category_inventory.py` snapshots, and the
-upload only runs as `--dry-run`. **"Available" up to date** (task #202): the
+read-only `catalog_status.py` / `category_inventory.py` snapshots and
+`overview_refresh.py` (Overview Refresh), and the upload only runs as
+`--dry-run`. **"Available" up to date** (task #202): the
 New Product Adding tab's Available leaves out what is on Ozon now, from
 `catalog_live_offer_ids.json` + today's `new_items_submitted.json`. Since
 the 10:00 `catalog_status.py` job is retired, that file is saved by the 03:00
