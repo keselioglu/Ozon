@@ -14,6 +14,8 @@ def _no_created_check_paging(monkeypatch):
     except Exception:
         return
     monkeypatch.setattr(daily_price_update, "fetch_not_created_offer_ids", lambda: set())
+    # H&M ladder start reads created_at via /v3/product/info/list; unknown dates -> fresh clock
+    monkeypatch.setattr(daily_price_update, "fetch_created_dates", lambda offer_ids: {})
 
 
 @pytest.fixture(autouse=True)

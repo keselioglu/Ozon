@@ -251,7 +251,8 @@ tkinter window with three tabs:
   snapshot's `notes` for it, e.g. "H&M: prices not pushed in the last 24h ·
   Other: no price run" (H&M price is counted from the H&M part of the price
   run, see step 15; H&M prices are pushed daily since 2026-12-03 (task #234), so a 0
-  now means a real problem: an H&M freshness skip or `--exclude-hm`). Products, articles,
+  now means a real problem: an H&M skip (freshness, or a failed creation-date read on
+  H&M's ladder start) or `--exclude-hm`). Products, articles,
   unparsed, sizes and catalog freshness are no longer shown (snapshot v2).
   **Refresh** (task #232) runs `overview_refresh.py` (task #231, read-only
   toward Ozon; app timeout 40 min, worker thread, status "Refreshing from
@@ -647,8 +648,24 @@ from the product pages it already opens, and appended to
 `hm_price_history.jsonl` (same row shape as `price_history.jsonl`; no second
 crawl). Freshness is checked **per brand**: a brand with too few of today's
 costs is skipped (logged, `skipped_brands`) and the other brand still runs;
-M&S skipped → exit 3, an H&M-only skip → exit 0. H&M ladder entries always
-start a fresh 14-day clock: the one-time backdated seeding is M&S only. H&M
+M&S skipped → exit 3, an H&M-only skip → exit 0. **H&M follows every M&S
+price rule, including the start** (owner 2026-12-02, task #234: cost incl.
+sale price at the live rate, 4× once, the 14-in-stock-day ladder, cost / 0.48
+limit, old_price, daily push, 80% freshness, $60 warehouse rule). On H&M's
+ladder start (no H&M offer in `price_ladder_state.json` yet) each H&M offer
+entering the ladder gets the start M&S got on 2026-11-23, by how long it has
+been on Ozon (`created_at` from `/v3/product/info/list`, flat response,
+read-only, ≤100 offer_ids per call, only that day and only for those offers;
+`hm_start_entry`): live 14+ days → exactly the M&S seeding entry
+(`stage_since` = today − 14, `in_stock_days` 13, `backdated` true), so in
+stock and unsold it drops to 3× on the next run; live 1-13 days →
+`stage_since` = its creation date, `in_stock_days` = days since creation
+(`backdated` true); created today or unknown → fresh clock. The plan prints
+"H&M start: N backdated 14 days (live 14+ days), M counted from their upload
+day, K fresh" and the history line adds `by_brand["H&M"]["ladder_start"]`
+that day. A failed creation-date read skips H&M that day (`skipped_brands`,
+exit 0), so the start is retried. Once H&M entries exist, new H&M offers
+start a fresh clock, exactly like new M&S uploads; M&S is unchanged. H&M
 is planned and printed in every run, and since the owner's approval on
 2026-12-02 (task #234) `--apply` pushes it **by default**, so the scheduled
 job (`run_price_update.bat`, no flag) pushes M&S and H&M from the 05:00 run

@@ -38,6 +38,8 @@ def test_only_comments_change_and_idempotent(tmp_path):
         rem = [ln for ln in after.splitlines() if ln.lstrip().upper().startswith("REM")]
         assert any("--exclude-hm" in ln for ln in rem)
         assert any("H&M prices are pushed" in ln for ln in rem)
+        assert any("including the start" in ln for ln in rem)       # H&M ladder start = M&S start
+        assert not any("never backdated" in ln for ln in rem)
         assert not any("NOT pushed" in ln or "--include-hm" in ln for ln in rem)
         assert "%PY% -u daily_price_update.py --apply >> %LOG% 2>&1" in mod.commands(after)
         assert not any("--include-hm" in ln or "--exclude-hm" in ln for ln in mod.commands(after))

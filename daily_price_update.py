@@ -35,8 +35,21 @@ ONE-TIME START (2026-11-23): on the very first run (empty ladder file) every
 live M&S product gets 4x AND a clock backdated 14 days, because they have been
 live for a long time. So on the second run, products with no order in the last
 14 days that are in stock drop straight to -25%. Products uploaded later start
-a normal, fresh 14-day clock. H&M is NEVER backdated: every H&M entry starts a
-fresh 14-day clock, even when the ladder file is empty.
+a normal, fresh 14-day clock.
+
+H&M START (owner 2026-12-02, task #234: every price rule the same as M&S,
+including the start). On H&M's ladder start (no H&M offer in the ladder file
+yet) each H&M offer entering the ladder gets the start M&S got, by how long it
+has been on Ozon (created_at from /v3/product/info/list, read-only, only that
+day and only for those offers; see hm_start_entry):
+  * live 14+ days -> exactly the M&S seeding entry (backdated 14 days, 13
+    in-stock days), so in stock and unsold it drops to -25% on the next run;
+  * live 1-13 days -> clock counted from its upload day (stage_since = creation
+    date, in_stock_days = days since creation), as if on the ladder since upload;
+  * created today, or creation date unknown -> fresh clock.
+A failed creation-date read skips H&M that day (skipped_brands), so the start is
+retried the next day. Once H&M entries exist, new H&M offers start a fresh clock,
+exactly like new M&S uploads.
 
 H&M APPLY: H&M is always planned and printed (dry run and apply). Since the
 owner's approval on 2026-12-02 (task #234), --apply pushes it by default (sent
@@ -96,6 +109,8 @@ BRANDS = ("M&S", "H&M")
 COST_LABEL = {"M&S": "M&S price", "H&M": "H&M cost"}
 LADDER_COUNTERS = ("new_at_4x", "drop_to_3x", "drop_to_2_7x", "drop_to_2_43x", "sold_clock_reset",
                    "waiting", "held_at_campaign_limit", "skipped_non_usd", "skipped_no_cost")
+START_KINDS = ("backdated_14", "from_upload", "fresh")   # H&M ladder start, see hm_start_entry
+INFO_BATCH = 100                       # offer_ids per /v3/product/info/list call (H&M start read)
 
 
 def floor_price(cost_usd):
@@ -120,6 +135,61 @@ def step(entry, today, in_stock, last_sale):
         e.update(stage=e["stage"] + 1, stage_since=today, in_stock_days=0)
         return e, "drop"
     return e, None
+
+
+def created_day(value):
+    """Local calendar day of an Ozon created_at stamp ("2023-10-16T08:12:34.123Z", or a bare
+    "YYYY-MM-DD"); None when missing or unparsable. Pure."""
+    s = str(value or "").strip()
+    if not s:
+        return None
+    try:
+        t = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            return date.fromisoformat(s[:10])
+        except ValueError:
+            return None
+    return (t.astimezone() if t.tzinfo else t).date()
+
+
+def hm_start_entry(first_price, today, created):
+    """Ladder entry of an H&M offer entering on H&M's ladder start (owner 2026-12-02: the
+    start M&S got, by how long the offer has been on Ozon). created = its Ozon created_at,
+    or None when unknown. Returns (entry, kind), kind one of START_KINDS. Pure."""
+    t = date.fromisoformat(today)
+    c = created_day(created)
+    age = (t - c).days if c else 0
+    if age >= STEP_DAYS:
+        # live 14+ days: exactly the M&S seeding entry (see plan_brand)
+        return ({"first_price": first_price, "first_date": today, "stage": 0,
+                 "stage_since": (t - timedelta(days=STEP_DAYS)).isoformat(),
+                 "in_stock_days": STEP_DAYS - 1, "counted_on": today, "backdated": True,
+                 "brand": "H&M"}, "backdated_14")
+    if age >= 1:
+        # live 1-13 days: clock counted from its upload day, as if on the ladder since then
+        return ({"first_price": first_price, "first_date": today, "stage": 0,
+                 "stage_since": c.isoformat(), "in_stock_days": age, "counted_on": today,
+                 "backdated": True, "brand": "H&M"}, "from_upload")
+    # created today, or creation date unknown: fresh clock
+    return ({"first_price": first_price, "first_date": today, "stage": 0, "stage_since": today,
+             "in_stock_days": 0, "counted_on": today, "brand": "H&M"}, "fresh")
+
+
+def fetch_created_dates(offer_ids):
+    """offer_id -> Ozon created_at, read-only via /v3/product/info/list (the response is FLAT:
+    `items` at the top level, not under "result"), <= INFO_BATCH offer_ids per call. Offers
+    Ozon doesn't return, or without a created_at, are left out (unknown -> fresh clock).
+    A failed call raises."""
+    ids = list(dict.fromkeys(offer_ids))
+    wanted, out = set(ids), {}
+    for i in range(0, len(ids), INFO_BATCH):
+        r = call("/v3/product/info/list", {"offer_id": ids[i:i + INFO_BATCH]})
+        for item in (r or {}).get("items") or []:
+            oid, created = item.get("offer_id"), item.get("created_at")
+            if oid in wanted and created:
+                out[oid] = created
+    return out
 
 
 def brand_of(offer_id):
@@ -226,11 +296,14 @@ def _push(updates):
     return ok, failed, failed_ids
 
 
-def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, show=0):
+def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, show=0, created=None):
     """Ladder plan for one brand's live offers. Returns a dict with the counters,
-    the Ozon payloads, the pending ladder entries, change flags and example rows."""
+    the Ozon payloads, the pending ladder entries, change flags and example rows.
+    created: offer_id -> Ozon created_at on H&M's ladder start (H&M only, see
+    hm_start_entry), else None; "start" then counts the START_KINDS (else None)."""
     drop_keys = {1: "drop_to_3x", 2: "drop_to_2_7x", 3: "drop_to_2_43x"}
     s = {k: 0 for k in LADDER_COUNTERS}
+    start = {k: 0 for k in START_KINDS} if created is not None and brand == "H&M" else None
     updates, pending, examples, rows = [], {}, [], []
     changed = {}  # offer_id -> (price_changed, limit_changed) vs. Ozon's current values; metrics only
     for item in live:
@@ -252,11 +325,15 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
                 # live for a long time, so the very first run backdates the clock 14 days
                 # with 13 in-stock days already counted. Next day: no order in the last
                 # 14 days + in stock -> straight to -25%; an order -> clock restarts.
-                # M&S only: H&M entries always start a fresh clock.
+                # M&S only: H&M gets its own start below (hm_start_entry).
                 entry = {"first_price": first, "first_date": today, "stage": 0,
                          "stage_since": (date.today() - timedelta(days=STEP_DAYS)).isoformat(),
                          "in_stock_days": STEP_DAYS - 1, "counted_on": today, "backdated": True,
                          "brand": brand}
+            elif start is not None:
+                # H&M's ladder start (owner 2026-12-02): the start M&S got, by age on Ozon.
+                entry, kind = hm_start_entry(first, today, created.get(oid))
+                start[kind] += 1
             else:
                 entry = {"first_price": first, "first_date": today, "stage": 0, "stage_since": today,
                          "in_stock_days": 0, "counted_on": today, "brand": brand}
@@ -294,13 +371,17 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
         if len(rows) < max(show, 0):
             rows.append(row)
     return {"s": s, "updates": updates, "pending": pending, "changed": changed,
-            "examples": examples, "rows": rows}
+            "examples": examples, "rows": rows, "start": start}
 
 
 def print_plan(brand, bp, show_rows=False):
     s = bp["s"]
     print("Ladder:")
     print(f"  new at 4x cost        {s['new_at_4x']:,}")
+    st = bp.get("start")
+    if st is not None:
+        print(f"  {brand} start: {st['backdated_14']:,} backdated 14 days (live 14+ days), "
+              f"{st['from_upload']:,} counted from their upload day, {st['fresh']:,} fresh")
     print(f"  dropped -25% (3x)     {s['drop_to_3x']:,}")
     print(f"  dropped -10% (2.7x)   {s['drop_to_2_7x']:,}")
     print(f"  dropped -10% (2.43x)  {s['drop_to_2_43x']:,}")
@@ -397,13 +478,30 @@ def main():
     print(f"{len(ladder):,} product(s) already on the price ladder."
           + (" First run: M&S clocks backdated 14 days, so unsold M&S products drop 25% tomorrow."
              if seeding and "M&S" in active else ""))
+    # H&M ladder start (owner 2026-12-02): no H&M offer on the ladder yet -> the H&M offers
+    # entering today get the start M&S got, by how long they have been on Ozon (plan_brand).
+    created = None
+    if "H&M" in active and live["H&M"] and not any(brand_of(o) == "H&M" for o in ladder):
+        entering = [i["offer_id"] for i in with_cost["H&M"] if i["offer_id"] not in ladder
+                    and i.get("price", {}).get("currency_code") == "USD"]
+        print(f"H&M ladder start (no H&M offer on the ladder yet): reading the Ozon creation date "
+              f"of {len(entering):,} H&M offer(s)...")
+        try:
+            created = fetch_created_dates(entering) if entering else {}
+        except Exception as e:  # a failed read must not stop M&S; the start is retried tomorrow
+            skipped_brands["H&M"] = f"could not read the H&M creation dates for the H&M ladder start ({e})"
+            print(f"SKIP H&M: {skipped_brands['H&M']} — H&M prices not changed")
+            active = [b for b in BRANDS if b not in skipped_brands]
+        else:
+            print(f"{len(created):,} of them with a creation date.")
     print("Reading Ozon stock and the last {} days of orders...".format(SALES_LOOKBACK_DAYS))
     stock = get_real_stock([i["offer_id"] for b in active for i in with_cost[b] if i["offer_id"] in ladder])
     sales = last_sale_dates()
     print(f"{len(sales):,} offer_id(s) ordered in that window.")
 
     plan = {b: plan_brand(b, live[b], costs[b], rate, ladder, seeding, stock, sales, today,
-                          show=args.show if b == "H&M" else 0) for b in active}
+                          show=args.show if b == "H&M" else 0,
+                          created=created if b == "H&M" else None) for b in active}
     for b in BRANDS:
         if b in skipped_brands:
             print(f"\n== {b} ==\nSKIPPED: {skipped_brands[b]} — {b} prices not changed")
@@ -442,6 +540,8 @@ def main():
                        "price_changed_ok": sum(1 for o, (pc, _) in changed.items() if pc and o not in failed_ids),
                        "limit_changed_ok": sum(1 for o, (_, lc) in changed.items() if lc and o not in failed_ids),
                        **plan[b]["s"]}
+        if plan[b].get("start") is not None:
+            by_brand[b]["ladder_start"] = dict(plan[b]["start"])   # additive: H&M start day only (planned counts)
     with open(LADDER_FILE, "w", encoding="utf-8") as f:
         json.dump(ladder, f)
     with open(STATE_FILE, "w", encoding="utf-8") as f:
