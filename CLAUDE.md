@@ -850,6 +850,18 @@ duplicate check.
 - `/v1/description-category/attribute/values` needs `last_value_id`-based
   pagination (`limit` max 200) — a big `limit` value alone 404s with a
   confusing "dictionary not found" error.
+- Ozon sometimes **resets connections** (`ConnectionResetError` / WinError
+  10054, "Connection aborted.") for about 30-45 s, seen around 05:00 on 5 of
+  10 price-job days (2026-11-25..12-03). So `ozon_client.call` retries
+  network errors and HTTP 429/5xx 7 times over about 2 minutes
+  (`RETRY_DELAYS_S` = 2/5/10/20/30/60 s, no wait after the last attempt) and
+  notes each retry on stderr (`! Ozon <path> attempt N/7 failed (...),
+  retrying in Ns`, never the credentials); other 4xx still raise at once, and
+  the final error is still `Failed after N attempts calling <path>: <error>`.
+  An explicit `retries=N` means N attempts. Before task #245 it had 3 attempts
+  about 6 s apart, so `refresh_prices.py` crashed with a traceback, M&S prices
+  were skipped (exit 3) and the `log-price` check failed. Tests patch
+  `ozon_client._sleep`, never sleep for real.
 
 ## Environment
 
