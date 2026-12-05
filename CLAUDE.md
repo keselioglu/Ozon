@@ -45,6 +45,21 @@ Rules shared by the jobs (2026-11-30):
 - **One user of the H&M Chrome at a time** (`hm_chrome_lock.py`, `hm_chrome.lock`): the H&M stock
   job and the H&M part of new products wait for each other (90 min max; dead/3 h old locks are
   taken over). After a power cut, Task Scheduler starts all missed jobs at once; this keeps them apart.
+- **H&M reads recover from a temporary block** (task #326, Dev Manager #328, `refresh_hm_stock.py`). On
+  2026-12-05 at 02:00 H&M (Akamai) answered the first 234 product pages in a row with "page 200 no
+  __NEXT_DATA__", then read fine again; nothing re-read the failed ones, so 235 of 862 products (27%)
+  failed → ABORT (> 20%, exit 2, no stock pushed) → H&M cost captured for only 63% of offers → the
+  05:00 price job skipped H&M (80% freshness rule) → the Overview's H&M price up to date was 0. Now
+  `read_products()` re-warms the session on the H&M home page (`warm_up()`, wait `REWARM_WAIT_MS` 30 s,
+  never raises) after `REWARM_AFTER_FAILS` (10) failed products in a row, at most `MAX_REWARMS` (5)
+  times per run; then, if any product failed, a retry pass re-warms once more and re-reads each failed
+  product once (`read_product()`, same rules as before; products read fine are never re-read). The retry
+  pass stops after `RETRY_STOP_AFTER_FAILS` (20) failures in a row ("retry pass stopped: H&M still not
+  readable") and ends with "Retry pass: M of N read on the second try.". A page without __NEXT_DATA__
+  now logs its `<title>` ("page 200 no __NEXT_DATA__ (title: ...)"). The 20% abort
+  (`MAX_READ_FAIL_SHARE`, counted on the final results) and the price job's 80% H&M cost freshness rule
+  are unchanged. The history line adds `read_rewarms` (all re-warms, the retry pass's included),
+  `read_retried`, `read_recovered`; no key renamed or removed.
 - **Card errors are fixed daily** (`fix_product_errors.py`, owner rules 2026-12-01, Dev Manager #190).
   Only offers Ozon shows as "Не продаётся" with an ERROR_LEVEL_ERROR code; "Убран из продажи"
   (taken off sale on purpose) is never touched. **First rule** (owner task #236, task #240): an

@@ -29,6 +29,14 @@ and --apply alike (recording a cost is read-only toward Ozon). No usable price -
 Safety: dry run by default (--apply pushes). Products whose page/availability
 could not be read are left untouched; if more than 20% of products fail to read
 (e.g. H&M blocked us), nothing is pushed at all.
+Before that 20% rule is applied, the job tries to recover from a temporary block (task #326;
+on 2026-12-05 H&M served "page 200 no __NEXT_DATA__" for the first 234 products in a row, then
+read fine): after REWARM_AFTER_FAILS (10) failed products in a row it re-warms the session on the
+H&M home page and waits REWARM_WAIT_MS (30 s), at most MAX_REWARMS (5) times; then a retry pass
+re-warms once more and re-reads every product that failed, once (products read fine are never
+re-read). The retry pass stops after RETRY_STOP_AFTER_FAILS (20) failures in a row ("retry pass
+stopped: H&M still not readable"). The 20% rule then counts the final results; the history line
+adds read_rewarms / read_retried / read_recovered.
 """
 import argparse
 import json
@@ -60,6 +68,15 @@ HISTORY_FILE = "hm_stock_update_history.jsonl"
 DETAIL_FILE = "hm_stock_last_run.json"
 ARCHIVE_LOG = "archived_hm_gone.jsonl"
 PAUSE = 0.8
+HM_HOME = "https://www2.hm.com/tr_tr/index.html"
+# Recovery from a temporary H&M block (task #326), applied before MAX_READ_FAIL_SHARE.
+REWARM_AFTER_FAILS = 10       # failed products in a row -> re-warm on the home page
+REWARM_WAIT_MS = 30000        # wait on the home page after a re-warm
+MAX_REWARMS = 5               # re-warms in the first pass, per run
+RETRY_STOP_AFTER_FAILS = 20   # retry pass gives up after this many failures in a row
+
+# Stats of the last read_hm() run for main()'s history line: {rewarms, retried, recovered}.
+READ_STATS = {}
 
 
 # Live H&M offers that Ozon never created (sku 0): skipped, counted in the summary.
@@ -134,7 +151,11 @@ JS_PAGE = """async (article) => {
   if (r.redirected && !r.url.includes('productpage.')) return {status: 404, redirect: r.url};
   const html = await r.text();
   const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\\s\\S]*?)<\\/script>/);
-  if (!m) return {status: r.status, error: 'no __NEXT_DATA__'};
+  if (!m) {
+    // diagnosis (task #326): a block/challenge page usually has its own <title>
+    const t = html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);
+    return {status: r.status, error: 'no __NEXT_DATA__', title: t ? t[1].trim().slice(0, 80) : ''};
+  }
   try {
     const v = JSON.parse(m[1]).props.pageProps.productPageProps.aemData.productArticleDetails.variations || {};
     const out = {}, prices = {};
@@ -163,10 +184,128 @@ def clean_price(value):
     return value if 0 < value < float("inf") else None
 
 
+def page_error_text(pg):
+    """Error text for a product page that wasn't readable, e.g. "page 403" or
+    "page 200 no __NEXT_DATA__ (title: Access Denied)"."""
+    text = f"page {pg.get('status')} {pg.get('error', '')}".strip()
+    title = " ".join(str(pg.get("title") or "").split())[:80]
+    return f"{text} (title: {title})" if title else text
+
+
+def read_product(page, pn, arts, sleep=time.sleep):
+    """Read one H&M product (7-digit pn, its 10-digit colour articles) in the warmed-up page ->
+    {"sizes": {article: {name: code}}, "prices": {article: TRY|None}, "avail": set, "few": set}
+    (+ "gone": True when H&M removed it) or {"error": ...}. Never raises."""
+    res = {"sizes": {}, "prices": {}, "avail": set(), "few": set()}
+    try:
+        for art in arts:  # a delisted colour redirects; another colour may still have the page
+            pg = page.evaluate(JS_PAGE, art)
+            if pg["status"] != 404:
+                break
+            sleep(PAUSE)
+        if pg["status"] == 404:
+            res["gone"] = True
+        elif pg["status"] != 200 or "error" in pg:
+            res = {"error": page_error_text(pg)}
+        else:
+            res["sizes"] = {a: {norm_size(n): c for c, n in s} for a, s in pg["variations"].items()}
+            res["prices"] = {a: clean_price(v) for a, v in (pg.get("prices") or {}).items()}
+        if "error" not in res:
+            av = page.evaluate(JS_AVAIL, pn)
+            if av["status"] == 404 and res.get("gone"):
+                pass
+            elif av["status"] != 200:
+                res = {"error": f"availability {av['status']}"}
+            else:
+                res["avail"] = set(av["body"].get("availability") or [])
+                res["few"] = set(av["body"].get("fewPieceLeft") or [])
+                # page gone but H&M's stock feed still lists sizes for our articles -> don't guess
+                if res.get("gone") and any(c[:10] in arts for c in res["avail"]):
+                    res = {"error": "page gone but stock feed lists sizes"}
+    except Exception as e:
+        res = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
+    return res
+
+
+def warm_up(page, wait_ms, log=print):
+    """Open the H&M home page and wait wait_ms there (lets H&M/Akamai re-trust the session).
+    -> True, or False when it failed (logged). Never raises."""
+    try:
+        page.goto(HM_HOME, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(wait_ms)
+        return True
+    except Exception as e:
+        log(f"  H&M: home-page warm-up failed: {type(e).__name__}: {str(e)[:120]}")
+        return False
+
+
+def _result_text(res):
+    return res.get("error") or ("gone" if res.get("gone") else "ok")
+
+
+def read_products(page, products, sleep=time.sleep, log=print):
+    """Read every product ({7-digit: [10-digit articles]}) in sorted order -> (out, stats).
+    out is read_hm()'s result; stats = {"rewarms", "retried", "recovered"} (task #326):
+    - first pass: after REWARM_AFTER_FAILS failed products in a row, re-warm on the home page
+      (REWARM_WAIT_MS), at most MAX_REWARMS times;
+    - retry pass: if any product failed, re-warm once more and re-read each failed product once;
+      a read without an error replaces the old result, a failed one keeps its new error. Stops
+      after RETRY_STOP_AFTER_FAILS failures in a row. Products read fine are never re-read.
+    stats["rewarms"] counts every re-warm (first pass + the one before the retry pass)."""
+    out = {}
+    stats = {"rewarms": 0, "retried": 0, "recovered": 0}
+    items = sorted(products.items())
+    first_pass_rewarms = streak = 0
+    for i, (pn, arts) in enumerate(items, 1):
+        res = read_product(page, pn, arts, sleep=sleep)
+        out[pn] = res
+        if i % 25 == 0 or "error" in res:
+            log(f"  [{i}/{len(products)}] {pn}: {_result_text(res)}")
+        sleep(PAUSE)
+        if "error" not in res:
+            streak = 0
+            continue
+        streak += 1
+        if streak >= REWARM_AFTER_FAILS and first_pass_rewarms < MAX_REWARMS:
+            first_pass_rewarms += 1
+            stats["rewarms"] += 1
+            log(f"  H&M: {streak} reads failed in a row - re-warming on the home page "
+                f"({first_pass_rewarms}/{MAX_REWARMS})")
+            warm_up(page, REWARM_WAIT_MS, log=log)
+            streak = 0
+
+    failed = [pn for pn, _ in items if "error" in out[pn]]
+    if not failed:
+        return out, stats
+    log(f"Retry pass: re-reading {len(failed)} failed H&M product(s)...")
+    stats["rewarms"] += 1
+    warm_up(page, REWARM_WAIT_MS, log=log)
+    streak = 0
+    for j, pn in enumerate(failed, 1):
+        res = read_product(page, pn, products[pn], sleep=sleep)
+        stats["retried"] += 1
+        out[pn] = res
+        if "error" in res:
+            streak += 1
+        else:
+            stats["recovered"] += 1
+            streak = 0
+        if j % 25 == 0 or "error" in res:
+            log(f"  retry [{j}/{len(failed)}] {pn}: {_result_text(res)}")
+        sleep(PAUSE)
+        if streak >= RETRY_STOP_AFTER_FAILS and j < len(failed):
+            log(f"  retry pass stopped: H&M still not readable ({streak} failed in a row; "
+                f"{len(failed) - j} product(s) not retried)")
+            break
+    log(f"Retry pass: {stats['recovered']} of {len(failed)} read on the second try.")
+    return out, stats
+
+
 def read_hm(products):
     """products: {7-digit: [10-digit articles]} ->
     {7-digit: {"sizes": {article: {name: code}}, "prices": {article: TRY|None}, "avail": set, "few": set}
-     | {"error": ...}}"""
+     | {"error": ...}}. The re-warm / retry stats go to READ_STATS (task #326)."""
+    READ_STATS.clear()
     from playwright.sync_api import sync_playwright
     import hm_chrome_lock
     PROFILE.mkdir(exist_ok=True)
@@ -189,41 +328,10 @@ def read_hm(products):
         with sync_playwright() as p:
             b = p.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}")
             page = b.contexts[0].pages[0]
-            page.goto("https://www2.hm.com/tr_tr/index.html", wait_until="domcontentloaded", timeout=60000)
+            page.goto(HM_HOME, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(5000)
-            for i, (pn, arts) in enumerate(sorted(products.items()), 1):
-                res = {"sizes": {}, "prices": {}, "avail": set(), "few": set()}
-                try:
-                    for art in arts:  # a delisted colour redirects; another colour may still have the page
-                        pg = page.evaluate(JS_PAGE, art)
-                        if pg["status"] != 404:
-                            break
-                        time.sleep(PAUSE)
-                    if pg["status"] == 404:
-                        res["gone"] = True
-                    elif pg["status"] != 200 or "error" in pg:
-                        res = {"error": f"page {pg['status']} {pg.get('error', '')}".strip()}
-                    else:
-                        res["sizes"] = {a: {norm_size(n): c for c, n in s} for a, s in pg["variations"].items()}
-                        res["prices"] = {a: clean_price(v) for a, v in (pg.get("prices") or {}).items()}
-                    if "error" not in res:
-                        av = page.evaluate(JS_AVAIL, pn)
-                        if av["status"] == 404 and res.get("gone"):
-                            pass
-                        elif av["status"] != 200:
-                            res = {"error": f"availability {av['status']}"}
-                        else:
-                            res["avail"] = set(av["body"].get("availability") or [])
-                            res["few"] = set(av["body"].get("fewPieceLeft") or [])
-                            # page gone but H&M's stock feed still lists sizes for our articles -> don't guess
-                            if res.get("gone") and any(c[:10] in arts for c in res["avail"]):
-                                res = {"error": "page gone but stock feed lists sizes"}
-                except Exception as e:
-                    res = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
-                out[pn] = res
-                if i % 25 == 0 or "error" in res:
-                    print(f"  [{i}/{len(products)}] {pn}: {res.get('error') or ('gone' if res.get('gone') else 'ok')}")
-                time.sleep(PAUSE)
+            out, stats = read_products(page, products)
+            READ_STATS.update(stats)
             b.close()
     finally:
         proc.terminate()
@@ -311,7 +419,10 @@ def main():
 
     info = read_hm(products)
     failed = [pn for pn, r in info.items() if "error" in r]
-    print(f"Read {len(info) - len(failed):,} of {len(info):,} H&M product(s); {len(failed)} failed.")
+    print(f"Read {len(info) - len(failed):,} of {len(info):,} H&M product(s); {len(failed)} failed."
+          + (f" (after {READ_STATS.get('rewarms', 0)} re-warm(s) and a retry pass:"
+             f" {READ_STATS.get('recovered', 0)} of {READ_STATS.get('retried', 0)} re-read ok)"
+             if READ_STATS.get("retried") else ""))
 
     cost_rows = hm_cost_rows(parsed, info, datetime.now().strftime("%Y-%m-%d"))
     try:
@@ -371,7 +482,10 @@ def main():
                "push_rows_ok": ok, "push_rows_failed": bad, "products_push_failed": len(FAILED_OFFER_IDS),
                "stock_changed": changed, "archived_gone": archived, "archive_refused": len(archive_blocked),
                "hm_cost_captured": len(cost_rows), "hm_cost_share": cost_share,
-               "examples": examples}
+               "examples": examples,
+               # task #326, additive: re-warms and the retry pass of failed reads
+               "read_rewarms": READ_STATS.get("rewarms", 0), "read_retried": READ_STATS.get("retried", 0),
+               "read_recovered": READ_STATS.get("recovered", 0)}
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(summary) + "\n")
     print("Done.", json.dumps(summary))
