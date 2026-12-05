@@ -41,6 +41,11 @@ adds read_rewarms / read_retried / read_recovered.
 hm_stock_last_run.json (DETAIL_FILE, task #329): {date, decisions, read_failed_products, apply, pushed}.
 It is written before the ABORT / dry-run return with pushed false, and again with pushed true once the
 --apply push step has run; account_snapshot.py counts H&M stock up to date only when pushed isn't false.
+
+Task #327 (same incident): a page without __NEXT_DATA__ also names its size ("page 200 no
+__NEXT_DATA__ (title: Access Denied, 1234 bytes)"), a read error always stays on one log line,
+and the history line also carries products_retried / products_recovered_on_retry (= read_retried
+/ read_recovered) and block_pauses (the first pass's re-warms, without the retry pass's).
 """
 import argparse
 import json
@@ -158,7 +163,8 @@ JS_PAGE = """async (article) => {
   if (!m) {
     // diagnosis (task #326): a block/challenge page usually has its own <title>
     const t = html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);
-    return {status: r.status, error: 'no __NEXT_DATA__', title: t ? t[1].trim().slice(0, 80) : ''};
+    return {status: r.status, error: 'no __NEXT_DATA__', title: t ? t[1].trim().slice(0, 80) : '',
+            size: html.length};
   }
   try {
     const v = JSON.parse(m[1]).props.pageProps.productPageProps.aemData.productArticleDetails.variations || {};
@@ -188,12 +194,25 @@ def clean_price(value):
     return value if 0 < value < float("inf") else None
 
 
+def one_line(text, limit=120):
+    """First non-empty line of text, stripped and cut to limit chars (task #327: a Playwright
+    AbortError once spilled its JS stack over 3 log lines)."""
+    for line in str(text if text is not None else "").splitlines():
+        if line.strip():
+            return line.strip()[:limit]
+    return ""
+
+
 def page_error_text(pg):
     """Error text for a product page that wasn't readable, e.g. "page 403" or
-    "page 200 no __NEXT_DATA__ (title: Access Denied)"."""
-    text = f"page {pg.get('status')} {pg.get('error', '')}".strip()
+    "page 200 no __NEXT_DATA__ (title: Access Denied, 1234 bytes)" (size: task #327)."""
+    text = one_line(f"page {pg.get('status')} {pg.get('error', '')}", 200)
     title = " ".join(str(pg.get("title") or "").split())[:80]
-    return f"{text} (title: {title})" if title else text
+    size = pg.get("size")
+    bits = [f"title: {title}"] if title else []
+    if isinstance(size, int) and not isinstance(size, bool) and size >= 0:
+        bits.append(f"{size} bytes")
+    return f"{text} ({', '.join(bits)})" if bits else text
 
 
 def read_product(page, pn, arts, sleep=time.sleep):
@@ -227,7 +246,7 @@ def read_product(page, pn, arts, sleep=time.sleep):
                 if res.get("gone") and any(c[:10] in arts for c in res["avail"]):
                     res = {"error": "page gone but stock feed lists sizes"}
     except Exception as e:
-        res = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
+        res = {"error": f"{type(e).__name__}: {one_line(e)}"}
     return res
 
 
@@ -239,7 +258,7 @@ def warm_up(page, wait_ms, log=print):
         page.wait_for_timeout(wait_ms)
         return True
     except Exception as e:
-        log(f"  H&M: home-page warm-up failed: {type(e).__name__}: {str(e)[:120]}")
+        log(f"  H&M: home-page warm-up failed: {type(e).__name__}: {one_line(e)}")
         return False
 
 
@@ -303,6 +322,21 @@ def read_products(page, products, sleep=time.sleep, log=print):
             break
     log(f"Retry pass: {stats['recovered']} of {len(failed)} read on the second try.")
     return out, stats
+
+
+def block_retry_counts(stats):
+    """read_products() stats -> the task #327 history keys (added next to read_*):
+    products_retried (= retried), products_recovered_on_retry (= recovered) and block_pauses
+    (the first pass's block re-warms: rewarms without the one before the retry pass, which runs
+    whenever a product was retried). Never raises; missing/bad values count as 0."""
+    def num(key):
+        try:
+            return max(0, int((stats or {}).get(key) or 0))
+        except (TypeError, ValueError, AttributeError):
+            return 0
+    retried = num("retried")
+    return {"products_retried": retried, "products_recovered_on_retry": num("recovered"),
+            "block_pauses": max(0, num("rewarms") - (1 if retried else 0))}
 
 
 def read_hm(products):
@@ -508,6 +542,7 @@ def main():
                # task #326, additive: re-warms and the retry pass of failed reads
                "read_rewarms": READ_STATS.get("rewarms", 0), "read_retried": READ_STATS.get("retried", 0),
                "read_recovered": READ_STATS.get("recovered", 0)}
+    summary.update(block_retry_counts(READ_STATS))  # task #327, additive
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(summary) + "\n")
     print("Done.", json.dumps(summary))

@@ -59,7 +59,15 @@ Rules shared by the jobs (2026-11-30):
   now logs its `<title>` ("page 200 no __NEXT_DATA__ (title: ...)"). The 20% abort
   (`MAX_READ_FAIL_SHARE`, counted on the final results) and the price job's 80% H&M cost freshness rule
   are unchanged. The history line adds `read_rewarms` (all re-warms, the retry pass's included),
-  `read_retried`, `read_recovered`; no key renamed or removed.
+  `read_retried`, `read_recovered`; no key renamed or removed. Task #327 (same incident, on top of
+  #328): the no-__NEXT_DATA__ error also names the page size ("page 200 no __NEXT_DATA__ (title:
+  Access Denied, 1234 bytes)"), a read or warm-up error always stays on one log line (`one_line()`;
+  a Playwright AbortError once spilled its JS stack over 3 lines), and the history line also adds
+  `products_retried` (= `read_retried`), `products_recovered_on_retry` (= `read_recovered`) and
+  `block_pauses` (first-pass block re-warms only, `block_retry_counts()`). `run_hm_stock_update.bat`
+  now writes `Starting H^&M stock refresh` (the bare `&` split the command, so the start line never
+  reached the log; it now shows when the job really started, lock wait included). A block that
+  outlasts the re-warms and the retry pass still aborts and fails `log-hm-stock`, as it should.
 - **Card errors are fixed daily** (`fix_product_errors.py`, owner rules 2026-12-01, Dev Manager #190).
   Only offers Ozon shows as "Не продаётся" with an ERROR_LEVEL_ERROR code; "Убран из продажи"
   (taken off sale on purpose) is never touched. **First rule** (owner task #236, task #240): an

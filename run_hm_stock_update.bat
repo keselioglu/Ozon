@@ -4,12 +4,13 @@ REM refresh_hm_stock.py opens a normal Chrome window (own profile), reads H&M TR
 REM pushes 5 / 1 / 0 to Ozon. Aborts without pushing if >20% of products can't be read.
 REM It also records each live H&M offer's TR cost (lowest current price, sale price if any)
 REM in hm_price_history.jsonl, read by the 05:00 daily_price_update.py run (H&M ladder).
+REM A short H&M block: it re-warms on the H&M home page, then re-reads failed products once before the 20% abort.
 cd /d "%~dp0"
 set PYTHONUTF8=1
 set PY="C:\Users\Tugberk\AppData\Local\Programs\Python\Python314\python.exe"
 for /f %%d in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd"') do set D=%%d
 set LOG=hm_stock_daily_%D%.log
 
-echo [%date% %time%] Starting H&M stock refresh >> %LOG%
+echo [%date% %time%] Starting H^&M stock refresh >> %LOG%
 %PY% -u refresh_hm_stock.py --apply >> %LOG% 2>&1
 echo [%date% %time%] Finished with exit code %errorlevel% >> %LOG%

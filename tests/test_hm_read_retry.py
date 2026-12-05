@@ -389,7 +389,9 @@ OLD_HISTORY_KEYS = {"date", "offers_live", "skipped_not_created", "products_read
                     "decisions", "routing_skipped", "push_rows_ok", "push_rows_failed",
                     "products_push_failed", "stock_changed", "archived_gone", "archive_refused",
                     "hm_cost_captured", "hm_cost_share", "examples"}
-NEW_HISTORY_KEYS = {"read_rewarms", "read_retried", "read_recovered"}
+NEW_HISTORY_KEYS = {"read_rewarms", "read_retried", "read_recovered",
+                    # task #327 (same incident), also additive
+                    "products_retried", "products_recovered_on_retry", "block_pauses"}
 
 
 def _setup_main(monkeypatch, tmp_path, n_products, page, argv):
@@ -446,6 +448,7 @@ def test_main_apply_history_keys_are_additive(monkeypatch, tmp_path, capsys):
     assert line["products_read"] == 30 and line["products_read_failed"] == 0
     assert line["stock_changed"] == 30 and line["offers_live"] == 30
     assert (line["read_rewarms"], line["read_retried"], line["read_recovered"]) == (2, 12, 12)
+    assert (line["products_retried"], line["products_recovered_on_retry"], line["block_pauses"]) == (12, 12, 1)
     out = capsys.readouterr().out
     assert "Read 30 of 30 H&M product(s); 0 failed." in out and "Done." in out
 
