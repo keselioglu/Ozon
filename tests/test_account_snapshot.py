@@ -724,3 +724,64 @@ def test_used_for_offers_null_when_catalog_status_missing():
     s = _build(cs=None)
     assert s["sources"]["catalog_status"]["used_for_offers"] is None
     assert "offers" not in s["notes"]
+
+
+# ---------------------------------------------------------------- task #329: H&M run that pushed nothing
+
+HM_BOTH_LIVE = {"HM-0821677001": {"stock": 5, "why": "in_stock"},
+                "1-HM-0821677001-RED-L": {"stock": 0, "why": "sold_out"}}
+
+
+def _hm_run(**extra):
+    return dict({"date": _ago(hours=1), "decisions": dict(HM_BOTH_LIVE)}, **extra)
+
+
+@pytest.mark.parametrize("apply", [True, False])   # ABORT (--apply) and dry run alike
+def test_hm_stock_not_pushed_is_zero_with_note(apply):
+    s = _build(hm_last_run=_hm_run(apply=apply, pushed=False))
+    assert s["brands"]["H&M"]["stock_up_to_date"] == 0
+    assert s["notes"]["stock_up_to_date"]["H&M"] == snap_mod.HM_STOCK_NOT_PUSHED \
+        == "H&M stock not pushed in the latest run"
+    assert s["notes"]["stock_up_to_date"]["Other"] == snap_mod.NO_STOCK_RUN
+    assert s["up_to_date"]["runs"]["stock_hm"] == {"date": _ago(hours=1), "fresh": True, "ok": 0,
+                                                   "pushed": False}
+    assert s["total"]["stock_up_to_date"] == 4     # M&S 4 + H&M 0 + Other 0
+    assert s["brands"]["H&M"]["price_up_to_date"] == 0   # price rule untouched
+
+
+@pytest.mark.parametrize("extra,pushed", [({"apply": True, "pushed": True}, True),
+                                          ({}, None),                    # older file: no key
+                                          ({"pushed": 0}, None),         # not exactly False
+                                          ({"pushed": "false"}, None)])
+def test_hm_stock_pushed_or_key_missing_keeps_the_count(extra, pushed):
+    s = _build(hm_last_run=_hm_run(**extra))
+    assert s["brands"]["H&M"]["stock_up_to_date"] == 2
+    assert "H&M" not in s["notes"]["stock_up_to_date"]
+    assert s["up_to_date"]["runs"]["stock_hm"]["pushed"] is pushed
+    assert s["total"]["stock_up_to_date"] == 6
+
+
+def test_hm_stock_stale_still_zero_and_not_pushed_wins_over_unknown_live_ids():
+    s = _build(hm_last_run=dict(_hm_run(pushed=True), date=_ago(hours=30)))
+    assert s["brands"]["H&M"]["stock_up_to_date"] == 0
+    assert "H&M" not in s["notes"]["stock_up_to_date"]
+    s = _build(hm_last_run=dict(_hm_run(pushed=False), date=_ago(hours=30)))
+    assert s["brands"]["H&M"]["stock_up_to_date"] == 0
+    assert s["notes"]["stock_up_to_date"]["H&M"] == snap_mod.HM_STOCK_NOT_PUSHED
+    # live ids unknown: a pushed run can't be counted (null), a run that pushed nothing is 0
+    assert _build(live=MISSING_LIVE, hm_last_run=_hm_run(pushed=True))["brands"]["H&M"]["stock_up_to_date"] is None
+    assert _build(live=MISSING_LIVE, hm_last_run=_hm_run(pushed=False))["brands"]["H&M"]["stock_up_to_date"] == 0
+
+
+def test_hm_stock_not_pushed_reaches_the_overview_check_and_kpi_note():
+    import health_overview_check as hc
+    s = _build(hm_last_run=_hm_run(apply=True, pushed=False))
+    problems = hc.check_snapshot(s, NOW, rebuilt=False)
+    assert "H&M: stock up to date is 0 of 2 offers (H&M stock not pushed in the latest run)" in problems
+    s = _build(hm_last_run=_hm_run(apply=True, pushed=True))
+    assert not [p for p in hc.check_snapshot(s, NOW, rebuilt=False) if p.startswith("H&M: stock")]
+    # the Overview tab's KPI card shows it through the generic notes path
+    ui = hc.load_ui()
+    card = [c for c in ui.kpi_cards(_build(hm_last_run=_hm_run(pushed=False)))
+            if c["key"] == "stock_up_to_date"][0]
+    assert "H&M: H&M stock not pushed in the latest run" in card["note"]

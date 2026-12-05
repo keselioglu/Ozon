@@ -215,7 +215,18 @@ What the Ozon checks cover:
     note `notes.price_up_to_date["H&M"]` = "prices not pushed in the last
     24h". `up_to_date.runs` has `price_ms` and `price_hm`. H&M stock = live
     H&M offer_ids with a numeric `stock` in `hm_stock_last_run.json` if its
-    `date` is within 24h (capped at H&M offers). **Offers from the fresher
+    `date` is within 24h (capped at H&M offers), only when the run pushed
+    (task #329): `refresh_hm_stock.py` writes the file before its ABORT /
+    dry-run return with the additive keys `apply` and `pushed` false, and
+    again with `pushed` true once the `--apply` push step has run
+    (`date` / `decisions` / `read_failed_products` unchanged, also read by
+    `catalog_status.py` and `task_status.py`). `pushed` false (abort or dry
+    run) → 0 with the note `notes.stock_up_to_date["H&M"]` = "H&M stock not
+    pushed in the latest run" (`HM_STOCK_NOT_PUSHED`), and the `overview`
+    health check reports it; files without the key keep the old count;
+    `up_to_date.runs.stock_hm` adds `pushed` (null when absent). So a manual
+    `refresh_hm_stock.py` dry run makes the Overview show H&M stock 0 until
+    the next 02:00 run. **Offers from the fresher
     list** (task #230): when `catalog_live_offer_ids.json`'s `built` is
     strictly newer than `catalog_status.json`'s (both must parse; the 10:00
     `catalog_status.py` is retired, the list is refreshed daily by

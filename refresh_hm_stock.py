@@ -37,6 +37,10 @@ re-warms once more and re-reads every product that failed, once (products read f
 re-read). The retry pass stops after RETRY_STOP_AFTER_FAILS (20) failures in a row ("retry pass
 stopped: H&M still not readable"). The 20% rule then counts the final results; the history line
 adds read_rewarms / read_retried / read_recovered.
+
+hm_stock_last_run.json (DETAIL_FILE, task #329): {date, decisions, read_failed_products, apply, pushed}.
+It is written before the ABORT / dry-run return with pushed false, and again with pushed true once the
+--apply push step has run; account_snapshot.py counts H&M stock up to date only when pushed isn't false.
 """
 import argparse
 import json
@@ -396,6 +400,20 @@ def append_cost_rows(rows, path=HM_PRICE_HISTORY_FILE):
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
+def detail_payload(decisions, failed, apply, pushed, now=None):
+    """DETAIL_FILE content. date / decisions / read_failed_products keep their shape (account_snapshot.py,
+    catalog_status.py and task_status.py read them). Task #329, additive: apply (the run had --apply) and
+    pushed (true only once the --apply push step has run), so the Overview doesn't count an aborted or
+    dry run's decisions as H&M stock up to date."""
+    now = now if isinstance(now, datetime) else datetime.now()
+    return {"date": now.isoformat(timespec="seconds"), "decisions": decisions,
+            "read_failed_products": failed, "apply": bool(apply), "pushed": bool(pushed)}
+
+
+def write_detail(payload, path=DETAIL_FILE):
+    Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="push to Ozon (default: dry run)")
@@ -442,9 +460,9 @@ def main():
         if stock is not None:
             decisions[o] = {"stock": stock, "why": why}
     print("Decision per offer:", dict(reasons))
-    Path(DETAIL_FILE).write_text(json.dumps({"date": datetime.now().isoformat(timespec="seconds"),
-                                             "decisions": decisions, "read_failed_products": failed},
-                                            ensure_ascii=False, indent=1), encoding="utf-8")
+    # Written before the abort / dry-run returns with pushed false; rewritten with pushed true after the push.
+    detail = detail_payload(decisions, failed, args.apply, pushed=False)
+    write_detail(detail)
 
     if info and len(failed) / len(info) > MAX_READ_FAIL_SHARE:
         print(f"ABORT: {len(failed)}/{len(info)} products could not be read (> {MAX_READ_FAIL_SHARE:.0%}) — "
@@ -458,6 +476,10 @@ def main():
     routed, skipped = build_routed_stock_updates(stock_map)
     before = snapshot_ozon_stock(stock_map.keys())
     ok, bad = push_stock_updates(routed)
+    try:
+        write_detail(dict(detail, pushed=True))
+    except OSError as e:
+        print(f"WARNING: could not update {DETAIL_FILE} (pushed): {e}")
     changed = sum(1 for o, v in stock_map.items() if (before or {}).get(o) is not None and before[o] != v)
     examples = build_hm_examples(before, stock_map, parsed, skipped)
 

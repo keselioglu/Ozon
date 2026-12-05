@@ -448,3 +448,63 @@ def test_main_apply_history_keys_are_additive(monkeypatch, tmp_path, capsys):
     assert (line["read_rewarms"], line["read_retried"], line["read_recovered"]) == (2, 12, 12)
     out = capsys.readouterr().out
     assert "Read 30 of 30 H&M product(s); 0 failed." in out and "Done." in out
+
+
+# --- task #329: hm_stock_last_run.json says whether the run pushed ---------------------------------
+
+def _detail(tmp_path):
+    return json.loads((tmp_path / rh.DETAIL_FILE).read_text(encoding="utf-8"))
+
+
+def test_detail_payload_keeps_old_keys_and_adds_apply_pushed():
+    from datetime import datetime
+    now = datetime(2026, 12, 5, 2, 40, 1, 999)
+    decisions = {"HM-1000000001-S": {"stock": 5, "why": "in_stock"}}
+    p = rh.detail_payload(decisions, ["1000001"], apply=True, pushed=False, now=now)
+    assert p == {"date": "2026-12-05T02:40:01", "decisions": decisions,
+                 "read_failed_products": ["1000001"], "apply": True, "pushed": False}
+    p = rh.detail_payload({}, [], apply=0, pushed=1, now=now)
+    assert p["apply"] is False and p["pushed"] is True
+    assert isinstance(rh.detail_payload({}, [], False, False)["date"], str)   # now defaults to datetime.now()
+
+
+def test_main_dry_run_detail_is_not_pushed(monkeypatch, tmp_path, capsys):
+    offers = _setup_main(monkeypatch, tmp_path, 5, FakePage(lambda art, n: ok_page(art)), ["refresh_hm_stock.py"])
+    monkeypatch.setattr(rh, "push_stock_updates", lambda routed: pytest.fail("dry run pushed"))
+    assert rh.main() == 0
+    detail = _detail(tmp_path)
+    assert (detail["apply"], detail["pushed"]) == (False, False)
+    assert set(detail) == {"date", "decisions", "read_failed_products", "apply", "pushed"}
+    assert len(detail["decisions"]) == len(offers) and detail["read_failed_products"] == []
+
+
+def test_main_abort_detail_is_not_pushed(monkeypatch, tmp_path, capsys):
+    _setup_main(monkeypatch, tmp_path, 50, FakePage(lambda art, n: BLOCKED), ["refresh_hm_stock.py", "--apply"])
+    monkeypatch.setattr(rh, "push_stock_updates", lambda routed: pytest.fail("pushed after ABORT"))
+    assert rh.main() == 2
+    detail = _detail(tmp_path)
+    assert (detail["apply"], detail["pushed"]) == (True, False)
+    assert len(detail["read_failed_products"]) == 50
+
+
+def test_main_apply_detail_is_pushed_only_after_the_push(monkeypatch, tmp_path, capsys):
+    offers = _setup_main(monkeypatch, tmp_path, 5, FakePage(lambda art, n: ok_page(art)),
+                         ["refresh_hm_stock.py", "--apply"])
+    seen_at_push = []
+
+    def fake_push(routed):
+        seen_at_push.append(_detail(tmp_path))
+        return len(routed), 0
+    monkeypatch.setattr(rh, "build_routed_stock_updates", lambda stock_map: (dict(stock_map), []))
+    monkeypatch.setattr(rh, "snapshot_ozon_stock", lambda ids: {o: 0 for o in ids})
+    monkeypatch.setattr(rh, "push_stock_updates", fake_push)
+    monkeypatch.setattr(rh, "archive_offer_ids", lambda *a, **k: pytest.fail("nothing is gone"))
+    monkeypatch.setattr(rh, "FAILED_OFFER_IDS", set())
+    assert rh.main() == 0
+    assert len(seen_at_push) == 1 and seen_at_push[0]["pushed"] is False   # before the push: not yet
+    detail = _detail(tmp_path)
+    assert (detail["apply"], detail["pushed"]) == (True, True)
+    before = seen_at_push[0]
+    for key in ("date", "decisions", "read_failed_products"):
+        assert detail[key] == before[key]
+    assert len(detail["decisions"]) == len(offers)

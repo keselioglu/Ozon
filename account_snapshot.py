@@ -24,7 +24,8 @@ service; it only reads local state files that other scripts already write:
                                newer lines also by_brand: {brand:
                                {pushed_ok, ...}}, skipped_brands, hm_pushed).
   hm_stock_last_run.json       (the H&M stock job) -- {"date", "decisions":
-                               {offer_id: {"stock", "why"}}}.
+                               {offer_id: {"stock", "why"}}, "apply",
+                               "pushed"} (apply/pushed since task #329).
 
 Output, account_snapshot.json (gitignored, written atomically):
   {"version": 2, "built_at": ISO,
@@ -66,7 +67,9 @@ the app.
              -> min(products_pushed_ok, M&S live).
   H&M stock: hm_stock_last_run.json's date within 24h -> number of live H&M
              offer_ids with a numeric "stock" in its decisions, capped at
-             H&M offers.
+             H&M offers. Only when that run pushed: "pushed" false (ABORT
+             or dry run) -> 0 with a note ("H&M stock not pushed in the
+             latest run"); a file without the key keeps the count.
   M&S price: newest price_update_history line whose finished_at is within 24h
              and that has an M&S count -> min(count, M&S live). The count is
              by_brand["M&S"]["pushed_ok"] when the line has by_brand (a line
@@ -128,6 +131,7 @@ UP_TO_DATE_HOURS = 24
 JSONL_TAIL_BYTES = 2_000_000
 NO_PRICE_RUN = "no price run"
 NO_STOCK_RUN = "no stock run"
+HM_STOCK_NOT_PUSHED = "H&M stock not pushed in the latest run"
 HM_PRICE_NOT_PUSHED = "prices not pushed in the last 24h"
 OFFERS_FROM_LIVE_NOTE = "offers from live list (catalog_status older)"
 
@@ -478,13 +482,17 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
         elif ms_live is not None:
             brands["M&S"][field] = min(run["ok"], ms_live)
 
+    hm_stock_not_pushed = False
     if hm is not None:
         when = hm.get("date")
         fresh = is_up_to_date(when, now)
+        pushed = hm.get("pushed")
+        pushed = pushed if isinstance(pushed, bool) else None  # older files have no key
+        hm_stock_not_pushed = pushed is False  # aborted or dry run: its decisions never reached Ozon
         decisions = hm.get("decisions")
         decisions = decisions if isinstance(decisions, dict) else {}
         n = None
-        if not fresh:
+        if not fresh or hm_stock_not_pushed:
             n = 0
         elif live_by_brand is not None:
             n = 0
@@ -493,13 +501,16 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
                 if isinstance(d, dict) and _is_number(d.get("stock")):
                     n += 1
         brands["H&M"]["stock_up_to_date"] = n
-        runs["stock_hm"] = {"date": when if isinstance(when, str) else None, "fresh": fresh, "ok": n}
+        runs["stock_hm"] = {"date": when if isinstance(when, str) else None, "fresh": fresh, "ok": n,
+                            "pushed": pushed}
 
     # H&M price: the same newest-run-in-window rule over the record's by_brand["H&M"].
     notes = {"stock_up_to_date": {"Other": NO_STOCK_RUN},
              "price_up_to_date": {"Other": NO_PRICE_RUN}}
     if offers_from_live:
         notes["offers"] = OFFERS_FROM_LIVE_NOTE
+    if hm_stock_not_pushed:
+        notes["stock_up_to_date"]["H&M"] = HM_STOCK_NOT_PUSHED
     if price_hist is not None:
         hm_live = brands["H&M"]["offers"]
         if hm_live is None:
