@@ -391,7 +391,9 @@ OLD_HISTORY_KEYS = {"date", "offers_live", "skipped_not_created", "products_read
                     "hm_cost_captured", "hm_cost_share", "examples"}
 NEW_HISTORY_KEYS = {"read_rewarms", "read_retried", "read_recovered",
                     # task #327 (same incident), also additive
-                    "products_retried", "products_recovered_on_retry", "block_pauses"}
+                    "products_retried", "products_recovered_on_retry", "block_pauses",
+                    # task #339 (HTTP 403 hard block), also additive
+                    "session_resets", "block_cooldowns", "not_read_blocked", "home_status"}
 
 
 def _setup_main(monkeypatch, tmp_path, n_products, page, argv):

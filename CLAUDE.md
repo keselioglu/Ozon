@@ -95,6 +95,32 @@ Rules shared by the jobs (2026-11-30):
   Access Denied) - fresh session, cookies cleared", then "H&M: still blocked after a fresh session" if
   so); no wait, no retry, no raise on a block (unreadable sections are skipped and reported as before);
   a failing home-page load still raises.
+  Task #339 (same incident, on top of #340): product pages answering 403 while the home page looks
+  fine. The #328 re-warms re-opened the home page with the same cookies, so 6 re-warms and the retry
+  pass all got 403. Now a first-pass failure streak whose failures are all "page 403" (`is_hard_block()`,
+  `HARD_BLOCK_ERROR_PREFIX`) is handled apart from the 200 no-__NEXT_DATA__ challenge (which keeps the
+  #328 behaviour exactly; a mixed streak too). Each first-pass re-warm for it keeps today's line and is
+  followed by "  H&M: all 10 answered 403 - clearing the H&M session (cookies, site data) before the
+  re-warm": `read_all()` passes `reset_hm_session()` (CDP `Network.clearBrowserCookies` +
+  `Storage.clearDataForOrigin` www2.hm.com `all`, then detach; never raises; `read_products()` takes it as
+  `reset_session`). Once the 5 re-warms are used, up to `MAX_HARD_BLOCK_COOLDOWNS` (4) cool-downs: wait
+  `HARD_BLOCK_COOLDOWN_MS` (15 min, `page.wait_for_timeout`), new session, re-warm ("still answering 403
+  after 5 re-warm(s) - pausing 15 min, then a new H&M session (cool-down k/4)"; not in `read_rewarms`).
+  The cool-downs come out of the same `BLOCK_WAIT_MAX_MS` budget as #340's home-page waits
+  (`BlockGuard.cooldown_ms`, `wait_left_ms()`), so a run never waits more than 60 min in all and the
+  lock bound above holds. Then the first pass stops ("still answering 403 after N cool-down(s) - stopping
+  the first pass, K product(s) not read"): the rest get `NOT_READ_BLOCKED_ERROR` ("not read: H&M kept
+  answering 403 (blocked)") without a request; the retry pass is unchanged (at most 20 reads). A
+  permanent 403 on the product pages costs 100 + 20 page reads and about 65 min instead of ~966 reads.
+  The home page's status is logged ("H&M home page: HTTP 200" after the first load, "unknown" without
+  one; "  H&M: home page answered HTTP 429" for a status outside 200-399 that isn't a block) to tell a
+  per-session block from a per-IP one (403 right after a session reset points at the IP: then the owner
+  needs a new public IP or a proxy). After such a streak the unchanged ABORT line is followed by "H&M
+  block: HTTP 403 on every read (home page 200); 9 session reset(s), 4 cool-down(s) of 15 min, 846
+  product(s) not read.". The history line adds `session_resets`, `block_cooldowns`, `not_read_blocked`
+  (products still not read at the end) and `home_status` (last home-page HTTP status, null if none),
+  from `HARD_BLOCK_STATS`; no key renamed or removed. The 20% abort, the #326 constants and the
+  `log-hm-stock` / `job-hm-stock` checks are unchanged.
 - **Card errors are fixed daily** (`fix_product_errors.py`, owner rules 2026-12-01, Dev Manager #190).
   Only offers Ozon shows as "Не продаётся" with an ERROR_LEVEL_ERROR code; "Убран из продажи"
   (taken off sale on purpose) is never touched. **First rule** (owner task #236, task #240): an

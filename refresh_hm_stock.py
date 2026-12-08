@@ -67,6 +67,28 @@ history keys are unchanged. The H&M Chrome lock (hm_chrome_lock) is held during 
 purpose, so the 03:00 new-products H&M part doesn't hit the blocked site meanwhile; the worst case
 (5 s + 7 fresh sessions + 60 min, then a full ~65 min read with re-warms, ~2h15m) stays well under
 hm_chrome_lock.STALE_S (3 h).
+
+Task #339 (same 2026-12-08 incident, on top of #338): product pages that answer 403 while the home
+page itself looks fine. A first-pass failure streak whose failures are all "page 403"
+(HARD_BLOCK_ERROR_PREFIX, is_hard_block()) is a hard block, apart from the 200 no-__NEXT_DATA__
+challenge (which keeps the #326 behaviour exactly; a mixed streak too). Each first-pass re-warm for
+it keeps today's line and first starts a new H&M session: read_all() passes reset_hm_session() (CDP
+Network.clearBrowserCookies + Storage.clearDataForOrigin www2.hm.com "all", then detach; never
+raises), logged as "  H&M: all 10 answered 403 - clearing the H&M session (cookies, site data)
+before the re-warm". Once the MAX_REWARMS re-warms are used, up to MAX_HARD_BLOCK_COOLDOWNS (4)
+cool-downs: wait HARD_BLOCK_COOLDOWN_MS (15 min, page.wait_for_timeout), new session, re-warm
+(not counted in read_rewarms). The cool-downs share BlockGuard's BLOCK_WAIT_MAX_MS budget with the
+home-page waits, so a run never waits more than 60 min in all and the lock bound above holds. Then
+the first pass stops: the products not read yet get NOT_READ_BLOCKED_ERROR without a request (the
+retry pass is unchanged and may still read them). A permanent 403 block on the product pages costs
+100 + 20 page reads and about 65 min instead of ~966 reads. Every home-page load's HTTP status is
+kept: read_all() logs "H&M home page: HTTP 200" (or "unknown") after the first load, home_check()
+and warm_up() log "  H&M: home page answered HTTP 429" for a status outside 200-399 (a blocked 403
+home page is logged by BlockGuard), to tell a per-session block from a per-IP one. On ABORT after
+such a streak one line follows the unchanged ABORT line: "H&M block: HTTP 403 on every read (home
+page 200); 9 session reset(s), 4 cool-down(s) of 15 min, 846 product(s) not read." The history line
+adds session_resets, block_cooldowns, not_read_blocked and home_status (HARD_BLOCK_STATS); the 20%
+abort is unchanged.
 """
 import argparse
 import json
@@ -107,12 +129,21 @@ RETRY_STOP_AFTER_FAILS = 20   # retry pass gives up after this many failures in 
 # A blocked H&M home page (task #338): fresh sessions every 10 min, at most 60 min of waiting per run.
 BLOCK_PROBE_WAIT_MS = 10 * 60 * 1000
 BLOCK_WAIT_MAX_MS = 60 * 60 * 1000
+# Product pages answering HTTP 403 (task #339): a first-pass failure streak that is all "page 403".
+HARD_BLOCK_ERROR_PREFIX = "page 403"
+HARD_BLOCK_COOLDOWN_MS = 15 * 60 * 1000   # one cool-down once the re-warms are used up
+MAX_HARD_BLOCK_COOLDOWNS = 4              # cool-downs per run (inside BLOCK_WAIT_MAX_MS), then stop
+NOT_READ_BLOCKED_ERROR = "not read: H&M kept answering 403 (blocked)"
+HM_ORIGIN = "https://www2.hm.com"
 
 # Stats of the last read_hm() run for main()'s history line: {rewarms, retried, recovered}.
 READ_STATS = {}
 # The block guard of the last read_all() run (task #338, BlockGuard.summary()), for main()'s
 # block line only; never written to the history file.
 BLOCK_STATS = {}
+# The 403-streak stats of the last read_all() run (task #339): session_resets, block_cooldowns,
+# not_read_blocked, home_status, hard_block; for main()'s history line and its "H&M block:" line.
+HARD_BLOCK_STATS = {}
 
 
 # Live H&M offers that Ozon never created (sku 0): skipped, counted in the summary.
@@ -277,11 +308,35 @@ def read_product(page, pn, arts, sleep=time.sleep):
     return res
 
 
-def warm_up(page, wait_ms, log=print):
-    """Open the H&M home page and wait wait_ms there (lets H&M/Akamai re-trust the session).
-    -> True, or False when it failed (logged). Never raises."""
+def response_status(resp):
+    """HTTP status of a Playwright Response (page.goto's return value) -> int, or None when there
+    is none (e.g. page.goto returned None). Never raises (task #339)."""
     try:
-        page.goto(HM_HOME, wait_until="domcontentloaded", timeout=60000)
+        status = getattr(resp, "status", None)
+    except Exception:
+        return None
+    return status if isinstance(status, int) and not isinstance(status, bool) else None
+
+
+def _home_status_line(status):
+    """"  H&M: home page answered HTTP 429" for a status outside 200-399, else None (task #339)."""
+    if status is not None and not 200 <= status <= 399:
+        return f"  H&M: home page answered HTTP {status}"
+    return None
+
+
+def warm_up(page, wait_ms, log=print, seen=None):
+    """Open the H&M home page and wait wait_ms there (lets H&M/Akamai re-trust the session).
+    -> True, or False when it failed (logged). Never raises.
+    Task #339: a home page answering outside 200-399 is logged ("  H&M: home page answered HTTP 403")
+    and still counts as a warm-up; when seen is a dict, seen["home_status"] gets the status (if any)."""
+    try:
+        status = response_status(page.goto(HM_HOME, wait_until="domcontentloaded", timeout=60000))
+        if status is not None and isinstance(seen, dict):
+            seen["home_status"] = status
+        line = _home_status_line(status)
+        if line:
+            log(line)
         page.wait_for_timeout(wait_ms)
         return True
     except Exception as e:
@@ -293,22 +348,55 @@ def home_check(page, wait_ms, log=print):
     """warm_up() that also looks at what came back (task #338): open the H&M home page, wait wait_ms,
     read the page title -> {"status": int|None, "title": str, "blocked": bool}. Never raises.
     blocked = HTTP 403 or "access denied" in the title. A failed load is logged exactly like
-    warm_up() and gives blocked False (no wait); an unknown status/title also gives blocked False."""
+    warm_up() and gives blocked False (no wait); an unknown status/title also gives blocked False.
+    Task #339: a status outside 200-399 that isn't a block (e.g. 429, 503) is logged like warm_up()
+    does; a blocked home page is logged by BlockGuard."""
     try:
         resp = page.goto(HM_HOME, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(wait_ms)
     except Exception as e:
         log(f"  H&M: home-page warm-up failed: {type(e).__name__}: {one_line(e)}")
         return {"status": None, "title": "", "blocked": False}
-    status = getattr(resp, "status", None)
-    if isinstance(status, bool) or not isinstance(status, int):
-        status = None
+    status = response_status(resp)
     try:
         title = " ".join(str(page.title() or "").split())[:80]
     except Exception:
         title = ""
-    return {"status": status, "title": title,
-            "blocked": status == 403 or "access denied" in title.lower()}
+    blocked = status == 403 or "access denied" in title.lower()
+    line = None if blocked else _home_status_line(status)
+    if line:
+        log(line)
+    return {"status": status, "title": title, "blocked": blocked}
+
+
+def is_hard_block(res):
+    """True only for a read that failed with HTTP 403 ("page 403...", task #339). Never raises."""
+    try:
+        return str(res.get("error") or "").startswith(HARD_BLOCK_ERROR_PREFIX)
+    except Exception:
+        return False
+
+
+def reset_hm_session(page, log=print):
+    """Start a new H&M session in our own Chrome (task #339): clear every cookie and the
+    www2.hm.com site storage over a CDP session, then detach. hm_chrome_profile/ is used only by
+    our H&M jobs (nothing logs in there), so clearing all cookies is safe.
+    -> True, or False when it failed (logged on one line). Never raises."""
+    cdp = None
+    try:
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Network.clearBrowserCookies")
+        cdp.send("Storage.clearDataForOrigin", {"origin": HM_ORIGIN, "storageTypes": "all"})
+        return True
+    except Exception as e:
+        log(f"  H&M: clearing the H&M session failed: {type(e).__name__}: {one_line(e)}")
+        return False
+    finally:
+        if cdp is not None:
+            try:
+                cdp.detach()
+            except Exception:
+                pass
 
 
 def fresh_session(page, log=print):
@@ -343,9 +431,13 @@ class BlockGuard:
         self.hard_block = False   # recover() gave up at least once this run
         self.probe_left = 0       # products left in the post-hard-block probe (0 = no probe running)
         self.not_read = 0         # products never read because H&M kept blocking us
+        self.home_status = None   # task #339: HTTP status of the last home load that had one
+        self.cooldown_ms = 0      # task #339: 403 cool-downs, inside the same BLOCK_WAIT_MAX_MS budget
 
     def note(self, check):
         """Record a home_check() result -> its blocked flag."""
+        if check.get("status") is not None:
+            self.home_status = check.get("status")
         if check.get("blocked"):
             self.blocked_loads += 1
             self.status, self.title = check.get("status"), check.get("title") or ""
@@ -354,6 +446,10 @@ class BlockGuard:
 
     def waited_min(self):
         return self.waited_ms // 60000
+
+    def wait_left_ms(self):
+        """What is left of the run's BLOCK_WAIT_MAX_MS wait budget (home-page waits + 403 cool-downs)."""
+        return max(0, BLOCK_WAIT_MAX_MS - self.waited_ms - self.cooldown_ms)
 
     def desc(self):
         return _home_desc(self.status, self.title)
@@ -379,7 +475,7 @@ class BlockGuard:
                     log(f"  H&M: home page readable again (fresh sessions {self.fresh_sessions}, "
                         f"waited {self.waited_min()} min)")
                 return True
-            if self.waited_ms + BLOCK_PROBE_WAIT_MS > BLOCK_WAIT_MAX_MS:
+            if BLOCK_PROBE_WAIT_MS > self.wait_left_ms():
                 self.hard_block = True
                 self.probe_left = REWARM_AFTER_FAILS
                 log(f"  H&M: home page still blocked after {self.fresh_sessions} fresh session(s) and "
@@ -431,7 +527,8 @@ def _result_text(res):
     return res.get("error") or ("gone" if res.get("gone") else "ok")
 
 
-def read_products(page, products, sleep=time.sleep, log=print, guard=None):
+def read_products(page, products, sleep=time.sleep, log=print, guard=None, reset_session=None,
+                  block_stats=None):
     """Read every product ({7-digit: [10-digit articles]}) in sorted order -> (out, stats).
     out is read_hm()'s result; stats = {"rewarms", "retried", "recovered"} (task #326):
     - first pass: after REWARM_AFTER_FAILS failed products in a row, re-warm on the home page
@@ -444,12 +541,49 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None):
     each re-warm checks the home page and, when it is blocked, recover()s (fresh session, 10/60 min
     wait). After a hard block the next REWARM_AFTER_FAILS products are a probe: if all of them fail,
     every product not read yet gets {"error": "not read: H&M blocked (home page ...)"}, reading
-    stops and the retry pass is skipped; one good read ends the probe and reading goes on."""
+    stops and the retry pass is skipped; one good read ends the probe and reading goes on.
+
+    Product pages answering HTTP 403 (task #339), only for a first-pass streak whose failures are
+    all "page 403" (is_hard_block()):
+    - a re-warm keeps today's line and first calls reset_session(page) (when given) for a new H&M
+      session; a raise is logged on one line, a False return isn't counted as a reset;
+    - once the MAX_REWARMS re-warms are used, up to MAX_HARD_BLOCK_COOLDOWNS cool-downs while the
+      guard's wait budget allows: wait HARD_BLOCK_COOLDOWN_MS, reset the session, re-warm (not in
+      stats["rewarms"]);
+    - after that the first pass stops: every product not read yet gets NOT_READ_BLOCKED_ERROR
+      without a request (the retry pass is unchanged and may still read them).
+    A streak of other errors (the 200 no-__NEXT_DATA__ challenge, 429, timeouts) or a mixed one
+    keeps the task #326 behaviour exactly. block_stats, when a dict, gets session_resets,
+    block_cooldowns, not_read_blocked (products still NOT_READ_BLOCKED_ERROR at the end),
+    home_status (last home-page HTTP status the guard saw; a value already there is kept when it saw
+    none) and hard_block (an all-403 streak reached REWARM_AFTER_FAILS)."""
     guard = guard if guard is not None else BlockGuard()
     out = {}
     stats = {"rewarms": 0, "retried": 0, "recovered": 0}
+    block = block_stats if isinstance(block_stats, dict) else {}
+    block.update({"session_resets": 0, "block_cooldowns": 0, "not_read_blocked": 0,
+                  "home_status": block.get("home_status"), "hard_block": False})
+
+    def new_session():
+        if reset_session is None:
+            return
+        try:
+            ok = reset_session(page)
+        except Exception as e:
+            log(f"  H&M: clearing the H&M session failed: {type(e).__name__}: {one_line(e)}")
+            return
+        if ok is not False:
+            block["session_resets"] += 1
+
+    def finish():
+        block["not_read_blocked"] = sum(1 for r in out.values() if r.get("error") == NOT_READ_BLOCKED_ERROR)
+        if guard.home_status is not None:
+            block["home_status"] = guard.home_status
+        return out, stats
+
     items = sorted(products.items())
     first_pass_rewarms = streak = 0
+    all_403 = True            # task #339: every failure of the current streak answered 403
     stopped = False
     for i, (pn, arts) in enumerate(items, 1):
         res = read_product(page, pn, arts, sleep=sleep)
@@ -461,6 +595,7 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None):
             streak = 0
             guard.probe_left = 0      # a product read fine: the home-page signal was wrong
             continue
+        all_403 = (streak == 0 or all_403) and is_hard_block(res)
         streak += 1
         if guard.probe_left:          # after a hard block: stop flooding a site that blocks us
             guard.probe_left -= 1
@@ -474,20 +609,49 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None):
                     f"failed; stopping, {len(rest)} product(s) not read")
                 break
             continue
-        if streak >= REWARM_AFTER_FAILS and first_pass_rewarms < MAX_REWARMS:
+        if streak < REWARM_AFTER_FAILS:
+            continue
+        if all_403:
+            block["hard_block"] = True
+        if first_pass_rewarms < MAX_REWARMS:
             first_pass_rewarms += 1
             stats["rewarms"] += 1
             log(f"  H&M: {streak} reads failed in a row - re-warming on the home page "
                 f"({first_pass_rewarms}/{MAX_REWARMS})")
+            if all_403 and reset_session is not None:
+                log(f"  H&M: all {streak} answered 403 - clearing the H&M session (cookies, site data) "
+                    f"before the re-warm")
+                new_session()
             guard.warm(page, REWARM_WAIT_MS, log=log)
             streak = 0
+        elif (all_403 and block["block_cooldowns"] < MAX_HARD_BLOCK_COOLDOWNS
+              and guard.wait_left_ms() >= HARD_BLOCK_COOLDOWN_MS):
+            block["block_cooldowns"] += 1
+            guard.cooldown_ms += HARD_BLOCK_COOLDOWN_MS
+            log(f"  H&M: still answering 403 after {MAX_REWARMS} re-warm(s) - pausing "
+                f"{HARD_BLOCK_COOLDOWN_MS // 60000} min, then a new H&M session "
+                f"(cool-down {block['block_cooldowns']}/{MAX_HARD_BLOCK_COOLDOWNS})")
+            try:  # Playwright's own wait: time.sleep would block its event loop
+                page.wait_for_timeout(HARD_BLOCK_COOLDOWN_MS)
+            except Exception as e:
+                log(f"  H&M: cool-down wait failed: {type(e).__name__}: {one_line(e)}")
+            new_session()
+            guard.warm(page, REWARM_WAIT_MS, log=log)
+            streak = 0
+        elif all_403 and i < len(items):
+            rest = items[i:]
+            for later, _ in rest:
+                out[later] = {"error": NOT_READ_BLOCKED_ERROR}
+            log(f"  H&M: still answering 403 after {block['block_cooldowns']} cool-down(s) - stopping "
+                f"the first pass, {len(rest)} product(s) not read")
+            break
 
     failed = [pn for pn, _ in items if "error" in out[pn]]
     if not failed:
-        return out, stats
+        return finish()
     if stopped:
         log(f"retry pass skipped: H&M is blocking us ({guard.desc()})")
-        return out, stats
+        return finish()
     log(f"Retry pass: re-reading {len(failed)} failed H&M product(s)...")
     stats["rewarms"] += 1
     guard.warm(page, REWARM_WAIT_MS, log=log)
@@ -516,18 +680,32 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None):
                 f"{len(failed) - j} product(s) not retried)")
             break
     log(f"Retry pass: {stats['recovered']} of {len(failed)} read on the second try.")
-    return out, stats
+    return finish()
 
 
-def read_all(page, products, sleep=time.sleep, log=print):
+def read_all(page, products, sleep=time.sleep, log=print, reset_session=None):
     """What read_hm() does once Chrome is attached (task #338): the first warm-up on the H&M home
     page (5 s; a blocked home page -> BlockGuard.recover()), then read_products() with the same
-    guard. -> (out, stats) like read_products(); the guard's summary goes to BLOCK_STATS."""
+    guard. -> (out, stats) like read_products(); the guard's summary goes to BLOCK_STATS.
+    Task #339: logs "H&M home page: HTTP <status>" ("unknown" without one) after the first load;
+    reset_session (None -> reset_hm_session() with this log) starts a new H&M session for a 403
+    streak; the 403-streak stats go to HARD_BLOCK_STATS."""
     BLOCK_STATS.clear()
+    HARD_BLOCK_STATS.clear()
+
+    def live_reset(pg):
+        return reset_hm_session(pg, log=log)
     guard = BlockGuard()
-    guard.warm(page, 5000, log=log)
-    out, stats = read_products(page, products, sleep=sleep, log=log, guard=guard)
+    first = home_check(page, 5000, log=log)
+    log(f"H&M home page: HTTP {first['status'] if first['status'] is not None else 'unknown'}")
+    if guard.note(first):
+        guard.recover(page, log=log)
+    block = {}
+    out, stats = read_products(page, products, sleep=sleep, log=log, guard=guard,
+                               reset_session=reset_session if reset_session is not None else live_reset,
+                               block_stats=block)
     BLOCK_STATS.update(guard.summary())
+    HARD_BLOCK_STATS.update(block)
     return out, stats
 
 
@@ -546,12 +724,39 @@ def block_retry_counts(stats):
             "block_pauses": max(0, num("rewarms") - (1 if retried else 0))}
 
 
+def hard_block_counts(stats):
+    """HARD_BLOCK_STATS -> the task #339 history keys: session_resets, block_cooldowns,
+    not_read_blocked (ints, missing/bad -> 0) and home_status (int HTTP status or None). Never raises."""
+    stats = stats if isinstance(stats, dict) else {}
+
+    def num(key):
+        try:
+            return max(0, int(stats.get(key) or 0))
+        except (TypeError, ValueError):
+            return 0
+    home = stats.get("home_status")
+    return {"session_resets": num("session_resets"), "block_cooldowns": num("block_cooldowns"),
+            "not_read_blocked": num("not_read_blocked"),
+            "home_status": home if isinstance(home, int) and not isinstance(home, bool) else None}
+
+
+def hard_block_line(stats):
+    """The line printed after ABORT when a first-pass streak was all HTTP 403 (task #339)."""
+    c = hard_block_counts(stats)
+    home = c["home_status"] if c["home_status"] is not None else "unknown"
+    return (f"H&M block: HTTP 403 on every read (home page {home}); {c['session_resets']} session reset(s), "
+            f"{c['block_cooldowns']} cool-down(s) of {HARD_BLOCK_COOLDOWN_MS // 60000} min, "
+            f"{c['not_read_blocked']} product(s) not read.")
+
+
 def read_hm(products):
     """products: {7-digit: [10-digit articles]} ->
     {7-digit: {"sizes": {article: {name: code}}, "prices": {article: TRY|None}, "avail": set, "few": set}
      | {"error": ...}}. The re-warm / retry stats go to READ_STATS (task #326), the home-page block
-    guard's summary to BLOCK_STATS (task #338). The H&M Chrome lock stays held during a block wait on
-    purpose: the new-products H&M part must not hit the blocked site from the same profile meanwhile."""
+    guard's summary to BLOCK_STATS (task #338), the 403-streak stats to HARD_BLOCK_STATS (task #339,
+    read_all() resets the session with reset_hm_session()). The H&M Chrome lock stays held during a
+    block wait on purpose: the new-products H&M part must not hit the blocked site from the same
+    profile meanwhile."""
     READ_STATS.clear()
     from playwright.sync_api import sync_playwright
     import hm_chrome_lock
@@ -677,6 +882,7 @@ def main():
           f"{f' (limited to {args.limit})' if args.limit else ''}; {len(no_article)} without a 10-digit article (untouched).")
 
     BLOCK_STATS.clear()
+    HARD_BLOCK_STATS.clear()
     info = read_hm(products)
     failed = [pn for pn, r in info.items() if "error" in r]
     print(f"Read {len(info) - len(failed):,} of {len(info):,} H&M product(s); {len(failed)} failed."
@@ -713,6 +919,8 @@ def main():
     if aborting:
         print(f"ABORT: {len(failed)}/{len(info)} products could not be read (> {MAX_READ_FAIL_SHARE:.0%}) — "
               f"H&M may be blocking us. Nothing pushed.")
+        if HARD_BLOCK_STATS.get("hard_block"):   # task #339: product pages kept answering 403
+            print(hard_block_line(HARD_BLOCK_STATS))
         return 2
     if not args.apply:
         print(f"DRY RUN — nothing pushed. Details in {DETAIL_FILE}.")
@@ -755,6 +963,7 @@ def main():
                "read_rewarms": READ_STATS.get("rewarms", 0), "read_retried": READ_STATS.get("retried", 0),
                "read_recovered": READ_STATS.get("recovered", 0)}
     summary.update(block_retry_counts(READ_STATS))  # task #327, additive
+    summary.update(hard_block_counts(HARD_BLOCK_STATS))  # task #339, additive
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(summary) + "\n")
     print("Done.", json.dumps(summary))
