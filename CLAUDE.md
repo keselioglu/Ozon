@@ -159,6 +159,23 @@ Rules shared by the jobs (2026-11-30):
   `content_attributes.PROTECTED_ATTR_IDS`. `run_new_products.py` refuses a product whose
   `variant_key` (8292, type, colour id, colour name, RU size, maker size) matches an item already
   built in the same run ("variant clash with an item already built in this run").
+- **M&S page identity** (task #342: #343-#346). 2026-12-02..08: about 510 M&S pages had no
+  `data-unique-product-id`. The 01:00 stock job read "page is article None" and pushed their ~1,800
+  offers as stock 0 ("wrong URL") for 6 days, and the price job counted 516 failed URLs a day.
+  Nothing alerted. Now `crawler.extract_ms_article_code()` (used by `extract_product`) takes the code
+  from `data-unique-product-id` (as before), then the inline `productBaseCode`, then the
+  `product-info__brand` span text after the last "|". A fallback code must look like an M&S T-code
+  (`T\d{5,9}[A-Z]{0,2}`). `SOPHI_PDP_ITEM_ID` is never used: it carries a colour suffix. Rows carry
+  `ms_article_code_source`. **Unverifiable**: the page reads fine but lacks the identifier the offer
+  needs (the article code for a T-coded offer, `parent_sku` for a legacy numeric-SKU offer;
+  `page_identity_missing`). Such a page is re-fetched once after 3 s, at most 100 re-fetches per run
+  in each job. If it still has no identifier, nothing is pushed for its offers: they keep their Ozon
+  stock. `refresh_live_stock.py` counts them in the history key `unverifiable_left_unchanged`,
+  appends one line per page to `stock_refresh_unverifiable.jsonl` and lists them in
+  `unverifiable_offer_ids.txt` (rewritten every run). `refresh_prices.py` records no price for them
+  and counts the page in `urls_unverifiable` (not in `urls_failed`). A page whose code belongs to a
+  DIFFERENT product is still "wrong URL" → stock 0, as before. The `ms-identity` health check
+  alarms above 50.
 
 ## Health checks
 
@@ -196,6 +213,12 @@ What the Ozon checks cover:
   0, so only their logs tell the truth.
 - `log-content` also fails when the content job stopped itself because yesterday's batch lowered the rating.
 - `log-fix-errors` needs the fixer's `Done. N with Ozon errors` line and fails on a traceback.
+- `ms-identity` (task #346, not pre_merge: it checks live data): `health_ms_identity_check.py` reads the
+  last valid line of `stock_update_history.jsonl` and `price_refresh_history.jsonl` (no Ozon or M&S call,
+  no writes). It fails when stock `wrong_url_set_to_zero` + `unverifiable_left_unchanged` > 50, stock
+  `pages_failed` > 50, prices `urls_failed` + `urls_unverifiable` > 50 (a missing key counts 0, exactly 50
+  passes), or a file has no valid line. (2026-12-02..07: ~1,800 M&S offers showed as sold out for 6 days
+  while both jobs ended with "Done." and exit 0.)
 
 ## Daily pipeline (legacy `daily_run.py`, retired 2026-11-30)
 

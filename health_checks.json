@@ -93,6 +93,13 @@
    "task": "OzonSales_DailyPriceUpdate"
   },
   {
+   "id": "ms-identity",
+   "name": "M&S stock/price jobs could tell which product each page is",
+   "why": "2026-12-02..07 Ozon showed ~1,800 M&S products as sold out for 6 days and nothing alerted.",
+   "run": "python health_ms_identity_check.py",
+   "timeout_s": 120
+  },
+  {
    "id": "job-fix-errors",
    "name": "Product error fixer (06:30) ran",
    "why": "Offers blocked by Ozon card errors get fixed or archived daily; error offers created more than 3 months ago are archived.",
