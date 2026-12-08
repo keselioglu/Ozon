@@ -610,7 +610,10 @@ shows all six (the new-products card, `planner_ui.new_products_metrics`, and the
   `products_read`, `offers_live`, `stock_changed`.
 - `OzonSales_DailyPriceUpdate`: `price_refresh_history.jsonl` (gitignored,
   one line per `refresh_prices.py` run: `urls_checked`, `urls_failed`,
-  `prices_checked`, `prices_changed`) plus `price_update_history.jsonl`
+  `prices_checked`, `prices_changed`; since task #345 also `urls_unverifiable`,
+  pages with an offer the page had no article code / SKU to check (re-fetched
+  once, at most 100 per run; no price recorded), counted there and not in
+  `urls_failed`) plus `price_update_history.jsonl`
   (`daily_price_update.py`). The "updated" counts come from the record's
   newer `price_changed_ok` / `limit_changed_ok` keys: offers Ozon accepted
   whose price / `min_price` really changed. They are not `pushed_ok`,

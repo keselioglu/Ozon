@@ -89,6 +89,20 @@ def test_refresh_prices_nothing_to_check_still_records(rp_env, monkeypatch):
         {"urls_checked": 0, "urls_failed": 0, "prices_checked": 0, "prices_changed": 0}
 
 
+def test_refresh_prices_record_has_urls_unverifiable_zero(rp_env):
+    """Task #345: every record carries urls_unverifiable; the scenario above has none."""
+    refresh_prices.main()
+    r = _read_jsonl(rp_env / refresh_prices.PRICE_REFRESH_HISTORY_FILE)[0]
+    assert r["urls_unverifiable"] == 0
+    assert (r["urls_checked"], r["urls_failed"], r["prices_checked"], r["prices_changed"]) == (4, 2, 3, 1)
+
+
+def test_refresh_prices_nothing_to_check_has_urls_unverifiable_zero(rp_env, monkeypatch):
+    monkeypatch.setattr(refresh_prices, "fetch_live_offer_ids_matching", lambda ids: ([], 0))
+    refresh_prices.main()
+    assert _read_jsonl(rp_env / refresh_prices.PRICE_REFRESH_HISTORY_FILE)[0]["urls_unverifiable"] == 0
+
+
 # ---------------------------------------------------------------- daily_price_update
 
 RATE = 40.0

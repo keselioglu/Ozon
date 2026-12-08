@@ -578,3 +578,235 @@ def test_f_main_with_only_code_less_pages_still_writes_the_history_line(tmp_path
     assert seen["pushed"] == [] and seen["snapshot"] == []
     assert "Nothing to push." in capsys.readouterr().out
     assert (tmp_path / "unverifiable_offer_ids.txt").read_text(encoding="utf-8").split() == sorted(BARE)
+
+
+# --- task #345: refresh_prices uses the same identity rules, new key urls_unverifiable ---------
+
+import refresh_prices as rp  # noqa: E402
+
+PRICE_KEYS = {"date", "finished_at", "urls_checked", "urls_failed", "prices_checked", "prices_changed"}
+URL_OTHER = "https://www.marksandspencer.com.tr/other-p/"
+OTHER_IDS = ["MS-T60002222-MAVI-36", "MS-T60002222-MAVI-38"]
+
+
+def price_rows(code=CODE, source="unique_product_id", parent=PARENT, price=1299.99, currency="TRY"):
+    """extract_product-shaped rows with a price, for refresh_prices."""
+    return [{"ms_article_code": code, "ms_article_code_source": source if code else None,
+             "parent_sku": parent, "url": URL, "size_label": label, "stock_count": stock,
+             "price": price, "currency": currency}
+            for label, stock in (("36 (UK 8)", 3), ("38 (UK 10)", 5))]
+
+
+@pytest.fixture
+def rp_env(tmp_path, monkeypatch):
+    """refresh_prices.main() offline in tmp_path with the REAL verify_url_matches_offer_id.
+    Set env["pages"] (url -> queued extract_product results) and env["url_for"] before main()."""
+    monkeypatch.chdir(tmp_path)
+    env = {"tmp": tmp_path, "pages": {}, "url_for": {}, "calls": [], "sleeps": []}
+    monkeypatch.setattr(rp, "fetch_live_ms_identifiers", lambda: set(env["url_for"]))
+    monkeypatch.setattr(rp, "load_legacy_url_map", lambda: {})
+    monkeypatch.setattr(rp, "load_pipeline_url_map", lambda live: dict(env["url_for"]))
+    monkeypatch.setattr(rp, "fetch_live_offer_ids_matching", lambda ids: (sorted(ids), len(env["url_for"])))
+
+    def fake_extract(url):
+        env["calls"].append(url)
+        queue = env["pages"][url]
+        result = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(result, Exception):
+            raise result
+        return result
+    monkeypatch.setattr(rp, "extract_product", fake_extract)
+    monkeypatch.setattr(rp.time, "sleep", lambda s: env["sleeps"].append(s))
+    return env
+
+
+def _price_record(env):
+    recs = [json.loads(x) for x in
+            (env["tmp"] / rp.PRICE_REFRESH_HISTORY_FILE).read_text(encoding="utf-8").splitlines() if x.strip()]
+    assert len(recs) == 1
+    return recs[0]
+
+
+def _priced_ids(env):
+    path = env["tmp"] / rp.PRICE_HISTORY_FILE
+    if not path.exists():
+        return []
+    return [json.loads(x)["offer_id"] for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def _done(out):
+    done = [x for x in out.splitlines() if x.startswith("Done.")]
+    assert len(done) == 1
+    return done[0]
+
+
+def test_price_imports_the_stock_job_rules():
+    assert rp.page_identity_missing is rls.page_identity_missing
+    assert rp.UNVERIFIABLE_REFETCH_WAIT_S == rls.UNVERIFIABLE_REFETCH_WAIT_S == 3
+    assert rp.MAX_UNVERIFIABLE_REFETCHES == rls.MAX_UNVERIFIABLE_REFETCHES == 100
+    assert rp.verify_url_matches_offer_id is rls.verify_url_matches_offer_id
+
+
+def test_price_no_code_on_both_reads_is_unverifiable_not_failed(rp_env, capsys):
+    rp_env["url_for"] = {**{o: URL for o in CODED}, **{o: URL_OTHER for o in OTHER_IDS}}
+    rp_env["pages"] = {URL: [price_rows(code=None)], URL_OTHER: [price_rows(code="T60002222", price=50.0)]}
+    rls_refetches_before = rls.UNVERIFIABLE_REFETCHES
+    rp.main()
+    rec = _price_record(rp_env)
+    assert PRICE_KEYS <= set(rec)
+    assert rec["urls_checked"] == 2
+    assert rec["urls_unverifiable"] == 1
+    assert rec["urls_failed"] == 0
+    assert rec["prices_checked"] == 2
+    priced = _priced_ids(rp_env)
+    assert sorted(priced) == sorted(OTHER_IDS) and not set(priced) & set(CODED)
+    assert rp_env["calls"].count(URL) == 2 and rp_env["calls"].count(URL_OTHER) == 1
+    assert rp_env["sleeps"].count(rp.UNVERIFIABLE_REFETCH_WAIT_S) == 1
+    assert rp.UNVERIFIABLE_REFETCHES == 1
+    assert rls.UNVERIFIABLE_REFETCHES == rls_refetches_before   # the stock job's counter is apart
+    out = capsys.readouterr().out
+    assert "  ! no article code on page (2 offer_id(s) not price-checked)" in out.splitlines()
+    assert _done(out) == ("Done. 2 checked, 0 changed, 0 page(s) failed to fetch, 0 skipped (no known URL), "
+                          "1 page(s) without an article code (prices not checked).")
+
+
+def test_price_code_back_on_the_refetch_is_priced(rp_env, capsys):
+    rp_env["url_for"] = {o: URL for o in CODED}
+    rp_env["pages"] = {URL: [price_rows(code=None, price=10.0), price_rows(price=12.5)]}
+    rp.main()
+    rec = _price_record(rp_env)
+    assert rec["urls_unverifiable"] == 0 and rec["urls_failed"] == 0 and rec["prices_checked"] == 2
+    lines = [json.loads(x) for x in
+             (rp_env["tmp"] / rp.PRICE_HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert sorted(x["offer_id"] for x in lines) == sorted(CODED)
+    assert {x["price"] for x in lines} == {12.5}           # the price comes from the second read
+    assert rp_env["calls"] == [URL, URL]
+    out = capsys.readouterr().out
+    assert "no article code on page" not in out
+    assert _done(out).endswith(", 0 page(s) without an article code (prices not checked).")
+
+
+def test_price_different_code_is_failed_not_unverifiable(rp_env):
+    rp_env["url_for"] = {o: URL for o in CODED}
+    rp_env["pages"] = {URL: [price_rows(code=OTHER)]}
+    rp.main()
+    rec = _price_record(rp_env)
+    assert rec["urls_failed"] == 1 and rec["urls_unverifiable"] == 0 and rec["prices_checked"] == 0
+    assert _priced_ids(rp_env) == []
+    assert rp_env["calls"] == [URL] and rp_env["sleeps"].count(rp.UNVERIFIABLE_REFETCH_WAIT_S) == 0
+    assert rp.UNVERIFIABLE_REFETCHES == 0
+
+
+def test_price_first_read_failures_still_count_as_failed(rp_env):
+    url_err, url_empty, url_noprice = URL + "err", URL + "empty", URL + "noprice"
+    rp_env["url_for"] = {CODED[0]: url_err, CODED[1]: url_empty, OTHER_IDS[0]: url_noprice}
+    rp_env["pages"] = {url_err: [RuntimeError("connection reset")], url_empty: [[]],
+                       url_noprice: [price_rows(code="T60002222", price=None)]}
+    rp.main()
+    rec = _price_record(rp_env)
+    assert rec["urls_checked"] == 3 and rec["urls_failed"] == 3 and rec["urls_unverifiable"] == 0
+    assert rp_env["calls"] == [url_err, url_empty, url_noprice]   # sorted offer ids, no re-fetch
+
+
+def test_price_nothing_to_check_writes_urls_unverifiable_zero(rp_env):
+    rp.main()   # no offers with a URL
+    rec = _price_record(rp_env)
+    assert PRICE_KEYS <= set(rec) and rec["urls_unverifiable"] == 0 and rec["urls_checked"] == 0
+
+
+def test_price_main_resets_the_refetch_counter(rp_env, monkeypatch):
+    monkeypatch.setattr(rp, "UNVERIFIABLE_REFETCHES", rp.MAX_UNVERIFIABLE_REFETCHES)
+    rp_env["url_for"] = {o: URL for o in CODED}
+    rp_env["pages"] = {URL: [price_rows(code=None), price_rows()]}
+    rp.main()
+    assert rp_env["calls"] == [URL, URL] and rp.UNVERIFIABLE_REFETCHES == 1
+    assert _price_record(rp_env)["urls_unverifiable"] == 0
+
+
+# fetch_prices_for_url on its own (main() is its only caller) -----------------------------------
+
+def _fetch(rp_env, offer_ids, *results):
+    rp_env["pages"] = {URL: list(results)}
+    return rp.fetch_prices_for_url(URL, list(offer_ids))
+
+
+def test_fetch_prices_returns_prices_and_unverifiable(rp_env):
+    assert _fetch(rp_env, CODED, price_rows(price=99.0)) == ({o: (99.0, "TRY") for o in CODED}, [])
+    assert rp_env["calls"] == [URL]
+
+
+@pytest.mark.parametrize("first", [RuntimeError("boom"), [], None])
+def test_fetch_prices_first_read_failure_gives_empty_pair(rp_env, first):
+    assert _fetch(rp_env, CODED, first) == ({}, [])
+    assert rp_env["calls"] == [URL]
+
+
+def test_fetch_prices_no_price_gives_empty_pair_without_refetch(rp_env):
+    assert _fetch(rp_env, CODED, price_rows(code=None, price=None)) == ({}, [])
+    assert rp_env["calls"] == [URL]
+
+
+def test_fetch_prices_verified_legacy_offer_priced_next_to_unverifiable(rp_env, capsys):
+    legacy = f"MS-{PARENT}-38"
+    prices, unverifiable = _fetch(rp_env, CODED + [legacy], price_rows(code=None, price=7.0))
+    assert prices == {legacy: (7.0, "TRY")} and unverifiable == CODED
+    assert rp_env["calls"] == [URL, URL]
+    assert "  ! no article code on page (2 offer_id(s) not price-checked)" in capsys.readouterr().out
+
+
+def test_fetch_prices_legacy_offer_on_a_page_without_sku(rp_env, capsys):
+    legacy = f"MS-{PARENT}-38"
+    prices, unverifiable = _fetch(rp_env, CODED + [legacy], price_rows(parent=None, price=7.0))
+    assert prices == {o: (7.0, "TRY") for o in CODED} and unverifiable == [legacy]
+    assert "  ! no SKU on page (1 offer_id(s) not price-checked)" in capsys.readouterr().out
+
+
+def test_fetch_prices_offer_without_identifier_stays_wrong_url(rp_env):
+    prices, unverifiable = _fetch(rp_env, ["MS-X-WRONG-36"], price_rows(code=None))
+    assert prices == {} and unverifiable == []
+    assert rp_env["calls"] == [URL]   # nothing unverifiable: no re-fetch
+
+
+@pytest.mark.parametrize("second", [RuntimeError("timeout"), None, [],
+                                    "no-price"])
+def test_fetch_prices_failed_or_unusable_refetch_keeps_first_rows(rp_env, capsys, second):
+    if second == "no-price":
+        second = price_rows(price=None)      # a code but no price: not used
+    prices, unverifiable = _fetch(rp_env, CODED, price_rows(code=None), second)
+    assert prices == {} and unverifiable == CODED
+    assert rp_env["calls"] == [URL, URL] and rp.UNVERIFIABLE_REFETCHES == 1
+    assert "  ! no article code on page (2 offer_id(s) not price-checked)" in capsys.readouterr().out
+
+
+def test_fetch_prices_refetch_cap_reached_no_second_read(rp_env, monkeypatch, capsys):
+    monkeypatch.setattr(rp, "UNVERIFIABLE_REFETCHES", rp.MAX_UNVERIFIABLE_REFETCHES)
+    prices, unverifiable = _fetch(rp_env, CODED, price_rows(code=None), price_rows())
+    assert prices == {} and unverifiable == CODED
+    assert rp_env["calls"] == [URL] and rp_env["sleeps"] == []
+    assert rp.UNVERIFIABLE_REFETCHES == rp.MAX_UNVERIFIABLE_REFETCHES
+    out = capsys.readouterr().out
+    assert "  ! no article code on page (2 offer_id(s) not price-checked)" in out
+    assert "not re-fetched" in out
+
+
+def test_fetch_prices_counter_counts_refetches_up_to_the_cap(rp_env, monkeypatch):
+    monkeypatch.setattr(rp, "MAX_UNVERIFIABLE_REFETCHES", 2)
+    rp_env["pages"] = {URL: [price_rows(code=None)]}
+    for _ in range(3):
+        assert rp.fetch_prices_for_url(URL, list(CODED)) == ({}, CODED)
+    assert len(rp_env["calls"]) == 2 + 2 + 1
+    assert rp.UNVERIFIABLE_REFETCHES == 2
+    assert rp_env["sleeps"] == [rp.UNVERIFIABLE_REFETCH_WAIT_S] * 2
+
+
+def test_append_refresh_record_positional_calls_unchanged(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rp.append_refresh_record("2026-12-08", 4, 2, 3, 1)
+    rp.append_refresh_record("2026-12-08", 5, 1, 2, 0, urls_unverifiable=3)
+    recs = [json.loads(x) for x in (tmp_path / rp.PRICE_REFRESH_HISTORY_FILE).read_text(
+        encoding="utf-8").splitlines()]
+    assert set(recs[0]) == PRICE_KEYS | {"urls_unverifiable"}
+    assert {k: recs[0][k] for k in ("urls_checked", "urls_failed", "prices_checked", "prices_changed",
+                                    "urls_unverifiable")} == {
+        "urls_checked": 4, "urls_failed": 2, "prices_checked": 3, "prices_changed": 1, "urls_unverifiable": 0}
+    assert recs[1]["urls_unverifiable"] == 3 and recs[1]["urls_failed"] == 1

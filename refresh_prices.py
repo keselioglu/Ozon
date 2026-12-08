@@ -27,6 +27,25 @@ Writes two files:
     price differs from their last known value in price_history.jsonl, for a
     quick daily read without scanning the full history.
 
+Also appends one run summary per run to price_refresh_history.jsonl (date,
+finished_at, urls_checked, urls_failed, urls_unverifiable, prices_checked,
+prices_changed), read by the Ozon Sales app's Daily tasks tab.
+
+Page identity (task #345, same rules as refresh_live_stock.py's task #344
+after 2026-12-02..08, when ~510 M&S pages lost data-unique-product-id): a
+price is only recorded for an offer_id whose identity verifies against the
+page (verify_url_matches_offer_id). crawler.extract_product() already falls
+back to productBaseCode / the brand line for the article code. An offer the
+page can't verify only because the page lacks the identifier it needs
+(page_identity_missing: no article code for a T-coded offer, no parent_sku
+for a legacy numeric-SKU one) is "unverifiable", not "wrong URL": the page is
+re-fetched once after UNVERIFIABLE_REFETCH_WAIT_S (at most
+MAX_UNVERIFIABLE_REFETCHES re-fetches per run), and offers still unverifiable
+get no price that day. Such a page is counted in `urls_unverifiable`, not in
+`urls_failed`; `urls_failed` still counts pages that gave no price for any
+other reason (fetch error, no product data, no price, every offer a wrong
+URL).
+
 Wired into daily_run.py as its own step (after refresh_live_stock.py, so
 both share the "known offer_id -> URL" resolution logic and run
 back-to-back).
@@ -43,22 +62,32 @@ if sys.platform == "win32":
 from crawler import extract_product
 from category_priority import fetch_live_ms_identifiers
 from refresh_live_stock import (
+    MAX_UNVERIFIABLE_REFETCHES,
+    UNVERIFIABLE_REFETCH_WAIT_S,
     fetch_live_offer_ids_matching,
     load_legacy_url_map,
     load_pipeline_url_map,
+    page_identity_missing,
     verify_url_matches_offer_id,
 )
 
 PRICE_HISTORY_FILE = "price_history.jsonl"
 PRICE_CHANGES_FILE = "price_changes_today.json"
 PRICE_REFRESH_HISTORY_FILE = "price_refresh_history.jsonl"  # one run-summary line per run
+# Unverifiable-page re-fetches done in this run (task #345; reset by main(), capped at
+# MAX_UNVERIFIABLE_REFETCHES). This job's own counter, apart from refresh_live_stock's.
+UNVERIFIABLE_REFETCHES = 0
 
 
-def append_refresh_record(today, urls_checked, urls_failed, prices_checked, prices_changed):
+def append_refresh_record(today, urls_checked, urls_failed, prices_checked, prices_changed,
+                          urls_unverifiable=0):
     """Appends one run summary to PRICE_REFRESH_HISTORY_FILE (read by the
-    Ozon Sales app's Daily tasks tab)."""
+    Ozon Sales app's Daily tasks tab). `urls_unverifiable` (task #345) is
+    written on every record: pages where an offer could not be checked
+    because the page had no article code / SKU."""
     rec = {"date": today, "finished_at": datetime.now().isoformat(timespec="seconds"),
            "urls_checked": urls_checked, "urls_failed": urls_failed,
+           "urls_unverifiable": urls_unverifiable,
            "prices_checked": prices_checked, "prices_changed": prices_changed}
     with open(PRICE_REFRESH_HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
@@ -82,39 +111,105 @@ def load_last_known_prices(path=PRICE_HISTORY_FILE):
     return last
 
 
+def _classify_offers(offer_ids, page_article_code, page_parent_sku):
+    """(verified, unverifiable, wrong_url) lists, in offer_ids order, with this
+    module's verify_url_matches_offer_id (same rules as refresh_live_stock)."""
+    verified, unverifiable, wrong_url = [], [], []
+    for offer_id in offer_ids:
+        if verify_url_matches_offer_id(offer_id, page_article_code, page_parent_sku):
+            verified.append(offer_id)
+        elif page_identity_missing(offer_id, page_article_code, page_parent_sku):
+            unverifiable.append(offer_id)
+        else:
+            wrong_url.append(offer_id)
+    return verified, unverifiable, wrong_url
+
+
+def _page_fields(variant_rows):
+    """(article code, parent_sku, price, currency) from a page's first row."""
+    first = variant_rows[0] or {}
+    return (first.get("ms_article_code"), first.get("parent_sku"),
+            first.get("price"), first.get("currency"))
+
+
+def _blank(value):
+    """True for None, NaN and empty / whitespace-only text."""
+    if value is None:
+        return True
+    if isinstance(value, float) and value != value:  # NaN
+        return True
+    return not str(value).strip()
+
+
 def fetch_prices_for_url(url, offer_ids_for_url):
-    """Re-fetches one M&S product page and returns {offer_id: (price,
-    currency)} for every offer_id in offer_ids_for_url whose identity
-    verifies against the page (same verify_url_matches_offer_id check
-    refresh_live_stock.py uses) -- an offer_id that fails verification is
-    omitted rather than assigned a price from the wrong product."""
+    """Re-fetches one M&S product page and returns (prices, unverifiable):
+    prices is {offer_id: (price, currency)} for every offer_id in
+    offer_ids_for_url whose identity verifies against the page (same
+    verify_url_matches_offer_id check refresh_live_stock.py uses) -- an
+    offer_id that fails verification is omitted rather than assigned a price
+    from the wrong product.
+
+    unverifiable (task #345) lists the offer_ids the page could not verify
+    only because it lacks the identifier they need (page_identity_missing:
+    no article code for a T-coded offer, no parent_sku for a legacy
+    numeric-SKU one). When there are any, the page is re-fetched once after
+    UNVERIFIABLE_REFETCH_WAIT_S (while UNVERIFIABLE_REFETCHES is under
+    MAX_UNVERIFIABLE_REFETCHES); rows from the second read that carry a price
+    replace the first (code and price) and every offer is re-classified. A
+    failed, empty or price-less second read keeps the first rows. Offers
+    still unverifiable get no price. A fetch error, no product data or no
+    price on the first read gives ({}, []) as before."""
+    global UNVERIFIABLE_REFETCHES
     try:
         variant_rows = extract_product(url)
     except Exception as e:
         print(f"  ! fetch error: {e}")
-        return {}
+        return {}, []
 
     if not variant_rows:
         print("  ! no product data found on page")
-        return {}
+        return {}, []
 
-    page_article_code = variant_rows[0].get("ms_article_code")
-    page_parent_sku = variant_rows[0].get("parent_sku")
-    price = variant_rows[0].get("price")
-    currency = variant_rows[0].get("currency")
+    page_article_code, page_parent_sku, price, currency = _page_fields(variant_rows)
 
     if price is None:
         print("  ! no price found on page")
-        return {}
+        return {}, []
 
-    result = {}
-    for offer_id in offer_ids_for_url:
-        if verify_url_matches_offer_id(offer_id, page_article_code, page_parent_sku):
-            result[offer_id] = (price, currency)
-    return result
+    all_offer_ids = list(offer_ids_for_url)
+    verified, unverifiable, _wrong_url = _classify_offers(all_offer_ids, page_article_code, page_parent_sku)
+
+    refetched = False
+    if unverifiable and UNVERIFIABLE_REFETCHES < MAX_UNVERIFIABLE_REFETCHES:
+        # The identifier may only be missing from this one response: read the page once more.
+        time.sleep(UNVERIFIABLE_REFETCH_WAIT_S)
+        UNVERIFIABLE_REFETCHES += 1
+        refetched = True
+        try:
+            second_rows = extract_product(url)
+        except Exception as e:
+            second_rows = None
+            print(f"  ! second read failed: {type(e).__name__}")
+        if second_rows:
+            fields = _page_fields(second_rows)
+            if fields[2] is not None:
+                page_article_code, page_parent_sku, price, currency = fields
+                verified, unverifiable, _wrong_url = _classify_offers(
+                    all_offer_ids, page_article_code, page_parent_sku)
+
+    if unverifiable:
+        missing = "article code" if _blank(page_article_code) else "SKU"
+        print(f"  ! no {missing} on page ({len(unverifiable)} offer_id(s) not price-checked)")
+        if not refetched:
+            print(f"    (not re-fetched: limit of {MAX_UNVERIFIABLE_REFETCHES} re-fetches per run reached)")
+
+    result = {offer_id: (price, currency) for offer_id in verified}
+    return result, unverifiable
 
 
 def main():
+    global UNVERIFIABLE_REFETCHES
+    UNVERIFIABLE_REFETCHES = 0
     today = date.today().isoformat()
     print("Fetching live MS-* offer_ids from Ozon (for products.csv-derived matching)...")
     live_ms_offer_ids = fetch_live_ms_identifiers()
@@ -143,11 +238,16 @@ def main():
     changes = []
     history_lines = []
     fetch_failures = 0
+    urls_unverifiable = 0        # pages with an offer that had no article code / SKU to check
+    offers_unverifiable = 0
 
     for i, (url, offer_ids) in enumerate(offer_ids_by_url.items(), 1):
         print(f"[{i}/{len(offer_ids_by_url)}] {url} ({len(offer_ids)} offer_id(s))")
-        prices = fetch_prices_for_url(url, offer_ids)
-        if not prices:
+        prices, unverifiable = fetch_prices_for_url(url, offer_ids)
+        if unverifiable:
+            urls_unverifiable += 1
+            offers_unverifiable += len(unverifiable)
+        elif not prices:
             fetch_failures += 1
         for offer_id, (price, currency) in prices.items():
             history_lines.append(json.dumps({
@@ -171,13 +271,20 @@ def main():
     with open(PRICE_CHANGES_FILE, "w", encoding="utf-8") as f:
         json.dump({"date": today, "changes": changes}, f, ensure_ascii=False, indent=2)
 
-    append_refresh_record(today, len(offer_ids_by_url), fetch_failures, len(history_lines), len(changes))
+    append_refresh_record(today, len(offer_ids_by_url), fetch_failures, len(history_lines), len(changes),
+                          urls_unverifiable=urls_unverifiable)
 
     print(f"\n{len(history_lines)} price(s) recorded to {PRICE_HISTORY_FILE}.")
     print(f"{len(changes)} price change(s) vs. last known value — see {PRICE_CHANGES_FILE}.")
+    if urls_unverifiable:
+        print(f"{offers_unverifiable} offer_id(s) on {urls_unverifiable} page(s) were not price-checked: "
+              f"the page had no article code (or SKU) to verify them ({UNVERIFIABLE_REFETCHES} page(s) "
+              f"re-fetched once, at most {MAX_UNVERIFIABLE_REFETCHES} re-fetches per run). "
+              f"No price recorded for them today.")
     print(f"\nDone. {len(history_lines)} checked, {len(changes)} changed, "
           f"{fetch_failures} page(s) failed to fetch, "
-          f"{len(known_offer_ids) - sum(len(v) for v in offer_ids_by_url.values())} skipped (no known URL).")
+          f"{len(known_offer_ids) - sum(len(v) for v in offer_ids_by_url.values())} skipped (no known URL), "
+          f"{urls_unverifiable} page(s) without an article code (prices not checked).")
 
 
 if __name__ == "__main__":

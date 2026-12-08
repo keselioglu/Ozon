@@ -67,3 +67,13 @@ def _no_real_unverifiable_files(monkeypatch, tmp_path):
         monkeypatch.setattr(refresh_live_stock, name, str(tmp_path / getattr(refresh_live_stock, name)))
     monkeypatch.setattr(refresh_live_stock, "UNVERIFIABLE_PAGES", [])
     monkeypatch.setattr(refresh_live_stock, "UNVERIFIABLE_REFETCHES", 0)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_price_refetch_counter(monkeypatch):
+    """Task #345: refresh_prices keeps its own per-run re-fetch counter; every test starts at 0."""
+    try:
+        import refresh_prices
+    except Exception:
+        return
+    monkeypatch.setattr(refresh_prices, "UNVERIFIABLE_REFETCHES", 0)
