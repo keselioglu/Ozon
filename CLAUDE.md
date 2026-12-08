@@ -90,6 +90,11 @@ Rules shared by the jobs (2026-11-30):
   file `pushed` false), or one note line when a run went on after a fresh session or a wait. The ABORT,
   the 20% rule, the price job's 80% H&M cost rule and the history keys are unchanged. A block longer
   than the hour still aborts and fails `log-hm-stock` / `overview`, as it should.
+  Task #341: the new-products H&M browser (`hm_site.HMBrowser.__enter__` → `open_home()`, same rule)
+  starts one fresh session when its warm-up home page is blocked ("H&M: home page blocked (403, title:
+  Access Denied) - fresh session, cookies cleared", then "H&M: still blocked after a fresh session" if
+  so); no wait, no retry, no raise on a block (unreadable sections are skipped and reported as before);
+  a failing home-page load still raises.
 - **Card errors are fixed daily** (`fix_product_errors.py`, owner rules 2026-12-01, Dev Manager #190).
   Only offers Ozon shows as "Не продаётся" with an ERROR_LEVEL_ERROR code; "Убран из продажи"
   (taken off sale on purpose) is never touched. **First rule** (owner task #236, task #240): an

@@ -15,15 +15,19 @@ prices[0].price (TRY), sizes [{name, sizeCode, stock}] -- stock 2 = in stock, 1 
 0 = sold out (H&M's own codes, checked against the availability feed 2026-11-25).
 
 Uses the same Chrome port/profile as refresh_hm_stock.py (02:00), so don't run both at once.
+When the warm-up's home page is blocked (HTTP 403 or "Access Denied" title, 2026-12-08), open_home()
+starts one fresh session (cookies cleared, refresh_hm_stock.fresh_session()) and logs it; no wait and
+no raise, so a still-blocked site only means unreadable sections are skipped and reported (task #341).
 """
 import json
 import subprocess
 import time
 import urllib.request
 
-from refresh_hm_stock import CHROME, PORT, PROFILE
+from refresh_hm_stock import CHROME, HM_HOME, PORT, PROFILE, fresh_session
 
 PAUSE = 0.8
+HOME_WAIT_MS = 4000   # wait on the home page after the warm-up load
 
 JS_FETCH_NEXT = """async (u) => {
   const c = new AbortController(); setTimeout(() => c.abort(), 30000);
@@ -38,6 +42,42 @@ JS_FETCH_NEXT = """async (u) => {
 
 class HMError(RuntimeError):
     pass
+
+
+def _home_state(resp, page):
+    """What the home-page load gave -> {"status": int|None, "title": str, "blocked": bool}, by the same
+    rule as refresh_hm_stock.home_check(): blocked = HTTP 403 or "access denied" in the title; an unknown
+    status/title is not blocked. Never raises."""
+    status = getattr(resp, "status", None)
+    if isinstance(status, bool) or not isinstance(status, int):
+        status = None
+    try:
+        title = " ".join(str(page.title() or "").split())[:80]
+    except Exception:
+        title = ""
+    return {"status": status, "title": title,
+            "blocked": status == 403 or "access denied" in title.lower()}
+
+
+def open_home(page, log=print):
+    """Warm up on the H&M home page (task #341; 2026-12-08 04:04: 403 on all 12 listing sections).
+    Load the home page and wait HOME_WAIT_MS; if it is blocked, start ONE fresh session
+    (refresh_hm_stock.fresh_session(): cookies cleared, home page again). No block wait, no further
+    retry, so the 03:00 job never holds the H&M Chrome longer. -> the last load's state (_home_state()).
+    A failing first load raises as before (HMBrowser.__enter__ cleans up and re-raises); a block never
+    raises: unreadable sections are then skipped and reported as today."""
+    resp = page.goto(HM_HOME, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(HOME_WAIT_MS)
+    state = _home_state(resp, page)
+    if not state["blocked"]:
+        return state
+    head = ", ".join(([str(state["status"])] if state["status"] is not None else [])
+                     + ([f"title: {state['title']}"] if state["title"] else [])) or "?"
+    log(f"H&M: home page blocked ({head}) - fresh session, cookies cleared")
+    state = fresh_session(page, log=log)
+    if state.get("blocked"):
+        log("H&M: still blocked after a fresh session")
+    return state
 
 
 class HMBrowser:
@@ -66,8 +106,7 @@ class HMBrowser:
             self._pw = sync_playwright().start()
             self._browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}")
             self.page = self._browser.contexts[0].pages[0]
-            self.page.goto("https://www2.hm.com/tr_tr/index.html", wait_until="domcontentloaded", timeout=60000)
-            self.page.wait_for_timeout(4000)
+            open_home(self.page)   # one fresh session if the home page is blocked (task #341)
         except BaseException:
             self.__exit__(None, None, None)
             raise
