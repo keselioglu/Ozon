@@ -3,6 +3,7 @@ import re
 import sys
 import time
 import random
+from html import unescape
 
 import cloudscraper
 import pandas as pd
@@ -36,6 +37,22 @@ ATTR_RE = re.compile(r'''(\w[\w-]*)=["']([^"']*)["']''')
 # This is what the business uses as "the product code", distinct from the Turkish
 # site's own numeric SKU (e.g. "10000001457042").
 MS_ARTICLE_CODE_RE = re.compile(r'data-unique-product-id="([^"]+)"')
+
+# Fallbacks when a page lacks data-unique-product-id (2026-12-02..12-08: ~510 pages lost it and
+# their offers were zeroed as "wrong URL"). (2) the inline script's productBaseCode: "T53001347U",
+# key quoted or not, value in single or double quotes; (3) the brand line under the title,
+# <div class="product-info__brand"><span>Per Una | T53001347U</span></div>, code after the last '|'.
+# window.SOPHI_PDP_ITEM_ID is never read: it carries a 2-character colour suffix.
+PRODUCT_BASE_CODE_RE = re.compile(r'''["']?\bproductBaseCode\b["']?\s*:\s*(["'])([^"'\n]*)\1''')
+BRAND_LINE_RE = re.compile(
+    r'''class=["'][^"']*product-info__brand[^"']*["'][^>]*>\s*<span\b[^>]*>(.*?)</span>''',
+    re.DOTALL,
+)
+TAG_RE = re.compile(r"<[^>]+>")
+# A fallback code must look like an M&S T-code, the same shape as
+# ozon_mapping.ARTICLE_CODE_IN_OFFER_ID_RE: a garbage code would turn an unverifiable page into a
+# "wrong URL" page and zero its offers.
+ARTICLE_CODE_SHAPE_RE = re.compile(r"T\d{5,9}[A-Z]{0,2}")
 
 scraper = cloudscraper.create_scraper()
 
@@ -79,6 +96,33 @@ def extract_size_variants(html):
     return variants
 
 
+def _code_shape_ok(code):
+    return bool(code) and ARTICLE_CODE_SHAPE_RE.fullmatch(code) is not None
+
+
+def extract_ms_article_code(page_html):
+    """(code, source) for the page's M&S article code, or (None, None). Pure.
+    Sources, first wins: "unique_product_id" (data-unique-product-id, as before, no shape check),
+    "product_base_code" (inline productBaseCode), "brand_line" (product-info__brand span text after
+    the last '|'). Fallback codes must pass the T-code shape check."""
+    page_html = page_html or ""
+    match = MS_ARTICLE_CODE_RE.search(page_html)
+    if match:
+        return match.group(1), "unique_product_id"
+    for match in PRODUCT_BASE_CODE_RE.finditer(page_html):
+        code = match.group(2).strip()
+        if _code_shape_ok(code):
+            return code, "product_base_code"
+    for match in BRAND_LINE_RE.finditer(page_html):
+        text = unescape(TAG_RE.sub("", match.group(1)))
+        if "|" not in text:
+            continue
+        code = text.rsplit("|", 1)[1].strip()
+        if _code_shape_ok(code):
+            return code, "brand_line"
+    return None, None
+
+
 def extract_product(url):
     response = scraper.get(url, timeout=20)
     response.raise_for_status()
@@ -106,12 +150,13 @@ def extract_product(url):
     if isinstance(images, str):
         images = [images]
 
-    article_match = MS_ARTICLE_CODE_RE.search(html)
+    ms_article_code, ms_article_code_source = extract_ms_article_code(html)
 
     base_fields = {
         "url": url,
         "parent_sku": product.get("sku"),
-        "ms_article_code": article_match.group(1) if article_match else None,
+        "ms_article_code": ms_article_code,
+        "ms_article_code_source": ms_article_code_source,
         "gtin": product.get("gtin"),
         "name": product.get("name"),
         "brand": (product.get("brand") or {}).get("name"),
