@@ -52,3 +52,18 @@ def _no_real_live_ids_snapshot(monkeypatch, tmp_path):
         monkeypatch.setattr(run_new_products, "LIVE_IDS_OUT", tmp_path / "catalog_live_offer_ids.json")
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def _no_real_unverifiable_files(monkeypatch, tmp_path):
+    """Task #344: refresh_live_stock.main() rewrites unverifiable_offer_ids.txt every run (and appends
+    stock_refresh_unverifiable.jsonl); tests must never touch the live folder's files. Also starts
+    every test with an empty UNVERIFIABLE_PAGES list and a zero re-fetch counter."""
+    try:
+        import refresh_live_stock
+    except Exception:
+        return
+    for name in ("UNVERIFIABLE_LOG", "UNVERIFIABLE_SUMMARY_FILE"):
+        monkeypatch.setattr(refresh_live_stock, name, str(tmp_path / getattr(refresh_live_stock, name)))
+    monkeypatch.setattr(refresh_live_stock, "UNVERIFIABLE_PAGES", [])
+    monkeypatch.setattr(refresh_live_stock, "UNVERIFIABLE_REFETCHES", 0)

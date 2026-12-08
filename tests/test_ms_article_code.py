@@ -220,3 +220,361 @@ def test_extract_product_no_size_block_row_carries_the_source(monkeypatch):
 def test_extract_product_no_product_jsonld_still_none(monkeypatch):
     monkeypatch.setattr(crawler, "scraper", FakeScraper({URL: f"<html>{BASE_CODE}</html>"}))
     assert crawler.extract_product(URL) is None
+
+
+# --- task #344: refresh_live_stock keeps "unverifiable" pages apart from "wrong URL" -----------
+
+import re  # noqa: E402
+
+import refresh_live_stock as rls  # noqa: E402
+
+OTHER = "T60001111"
+PARENT = "10000001457042"
+CODED = ["MS-T53001347U-LACIVERT-36", "MS-T53001347U-LACIVERT-38"]
+
+
+def ms_rows(code=CODE, source="unique_product_id", parent=PARENT):
+    """extract_product-shaped rows for a page with sizes 36 (3 in stock) and 38 (5)."""
+    return [{"ms_article_code": code, "ms_article_code_source": source if code else None,
+             "parent_sku": parent, "url": URL, "size_label": label, "stock_count": stock}
+            for label, stock in (("36 (UK 8)", 3), ("38 (UK 10)", 5))]
+
+
+class FakeExtract:
+    """Returns (or raises) the queued results one call at a time; records the calls."""
+    def __init__(self, *results):
+        self.results = list(results)
+        self.calls = []
+
+    def __call__(self, url):
+        self.calls.append(url)
+        result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+@pytest.fixture
+def sleeps(monkeypatch):
+    waited = []
+    monkeypatch.setattr(rls.time, "sleep", lambda s: waited.append(s))
+    monkeypatch.setattr(rls, "SIZE_BY_OFFER_ID", {})
+    return waited
+
+
+def _build(monkeypatch, fake, offer_ids, url=URL):
+    monkeypatch.setattr(rls, "extract_product", fake)
+    return rls.build_stock_updates_for_url(url, list(offer_ids))
+
+
+def _not_a_failed_page(warning):
+    assert warning is not None
+    assert not warning.startswith("fetch error") and "fetch error" not in warning
+    assert warning != "no product data found on page"
+
+
+@pytest.mark.parametrize("offer_id, code, parent, missing", [
+    ("MS-T53001347U-LACIVERT-36", None, PARENT, True),
+    ("MS-T53001347U-LACIVERT-36", "", PARENT, True),
+    ("MS-T53001347U-LACIVERT-36", "  ", None, True),
+    ("MS-T53001347U-LACIVERT-36", float("nan"), PARENT, True),
+    ("MS-T53001347U-LACIVERT-36", CODE, None, False),       # has its code: verify decides
+    ("MS-T53001347U-LACIVERT-36", OTHER, PARENT, False),    # a different code: wrong URL
+    ("MS-10000001457042-S", CODE, None, True),              # legacy offer, page without SKU
+    ("MS-10000001457042-S", None, "", True),
+    ("MS-10000001457042-S", None, PARENT, False),
+    ("MS-10000001457042-S", None, "10000009999999", False),
+    ("MS-X-WRONG-42", None, None, False),                   # no identifier of its own: wrong URL
+    ("MAR-12345678-46EU", None, None, False),               # 8 digits is not a legacy SKU
+    ("", None, None, False),
+    (None, None, None, False),
+])
+def test_page_identity_missing(offer_id, code, parent, missing):
+    assert rls.page_identity_missing(offer_id, code, parent) is missing
+
+
+def test_constants():
+    assert rls.UNVERIFIABLE_REFETCH_WAIT_S == 3
+    assert rls.MAX_UNVERIFIABLE_REFETCHES == 100
+    assert rls.UNVERIFIABLE_LOG.endswith("stock_refresh_unverifiable.jsonl")
+    assert rls.UNVERIFIABLE_SUMMARY_FILE.endswith("unverifiable_offer_ids.txt")
+
+
+def test_a_no_code_on_both_reads_leaves_the_offers_unchanged(monkeypatch, sleeps):
+    fake = FakeExtract(ms_rows(code=None), ms_rows(code=None))
+    updates, unmatched, wrong, warning = _build(monkeypatch, fake, CODED)
+    assert updates == [] and unmatched == [] and wrong == []
+    assert fake.calls == [URL, URL]
+    assert sleeps == [rls.UNVERIFIABLE_REFETCH_WAIT_S]
+    assert rls.UNVERIFIABLE_REFETCHES == 1
+    assert rls.UNVERIFIABLE_PAGES == [{"url": URL, "offer_ids": CODED, "page_parent_sku": PARENT,
+                                       "refetched": True}]
+    _not_a_failed_page(warning)
+    assert warning.startswith("2 offer_id(s) left unchanged: no article code on the page")
+    assert f"page SKU '{PARENT}'" in warning and "re-fetched once" in warning
+    assert "stock not pushed" in warning
+    assert rls.SIZE_BY_OFFER_ID == {}
+
+
+def test_a_verified_legacy_offer_is_pushed_next_to_unverifiable_ones(monkeypatch, sleeps):
+    legacy = f"MS-{PARENT}-38"
+    fake = FakeExtract(ms_rows(code=None))
+    updates, unmatched, wrong, warning = _build(monkeypatch, fake, CODED + [legacy])
+    assert updates == [{"offer_id": legacy, "stock": 5}]
+    assert unmatched == [] and wrong == []
+    assert fake.calls == [URL, URL]
+    assert rls.UNVERIFIABLE_PAGES[0]["offer_ids"] == CODED
+    _not_a_failed_page(warning)
+
+
+def test_b_code_back_on_the_refetch_gives_normal_stock(monkeypatch, sleeps):
+    fake = FakeExtract(ms_rows(code=None), ms_rows())
+    updates, unmatched, wrong, warning = _build(monkeypatch, fake, CODED + ["MS-T53001347U-LACIVERT-40"])
+    assert {u["offer_id"]: u["stock"] for u in updates} == {
+        CODED[0]: 3, CODED[1]: 5, "MS-T53001347U-LACIVERT-40": 0}
+    assert unmatched == ["MS-T53001347U-LACIVERT-40"] and wrong == []
+    assert fake.calls == [URL, URL]
+    assert rls.UNVERIFIABLE_PAGES == []
+    assert "left unchanged" not in (warning or "")
+
+
+def test_b_refetch_stock_comes_from_the_second_read(monkeypatch, sleeps):
+    second = ms_rows()
+    second[0]["stock_count"] = 9
+    fake = FakeExtract(ms_rows(code=None), second)
+    updates, _u, _w, warning = _build(monkeypatch, fake, CODED)
+    assert {u["offer_id"]: u["stock"] for u in updates} == {CODED[0]: 9, CODED[1]: 5}
+    assert warning is None
+
+
+def test_c_different_valid_code_is_wrong_url_without_refetch(monkeypatch, sleeps):
+    fake = FakeExtract(ms_rows(code=OTHER))
+    updates, unmatched, wrong, warning = _build(monkeypatch, fake, CODED)
+    assert updates == [{"offer_id": CODED[0], "stock": 0}, {"offer_id": CODED[1], "stock": 0}]
+    assert wrong == CODED and unmatched == []
+    assert fake.calls == [URL] and sleeps == []
+    assert rls.UNVERIFIABLE_PAGES == [] and rls.UNVERIFIABLE_REFETCHES == 0
+    assert warning.startswith("URL does not match ANY of the 2 offer_id(s) mapped to it")
+    assert "[code from" not in warning
+
+
+def test_c_wrong_url_warning_names_a_fallback_code_source(monkeypatch, sleeps):
+    fake = FakeExtract(ms_rows(code=OTHER, source="product_base_code"))
+    _u, _m, wrong, warning = _build(monkeypatch, fake, CODED)
+    assert wrong == CODED and "[code from product_base_code]" in warning
+    fake = FakeExtract(ms_rows(code=OTHER, source="brand_line"))
+    _u, _m, wrong, warning = _build(monkeypatch, fake, CODED + [f"MS-{PARENT}-36"])
+    assert wrong == CODED and "[code from brand_line]" in warning
+
+
+def test_c_offer_without_identifier_on_a_code_less_page_stays_wrong_url(monkeypatch, sleeps):
+    fake = FakeExtract(ms_rows(code=None))
+    updates, unmatched, wrong, warning = _build(monkeypatch, fake, ["MS-X-WRONG-36"] + CODED)
+    assert updates == [{"offer_id": "MS-X-WRONG-36", "stock": 0}]
+    assert wrong == ["MS-X-WRONG-36"] and unmatched == []
+    assert rls.UNVERIFIABLE_PAGES[0]["offer_ids"] == CODED
+    assert warning.startswith("URL does not match ANY of the 1 offer_id(s)")
+    assert "2 offer_id(s) left unchanged" in warning
+    _not_a_failed_page(warning)
+
+
+def test_d_legacy_numeric_sku_offer_verifies_on_parent_sku(monkeypatch, sleeps):
+    legacy = [f"MS-{PARENT}-36", f"MS-{PARENT}-38"]
+    fake = FakeExtract(ms_rows(code=None))
+    updates, unmatched, wrong, warning = _build(monkeypatch, fake, legacy)
+    assert {u["offer_id"]: u["stock"] for u in updates} == {legacy[0]: 3, legacy[1]: 5}
+    assert unmatched == [] and wrong == [] and warning is None
+    assert fake.calls == [URL] and sleeps == []
+    assert rls.UNVERIFIABLE_PAGES == []
+
+
+def test_d_legacy_offer_on_a_page_without_sku_is_unverifiable(monkeypatch, sleeps):
+    fake = FakeExtract(ms_rows(parent=None))
+    updates, unmatched, wrong, warning = _build(monkeypatch, fake, [f"MS-{PARENT}-36"] + CODED)
+    assert {u["offer_id"]: u["stock"] for u in updates} == {CODED[0]: 3, CODED[1]: 5}
+    assert wrong == [] and unmatched == []
+    assert rls.UNVERIFIABLE_PAGES == [{"url": URL, "offer_ids": [f"MS-{PARENT}-36"],
+                                       "page_parent_sku": None, "refetched": True}]
+    assert "1 offer_id(s) left unchanged: no SKU on the page" in warning
+
+
+def test_e_refetch_cap_reached_no_second_read(monkeypatch, sleeps):
+    monkeypatch.setattr(rls, "UNVERIFIABLE_REFETCHES", rls.MAX_UNVERIFIABLE_REFETCHES)
+    fake = FakeExtract(ms_rows(code=None), ms_rows())
+    updates, unmatched, wrong, warning = _build(monkeypatch, fake, CODED)
+    assert updates == [] and unmatched == [] and wrong == []
+    assert fake.calls == [URL] and sleeps == []
+    assert rls.UNVERIFIABLE_REFETCHES == rls.MAX_UNVERIFIABLE_REFETCHES
+    assert rls.UNVERIFIABLE_PAGES == [{"url": URL, "offer_ids": CODED, "page_parent_sku": PARENT,
+                                       "refetched": False}]
+    assert "not re-fetched" in warning
+    _not_a_failed_page(warning)
+
+
+def test_e_counter_counts_refetches_up_to_the_cap(monkeypatch, sleeps):
+    monkeypatch.setattr(rls, "MAX_UNVERIFIABLE_REFETCHES", 2)
+    fake = FakeExtract(ms_rows(code=None))
+    for _ in range(3):
+        _build(monkeypatch, fake, CODED)
+    assert len(fake.calls) == 2 + 2 + 1
+    assert rls.UNVERIFIABLE_REFETCHES == 2
+    assert [p["refetched"] for p in rls.UNVERIFIABLE_PAGES] == [True, True, False]
+
+
+@pytest.mark.parametrize("second", [RuntimeError("fetch error: timeout"), None, []])
+def test_failed_or_empty_refetch_keeps_first_rows_never_zeroes(monkeypatch, sleeps, second):
+    fake = FakeExtract(ms_rows(code=None), second)
+    updates, unmatched, wrong, warning = _build(monkeypatch, fake, CODED)
+    assert updates == [] and unmatched == [] and wrong == []
+    assert fake.calls == [URL, URL]
+    assert rls.UNVERIFIABLE_PAGES[0]["refetched"] is True
+    _not_a_failed_page(warning)
+
+
+def test_first_read_failures_are_unchanged(monkeypatch, sleeps):
+    fake = FakeExtract(RuntimeError("boom"))
+    updates, unmatched, wrong, warning = _build(monkeypatch, fake, CODED)
+    assert updates == [{"offer_id": o, "stock": 0} for o in CODED] and unmatched == CODED
+    assert warning == "fetch error: boom" and fake.calls == [URL]
+    fake = FakeExtract(None)
+    updates, unmatched, wrong, warning = _build(monkeypatch, fake, CODED)
+    assert updates == [{"offer_id": o, "stock": 0} for o in CODED] and unmatched == CODED
+    assert warning == "no product data found on page" and fake.calls == [URL]
+    assert rls.UNVERIFIABLE_PAGES == [] and sleeps == []
+
+
+# --- main() end to end -----------------------------------------------------------------
+
+URL_CODED = "https://www.marksandspencer.com.tr/coded-p/"
+URL_BARE = "https://www.marksandspencer.com.tr/bare-p/"
+BARE = ["MS-T60001111-SIYAH-36", "MS-T60001111-SIYAH-38", "MS-T60001111-SIYAH-40"]
+
+PRE_TASK_KEYS = {"date", "pages_checked", "pages_failed", "products_checked", "products_untouched_no_url",
+                 "skipped_not_created", "sizes_gone_set_to_zero", "wrong_url_set_to_zero",
+                 "routing_skipped", "push_rows_ok", "push_rows_failed", "products_pushed_ok",
+                 "products_push_failed", "examples", "comparison", "finished_at"}
+
+
+def _patch_main(monkeypatch, tmp_path, url_map, pages):
+    """Every Ozon call mocked; extract_product answers from `pages` (url -> list of results)."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(rls, "STOCK_SUMMARY_HISTORY", str(tmp_path / "stock_update_history.jsonl"))
+    for name in ("REFETCH_LOG", "WRONG_URL_LOG", "UNMATCHED_SUMMARY_FILE", "WRONG_URL_SUMMARY_FILE"):
+        monkeypatch.setattr(rls, name, str(tmp_path / getattr(rls, name)))
+    monkeypatch.setattr(rls, "call", lambda *a, **k: (_ for _ in ()).throw(AssertionError("live call")))
+    monkeypatch.setattr(rls.time, "sleep", lambda s: None)
+    monkeypatch.setattr(rls, "fetch_live_ms_identifiers", lambda: set(url_map))
+    monkeypatch.setattr(rls, "load_legacy_url_map", lambda: dict(url_map))
+    monkeypatch.setattr(rls, "load_pipeline_url_map", lambda live: {})
+
+    def fake_live(oids):
+        rls.NOT_CREATED_SKIPPED.clear()
+        rls.SKU_BY_OFFER_ID.clear()
+        rls.SKU_BY_OFFER_ID.update({o: i for i, o in enumerate(sorted(url_map), 1)})
+        return set(url_map), len(url_map)
+    monkeypatch.setattr(rls, "fetch_live_offer_ids_matching", fake_live)
+
+    calls = []
+
+    def fake_extract(url):
+        calls.append(url)
+        queue = pages[url]
+        result = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(result, Exception):
+            raise result
+        return result
+    monkeypatch.setattr(rls, "extract_product", fake_extract)
+    monkeypatch.setattr(rls, "build_routed_stock_updates",
+                        lambda m: ([{"offer_id": o, "stock": s, "warehouse_id": 1} for o, s in m.items()], []))
+    seen = {"snapshot": [], "pushed": []}
+
+    def fake_snapshot(oids):
+        seen["snapshot"].append(set(oids))
+        return {o: 1 for o in oids}
+    monkeypatch.setattr(rls, "snapshot_ozon_stock", fake_snapshot)
+
+    def fake_push(updates):
+        rls.FAILED_OFFER_IDS.clear()
+        seen["pushed"].append(list(updates))
+        return len(updates), 0
+    monkeypatch.setattr(rls, "push_stock_updates", fake_push)
+    return calls, seen
+
+
+def _history(tmp_path):
+    lines = (tmp_path / "stock_update_history.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 1
+    return json.loads(lines[0])
+
+
+def test_f_main_leaves_code_less_page_unchanged_and_records_it(tmp_path, monkeypatch, capsys):
+    url_map = {**{o: URL_CODED for o in CODED}, **{o: URL_BARE for o in BARE}}
+    calls, seen = _patch_main(monkeypatch, tmp_path, url_map, {
+        URL_CODED: [ms_rows()],
+        URL_BARE: [ms_rows(code=None, parent="10000002222222")],
+    })
+    rls.UNVERIFIABLE_PAGES.append({"url": "stale", "offer_ids": ["MS-STALE"]})
+    monkeypatch.setattr(rls, "UNVERIFIABLE_REFETCHES", 7)
+
+    rls.main()
+
+    assert calls.count(URL_CODED) == 1 and calls.count(URL_BARE) == 2
+    line = _history(tmp_path)
+    assert PRE_TASK_KEYS <= set(line)
+    assert line["unverifiable_left_unchanged"] == len(BARE)
+    assert line["wrong_url_set_to_zero"] == 0 and line["pages_failed"] == 0
+    assert line["sizes_gone_set_to_zero"] == 0 and line["pages_checked"] == 2
+    assert line["products_checked"] == len(CODED) + len(BARE)
+    assert line["products_pushed_ok"] == len(CODED)
+    pushed = {u["offer_id"] for batch in seen["pushed"] for u in batch}
+    assert pushed == set(CODED)
+    assert seen["snapshot"] == [set(CODED)]
+    assert all(e["offer_id"] in CODED for e in line["examples"])
+    assert line["comparison"]["increased"] == 2
+
+    summary = (tmp_path / "unverifiable_offer_ids.txt").read_text(encoding="utf-8").split()
+    assert summary == sorted(BARE)
+    log = [json.loads(x) for x in
+           (tmp_path / "stock_refresh_unverifiable.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(log) == 1
+    assert log[0]["url"] == URL_BARE and sorted(log[0]["offer_ids"]) == sorted(BARE)
+    assert log[0]["page_parent_sku"] == "10000002222222" and log[0]["refetched"] is True
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", log[0]["date"])
+    assert not (tmp_path / "wrong_url_offer_ids.txt").exists()
+
+    out = capsys.readouterr().out
+    done = [x for x in out.splitlines() if x.startswith("Done.")]
+    assert len(done) == 1 and re.match(r"^Done\. \d+ updated", done[0])
+    assert done[0] == (f"Done. {len(CODED) * 1} updated, 0 failed, 0 skipped (no known URL), "
+                       f"{len(BARE)} left unchanged (no article code on the page).")
+    assert "left as it is on Ozon" in out
+
+
+def test_f_main_without_unverifiable_pages_keeps_the_done_line_and_empties_the_list(tmp_path, monkeypatch,
+                                                                                    capsys):
+    (tmp_path / "unverifiable_offer_ids.txt").write_text("MS-OLD-1\n", encoding="utf-8")
+    monkeypatch.setattr(rls, "UNVERIFIABLE_SUMMARY_FILE", "unverifiable_offer_ids.txt")
+    monkeypatch.setattr(rls, "UNVERIFIABLE_LOG", "stock_refresh_unverifiable.jsonl")
+    calls, seen = _patch_main(monkeypatch, tmp_path, {o: URL_CODED for o in CODED}, {URL_CODED: [ms_rows()]})
+    rls.main()
+    line = _history(tmp_path)
+    assert PRE_TASK_KEYS <= set(line) and line["unverifiable_left_unchanged"] == 0
+    assert (tmp_path / "unverifiable_offer_ids.txt").read_text(encoding="utf-8") == ""
+    assert not (tmp_path / "stock_refresh_unverifiable.jsonl").exists()
+    done = [x for x in capsys.readouterr().out.splitlines() if x.startswith("Done.")]
+    assert done == ["Done. 2 updated, 0 failed, 0 skipped (no known URL)."]
+    assert calls == [URL_CODED]
+
+
+def test_f_main_with_only_code_less_pages_still_writes_the_history_line(tmp_path, monkeypatch, capsys):
+    calls, seen = _patch_main(monkeypatch, tmp_path, {o: URL_BARE for o in BARE},
+                              {URL_BARE: [ms_rows(code=None)]})
+    rls.main()
+    line = _history(tmp_path)
+    assert PRE_TASK_KEYS <= set(line)
+    assert line["unverifiable_left_unchanged"] == len(BARE) and line["wrong_url_set_to_zero"] == 0
+    assert line["push_rows_ok"] == 0 and line["products_pushed_ok"] == 0 and line["routing_skipped"] == 0
+    assert line["comparison"] is None and line["examples"] == []
+    assert seen["pushed"] == [] and seen["snapshot"] == []
+    assert "Nothing to push." in capsys.readouterr().out
+    assert (tmp_path / "unverifiable_offer_ids.txt").read_text(encoding="utf-8").split() == sorted(BARE)

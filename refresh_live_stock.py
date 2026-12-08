@@ -38,6 +38,20 @@ source for their actual stock (business decision, 2026-08-26):
   - "unmatched": the page is confirmed correct, but this specific size no
     longer appears on it — treated as effectively sold out.
 
+A third case gets NO stock value at all (task #344, after 2026-12-02..08, when
+~510 M&S pages lost data-unique-product-id and ~1,800 offers were zeroed as
+"wrong URL"):
+
+  - "unverifiable": the page reads fine but lacks the identifier this offer
+    needs to be checked (the article code for T-coded offers, parent_sku for
+    legacy numeric-SKU offers; see page_identity_missing). The page is
+    re-fetched once after UNVERIFIABLE_REFETCH_WAIT_S (at most
+    MAX_UNVERIFIABLE_REFETCHES per run); if it still has no identifier, those
+    offers are left as they are on Ozon (not pushed, not routed, not zeroed),
+    logged to UNVERIFIABLE_LOG / UNVERIFIABLE_SUMMARY_FILE and counted in the
+    history line's `unverifiable_left_unchanged`. A page whose code is a
+    DIFFERENT product is still "wrong URL" -> 0, as before.
+
 Stock is routed to the correct warehouse (regular vs. small-items) via
 warehouse_routing.py — price-only rule: final sale price below $60 goes to
 the small-items warehouse, $60+ to the regular one (business instruction,
@@ -89,6 +103,19 @@ SIZE_BY_OFFER_ID = {}
 STOCK_EXAMPLE_SIZE_MAX = 40
 # How many stock-updated examples each run records in its history line.
 STOCK_EXAMPLES_COUNT = 3
+# Task #344: a page that reads fine but lacks the identifier an offer needs (no article code /
+# no parent_sku) is "unverifiable", not "wrong URL". It is re-fetched once after this wait, at
+# most MAX_UNVERIFIABLE_REFETCHES times per run (caps the extra time when the code disappears
+# site-wide); offers still unverifiable are left as they are on Ozon (nothing pushed).
+UNVERIFIABLE_REFETCH_WAIT_S = 3
+MAX_UNVERIFIABLE_REFETCHES = 100
+# Re-fetches done in this run (reset by main()).
+UNVERIFIABLE_REFETCHES = 0
+# One record per page whose offers were left unchanged: {url, offer_ids, page_parent_sku,
+# refetched}. Filled by build_stock_updates_for_url, cleared by main().
+UNVERIFIABLE_PAGES = []
+UNVERIFIABLE_LOG = "stock_refresh_unverifiable.jsonl"       # appended, one line per such page
+UNVERIFIABLE_SUMMARY_FILE = "unverifiable_offer_ids.txt"    # rewritten every run, empty when none
 
 
 def _example_size(size_for, oid):
@@ -300,6 +327,58 @@ def verify_url_matches_offer_id(offer_id, page_article_code, page_parent_sku):
     return False
 
 
+def _blank(value):
+    """True for None, NaN and empty / whitespace-only text."""
+    if value is None:
+        return True
+    if isinstance(value, float) and value != value:  # NaN
+        return True
+    return not str(value).strip()
+
+
+def page_identity_missing(offer_id, page_article_code, page_parent_sku):
+    """True when the page lacks the identifier THIS offer needs to be verified
+    (task #344): the article code for a T-coded offer, parent_sku for a legacy
+    numeric-SKU offer (a hyphen token of 9+ digits). Such an offer is
+    "unverifiable", not "wrong URL". False otherwise, including offers with no
+    identifier of their own (they stay "wrong URL" -> 0). Pure, never raises."""
+    try:
+        offer_id = str(offer_id or "")
+        if extract_article_code_from_offer_id(offer_id):
+            return _blank(page_article_code)
+        if any(t.isdigit() and len(t) >= 9 for t in offer_id.split("-")):
+            return _blank(page_parent_sku)
+        return False
+    except Exception:
+        return False
+
+
+def _classify_offers(offer_ids, page_article_code, page_parent_sku):
+    """(verified, unverifiable, wrong_url) lists, in offer_ids order."""
+    verified, unverifiable, wrong_url = [], [], []
+    for offer_id in offer_ids:
+        if verify_url_matches_offer_id(offer_id, page_article_code, page_parent_sku):
+            verified.append(offer_id)
+        elif page_identity_missing(offer_id, page_article_code, page_parent_sku):
+            unverifiable.append(offer_id)
+        else:
+            wrong_url.append(offer_id)
+    return verified, unverifiable, wrong_url
+
+
+def _page_identity(variant_rows):
+    """(article code, parent_sku, code source) from a page's first row."""
+    first = variant_rows[0] or {}
+    return first.get("ms_article_code"), first.get("parent_sku"), first.get("ms_article_code_source")
+
+
+def _code_source_note(source):
+    """' [code from product_base_code]' when the article code came from a fallback source."""
+    if not source or source == "unique_product_id":
+        return ""
+    return f" [code from {source}]"
+
+
 def _remember_size(offer_id, label):
     """Records the matched page size label for the history examples. Never raises."""
     try:
@@ -312,10 +391,11 @@ def _remember_size(offer_id, label):
 def build_stock_updates_for_url(url, offer_ids_for_url):
     """Re-fetches one M&S product page and returns (updates, unmatched,
     wrong_url, warning): updates is [{offer_id, stock}, ...] for every
-    offer_id in offer_ids_for_url — always, since both discrepancy cases
-    below still get a stock value (0), just via a different path than a
-    real page match; unmatched and wrong_url are reported alongside for
-    visibility even though their offer_ids are also present in updates.
+    offer_id in offer_ids_for_url except the "unverifiable" ones (see
+    below), since both discrepancy cases below still get a stock value (0),
+    just via a different path than a real page match; unmatched and
+    wrong_url are reported alongside for visibility even though their
+    offer_ids are also present in updates.
 
     unmatched = identity matches but the specific size doesn't appear on the
     page (e.g. a size Ozon still lists that M&S no longer sells in this
@@ -328,7 +408,24 @@ def build_stock_updates_for_url(url, offer_ids_for_url):
     out) rather than left at a possibly-stale prior value. The distinction
     still matters operationally: unmatched is usually a discontinued size,
     wrong_url means the mapping data itself needs fixing — hence both stay
-    separately logged even though the resulting stock action is the same."""
+    separately logged even though the resulting stock action is the same.
+
+    Unverifiable (task #344): an offer that fails the identity check only
+    because the page lacks the identifier it needs (page_identity_missing:
+    no article code for a T-coded offer, no parent_sku for a legacy
+    numeric-SKU one) is NOT wrong_url. The page is re-fetched once after
+    UNVERIFIABLE_REFETCH_WAIT_S (while UNVERIFIABLE_REFETCHES is under
+    MAX_UNVERIFIABLE_REFETCHES); good rows from the second read replace the
+    first for the code and the stock, and every offer is re-classified. A
+    failed or empty second read keeps the first rows. Offers still
+    unverifiable are in none of updates / unmatched / wrong_url (their stock
+    on Ozon is left as it is), get one record in UNVERIFIABLE_PAGES and are
+    named in the warning; a page with only such offers returns
+    ([], [], [], warning). The warning never starts with / contains
+    "fetch error" and is never "no product data found on page", the two
+    strings main() counts as failed pages. Fetch errors and pages without
+    product data on the FIRST read are unchanged (zeroed as unmatched)."""
+    global UNVERIFIABLE_REFETCHES
     try:
         variant_rows = extract_product(url)
     except Exception as e:
@@ -339,22 +436,61 @@ def build_stock_updates_for_url(url, offer_ids_for_url):
         zeroed = [{"offer_id": oid, "stock": 0} for oid in offer_ids_for_url]
         return zeroed, list(offer_ids_for_url), [], "no product data found on page"
 
-    page_article_code = variant_rows[0].get("ms_article_code")
-    page_parent_sku = variant_rows[0].get("parent_sku")
+    all_offer_ids = list(offer_ids_for_url)
+    page_article_code, page_parent_sku, code_source = _page_identity(variant_rows)
+    verified_offer_ids, unverifiable, wrong_url = _classify_offers(
+        all_offer_ids, page_article_code, page_parent_sku)
 
-    verified_offer_ids, wrong_url = [], []
-    for offer_id in offer_ids_for_url:
-        if verify_url_matches_offer_id(offer_id, page_article_code, page_parent_sku):
-            verified_offer_ids.append(offer_id)
-        else:
-            wrong_url.append(offer_id)
+    refetched, refetch_note = False, ""
+    if unverifiable and UNVERIFIABLE_REFETCHES < MAX_UNVERIFIABLE_REFETCHES:
+        # The identifier may only be missing from this one response: read the page once more.
+        time.sleep(UNVERIFIABLE_REFETCH_WAIT_S)
+        UNVERIFIABLE_REFETCHES += 1
+        refetched = True
+        try:
+            second_rows = extract_product(url)
+        except Exception as e:
+            second_rows = None
+            refetch_note = f" (second read failed: {type(e).__name__})"
+        if second_rows:
+            variant_rows = second_rows
+            page_article_code, page_parent_sku, code_source = _page_identity(variant_rows)
+            verified_offer_ids, unverifiable, wrong_url = _classify_offers(
+                all_offer_ids, page_article_code, page_parent_sku)
+        elif not refetch_note:
+            refetch_note = " (second read had no product data)"
 
+    unverifiable_warning = None
+    if unverifiable:
+        try:
+            UNVERIFIABLE_PAGES.append({"url": url, "offer_ids": list(unverifiable),
+                                       "page_parent_sku": page_parent_sku, "refetched": refetched})
+        except Exception:
+            pass
+        missing = []
+        if _blank(page_article_code):
+            missing.append("no article code")
+        if _blank(page_parent_sku):
+            missing.append("no SKU")
+        reason = " / ".join(missing or ["no identifier"]) + " on the page"
+        how = (f"re-fetched once{refetch_note}" if refetched
+               else f"not re-fetched (limit of {MAX_UNVERIFIABLE_REFETCHES} re-fetches per run reached)")
+        unverifiable_warning = (f"{len(unverifiable)} offer_id(s) left unchanged: {reason} "
+                                f"(page SKU {page_parent_sku!r}), {how} — stock not pushed")
+
+    code_note = _code_source_note(code_source)
     if not verified_offer_ids:
+        if not wrong_url:
+            # Only unverifiable offers: nothing to push for this page.
+            return [], [], [], unverifiable_warning
         zeroed = [{"offer_id": oid, "stock": 0} for oid in wrong_url]
-        return zeroed, [], wrong_url, (
-            f"URL does not match ANY of the {len(offer_ids_for_url)} offer_id(s) mapped to it "
-            f"(page is article {page_article_code!r} / SKU {page_parent_sku!r}) — mapping entry needs correcting."
+        warning = (
+            f"URL does not match ANY of the {len(wrong_url)} offer_id(s) mapped to it "
+            f"(page is article {page_article_code!r} / SKU {page_parent_sku!r}){code_note} — mapping entry needs correcting."
         )
+        if unverifiable_warning:
+            warning += "; " + unverifiable_warning
+        return zeroed, [], wrong_url, warning
 
     wrong_url_updates = [{"offer_id": oid, "stock": 0} for oid in wrong_url]
     offer_ids_for_url = verified_offer_ids
@@ -426,8 +562,10 @@ def build_stock_updates_for_url(url, offer_ids_for_url):
     if wrong_url:
         warnings.append(
             f"{len(wrong_url)} offer_id(s) mapped to this URL do NOT belong to it "
-            f"(page is article {page_article_code!r} / SKU {page_parent_sku!r}) — mapping entry needs correcting"
+            f"(page is article {page_article_code!r} / SKU {page_parent_sku!r}){code_note} — mapping entry needs correcting"
         )
+    if unverifiable_warning:
+        warnings.append(unverifiable_warning)
     warning = "; ".join(warnings) if warnings else None
     return updates, unmatched, wrong_url, warning
 
@@ -486,8 +624,44 @@ def push_stock_updates(updates):
     return total_ok, total_failed
 
 
+def unverifiable_offer_ids(pages=None):
+    """Sorted distinct offer_ids of the UNVERIFIABLE_PAGES records."""
+    ids = set()
+    for rec in (UNVERIFIABLE_PAGES if pages is None else pages) or []:
+        try:
+            ids.update(rec.get("offer_ids") or [])
+        except Exception:
+            continue
+    return sorted(ids)
+
+
+def write_unverifiable_files(pages, offer_ids, today=None):
+    """Appends one UNVERIFIABLE_LOG line per page and rewrites UNVERIFIABLE_SUMMARY_FILE
+    (empty when none). Reporting only: never raises."""
+    today = today or datetime.now().strftime("%Y-%m-%d")
+    try:
+        if pages:
+            with open(UNVERIFIABLE_LOG, "a", encoding="utf-8") as f:
+                for rec in pages:
+                    f.write(json.dumps({
+                        "date": today, "url": rec.get("url"), "offer_ids": rec.get("offer_ids"),
+                        "page_parent_sku": rec.get("page_parent_sku"), "refetched": rec.get("refetched"),
+                    }, ensure_ascii=False, default=str) + "\n")
+    except Exception as e:
+        print(f"(summary) couldn't write {UNVERIFIABLE_LOG}: {e}")
+    try:
+        with open(UNVERIFIABLE_SUMMARY_FILE, "w", encoding="utf-8") as f:
+            for oid in offer_ids:
+                f.write(f"{oid}\n")
+    except Exception as e:
+        print(f"(summary) couldn't write {UNVERIFIABLE_SUMMARY_FILE}: {e}")
+
+
 def main():
+    global UNVERIFIABLE_REFETCHES
     SIZE_BY_OFFER_ID.clear()
+    UNVERIFIABLE_PAGES.clear()
+    UNVERIFIABLE_REFETCHES = 0
     print("Fetching live MS-* offer_ids from Ozon (for products.csv-derived matching)...")
     live_ms_offer_ids = fetch_live_ms_identifiers()
     print(f"{len(live_ms_offer_ids)} MS-* offer_id(s) live.\n")
@@ -576,7 +750,37 @@ def main():
             for oid in sorted(set(all_unmatched)):
                 f.write(oid + "\n")
 
+    unverifiable_ids = unverifiable_offer_ids()
+    write_unverifiable_files(UNVERIFIABLE_PAGES, unverifiable_ids)
+    if unverifiable_ids:
+        print(f"{len(unverifiable_ids)} offer_id(s) on {len(UNVERIFIABLE_PAGES)} page(s) could not be checked: "
+              f"the M&S page read fine but had no article code (or SKU) to verify them against, even after "
+              f"one re-fetch ({UNVERIFIABLE_REFETCHES} page(s) re-fetched, at most "
+              f"{MAX_UNVERIFIABLE_REFETCHES} per run). Their stock was left as it is on Ozon (nothing pushed, "
+              f"not counted as wrong URL). Many of these at once means M&S changed or dropped the code on "
+              f"its pages. Full list in {UNVERIFIABLE_SUMMARY_FILE}, details in {UNVERIFIABLE_LOG}.\n")
+
+    def run_stats(**push):
+        """The history line's counts; `push` adds the push-step keys in their usual order."""
+        return {
+            "date": datetime.now().strftime("%Y-%m-%d"),
+            "pages_checked": len(offer_ids_by_url),
+            "pages_failed": pages_failed,
+            "products_checked": len(known_offer_ids),
+            "products_untouched_no_url": unknown_count,
+            "skipped_not_created": len(NOT_CREATED_SKIPPED),
+            "sizes_gone_set_to_zero": len(set(all_unmatched)),
+            "wrong_url_set_to_zero": len(set(all_wrong_url)),
+            "unverifiable_left_unchanged": len(unverifiable_ids),
+            **push,
+        }
+
     if not all_updates:
+        if unverifiable_ids:
+            # Still record the run, so a site-wide loss of the article code shows in the history.
+            write_stock_summary(run_stats(routing_skipped=0, push_rows_ok=0, push_rows_failed=0,
+                                          products_pushed_ok=0, products_push_failed=0, examples=[]),
+                                None, {}, set())
         return print("Nothing to push.")
 
     print("Deciding target warehouse per product (price routing, $60 threshold)...")
@@ -593,7 +797,10 @@ def main():
     before = snapshot_ozon_stock(offer_id_to_stock.keys())
 
     total_ok, total_failed = push_stock_updates(routed_updates)
-    print(f"\nDone. {total_ok} updated, {total_failed} failed, {unknown_count} skipped (no known URL).")
+    left_unchanged = (f", {len(unverifiable_ids)} left unchanged (no article code on the page)"
+                      if unverifiable_ids else "")
+    print(f"\nDone. {total_ok} updated, {total_failed} failed, {unknown_count} skipped (no known URL)"
+          f"{left_unchanged}.")
 
     try:
         examples = pick_stock_examples(before, offer_id_to_stock, url_for_offer_id, SKU_BY_OFFER_ID,
@@ -603,22 +810,14 @@ def main():
         print(f"(summary) couldn't pick stock examples: {e}")
         examples = []
 
-    write_stock_summary({
-        "date": datetime.now().strftime("%Y-%m-%d"),
-        "pages_checked": len(offer_ids_by_url),
-        "pages_failed": pages_failed,
-        "products_checked": len(known_offer_ids),
-        "products_untouched_no_url": unknown_count,
-        "skipped_not_created": len(NOT_CREATED_SKIPPED),
-        "sizes_gone_set_to_zero": len(set(all_unmatched)),
-        "wrong_url_set_to_zero": len(set(all_wrong_url)),
-        "routing_skipped": len(skipped_ids),
-        "push_rows_ok": total_ok,
-        "push_rows_failed": total_failed,
-        "products_pushed_ok": len({u["offer_id"] for u in routed_updates} - FAILED_OFFER_IDS),
-        "products_push_failed": len(FAILED_OFFER_IDS),
-        "examples": examples,
-    }, before, offer_id_to_stock, skipped_ids)
+    write_stock_summary(run_stats(
+        routing_skipped=len(skipped_ids),
+        push_rows_ok=total_ok,
+        push_rows_failed=total_failed,
+        products_pushed_ok=len({u["offer_id"] for u in routed_updates} - FAILED_OFFER_IDS),
+        products_push_failed=len(FAILED_OFFER_IDS),
+        examples=examples,
+    ), before, offer_id_to_stock, skipped_ids)
 
 
 if __name__ == "__main__":

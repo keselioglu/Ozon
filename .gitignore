@@ -18,6 +18,7 @@ processed_log.txt
 failed_urls.txt
 unmatched_offer_ids.txt
 wrong_url_offer_ids.txt
+unverifiable_offer_ids.txt
 ms_products_no_url.txt
 stuck_products_report.txt
 attrs_panties.txt
