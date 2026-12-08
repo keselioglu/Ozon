@@ -68,6 +68,28 @@ Rules shared by the jobs (2026-11-30):
   now writes `Starting H^&M stock refresh` (the bare `&` split the command, so the start line never
   reached the log; it now shows when the job really started, lock wait included). A block that
   outlasts the re-warms and the retry pass still aborts and fails `log-hm-stock`, as it should.
+  Task #338 (Dev Manager #340): on 2026-12-08 at 02:00 H&M answered every request with 403 "Access
+  Denied", the home page included: 946/946 "page 403" → ABORT → 0% H&M cost → 05:00 skipped H&M →
+  H&M stock and price 0 on the Overview. The re-warm reloaded the home page without looking at it.
+  Now every home-page load (the first warm-up in `read_all()`, which `read_hm()` calls after connecting;
+  each first-pass re-warm; the one before the retry pass) goes through `home_check()` (never raises):
+  HTTP 403 or "Access Denied" in the title = blocked (unknown status/title = not blocked). A blocked
+  home page starts a fresh session (`fresh_session()`: `page.context.clear_cookies()`, safe because
+  hm_chrome_profile is H&M-only, then the home page again with `REWARM_WAIT_MS`); still blocked → wait
+  `BLOCK_PROBE_WAIT_MS` (10 min) and another fresh session, at most `BLOCK_WAIT_MAX_MS` (60 min) of
+  waiting per run (`BlockGuard`, one per run). No product page is read while waiting; the H&M Chrome
+  lock stays held on purpose (worst case ~2h15m with a full read, under `hm_chrome_lock.STALE_S` 3 h).
+  Log lines: "H&M: home page blocked (403, title: Access Denied) - fresh session, cookies cleared (n)",
+  "H&M: still blocked - waiting 10 min (W of 60 min used)", "H&M: home page readable again (fresh
+  sessions n, waited W min)". Budget spent = a hard block: if the next 10 products all fail too, every
+  product not read yet gets "not read: H&M blocked (home page 403, title: Access Denied)", reading stops
+  and the retry pass is skipped ("retry pass skipped: H&M is blocking us (...)"), so a blocked site no
+  longer gets 900+ requests; one good read means the home-page signal was wrong and reading goes on.
+  `main()` then prints "H&M blocked us: home page 403 (title: Access Denied); N fresh session(s), waited
+  W min; K product(s) not read." just before the unchanged ABORT line (exit 2, nothing pushed, detail
+  file `pushed` false), or one note line when a run went on after a fresh session or a wait. The ABORT,
+  the 20% rule, the price job's 80% H&M cost rule and the history keys are unchanged. A block longer
+  than the hour still aborts and fails `log-hm-stock` / `overview`, as it should.
 - **Card errors are fixed daily** (`fix_product_errors.py`, owner rules 2026-12-01, Dev Manager #190).
   Only offers Ozon shows as "Не продаётся" with an ERROR_LEVEL_ERROR code; "Убран из продажи"
   (taken off sale on purpose) is never touched. **First rule** (owner task #236, task #240): an
