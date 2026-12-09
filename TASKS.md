@@ -9,16 +9,20 @@ How this works: add new tasks under **Todo**. When we start one, it moves to **I
 - **Owner action (task #352):** Run apply_windows_update_policy.bat as administrator once (right-click →
   Run as administrator). Windows Update then never restarts the PC while you're logged on (2026-12-09 03:59
   restart killed the 03:00 new-products run). The `windows-update-restart` health check fails until then.
-- **Install step (task #351), right after the merge:** from C:\Git\mands-product-crawl run
-  `python install_resume_task.py` once (no administrator). It's this task's install step for Dev Manager
-  after the merge; if nobody has run it, the owner runs it. Agents don't register scheduled tasks
-  themselves. It registers OzonSales_ResumeCutOffJobs. Until then nothing starts again a job that a
-  restart cut off, and `job-resume-cut-off` / `log-resume-cut-off` fail. If the task is registered by
-  21:45 on 2026-12-09, a tick that day (every 30 min, resumes only start 01:00-21:59) starts that day's
-  cut-off 03:00 new-products run again, which creates the day's offers. `log-new-products` /
-  `job-new-products` then pass on the re-check. Check: `schtasks /query /tn OzonSales_ResumeCutOffJobs`.
-  If Windows says access denied, don't run it as administrator: the owner runs the command from his own
-  session.
+- **Owner action (task #351):** in C:\Git\mands-product-crawl run `python install_resume_task.py` once
+  from a normal prompt (no administrator). It registers OzonSales_ResumeCutOffJobs (it creates no other
+  task and starts nothing by itself). Check afterwards: `schtasks /query /tn OzonSales_ResumeCutOffJobs`.
+  Why the owner: the Coder of task #351 did not register it, because its pipeline rule refused it
+  verbatim: "Never install things on this PC yourself (Desktop/Startup shortcuts, scheduled tasks,
+  services, global packages, registry). Write an installer script instead and list the exact one-time
+  commands in 'install_steps'". The command is listed as this task's install step. Nothing was
+  elevated and no other way to register it was tried. Run before 21:45 on 2026-12-09, the task's next
+  tick (every 30 min, resumes only start 01:00-21:59) also recovers that day's 03:00 new-products run,
+  cut off at 03:59, if it wasn't already resumed: at 12:26 a read-only `python resume_cut_off_jobs.py
+  --dry-run` showed it as the only cut-off job. Then `log-new-products` / `job-new-products` pass on the
+  next check once that run ends. Until the task is registered, nothing restarts a job that a restart cut
+  off, and `job-resume-cut-off` / `log-resume-cut-off` fail. If Windows says access denied, don't run it as
+  administrator. Undo: `schtasks /delete /tn OzonSales_ResumeCutOffJobs /f`.
 - Website check for M&S and H&M (feeds New Product Adding table)
 - Make discovery/upload honour New Product Adding URL targets and priorities
 - MVP2 ideas for #52 (Ozon Sales app):
@@ -103,4 +107,4 @@ How this works: add new tasks under **Todo**. When we start one, it moves to **I
 - ~~#99 Daily tasks tab: one section per scheduled task with six metrics (URLs checked, prices checked, SKU prices updated, campaign limit prices updated, SKU stock checked, SKU stock updated): refresh_prices.py writes price_refresh_history.jsonl and daily_price_update.py adds price_changed_ok / limit_changed_ok (#100), task_status.py load_task_metrics + TASK_METRIC_KEYS (#101), planner_ui.pyw display names (OzonSales_DailyStockUpdate → 'MS stock update', display only; the scheduler task isn't renamed) + build_task_sections + scrollable per-task cards replacing the jobs table, CLAUDE.md/TASKS.md (#102)~~ — 2026-11-25
 - ~~#199 Daily tasks tab: 3 random stock-updated examples beside the MS / H&M stock counts (SKU, clickable product URL, last / current Ozon stock): refresh_live_stock.py / refresh_hm_stock.py record `examples` in their run-history lines (#200), task_status.py passes a cleaned list through + planner_ui.pyw build_stock_examples and the side panel, CLAUDE.md/TASKS.md (#201)~~ — 2026-12-01
 - ~~#223 New H&M / M&S uploads always set colour name (10097) and maker size (9533) from the source text (variant_aspects.py, protected from improve_content); run_new_products.py skips a product whose variant combination clashes with an item already built in the same run (follow-up of #197)~~ — 2026-12-01
-- ~~#348 Re-run daily jobs cut off by a PC restart (2026-12-09 03:59 Windows Update restart killed the 03:00 new-products run): new-products lock/status survive a cut-off (#350), Windows Update policy "never restart while logged on" + `windows-update-restart` check (#352), the scheduled task for #353's resume_cut_off_jobs.py (#351): install_resume_task.py registers OzonSales_ResumeCutOffJobs (at sign-in + every 30 min 01:15-22:15, IgnoreNew, PT10H, no administrator) running run_resume_cut_off_jobs.bat; resumes only start 01:00-21:59; checks `job-resume-cut-off` / `log-resume-cut-off`, app card "Resume cut-off jobs". One-time after the merge, no administrator: `python install_resume_task.py` from the project folder (if Windows refuses, the owner runs it)~~ — 2026-12-09
+- ~~#348 Re-run daily jobs cut off by a PC restart (2026-12-09 03:59 Windows Update restart killed the 03:00 new-products run): new-products lock/status survive a cut-off (#350), Windows Update policy "never restart while logged on" + `windows-update-restart` check (#352), the scheduled task for #353's resume_cut_off_jobs.py (#351): install_resume_task.py registers OzonSales_ResumeCutOffJobs (at sign-in + every 30 min 01:15-22:15, IgnoreNew, PT10H, no administrator) running run_resume_cut_off_jobs.bat; resumes only start 01:00-21:59; checks `job-resume-cut-off` / `log-resume-cut-off`, app card "Resume cut-off jobs". Not registered yet on 2026-12-09: the Coder's pipeline rule forbids it to create scheduled tasks, so `python install_resume_task.py` (project folder, no administrator) is the task's install step and an owner action under Todo. Undo: `schtasks /delete /tn OzonSales_ResumeCutOffJobs /f`~~ — 2026-12-09
