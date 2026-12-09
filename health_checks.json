@@ -143,6 +143,13 @@
     "^STOP: "
    ],
    "task": "OzonSales_DailyContent"
+  },
+  {
+   "id": "windows-update-restart",
+   "name": "Windows Update can't restart the PC while logged on",
+   "why": "2026-12-09 Windows Update restarted the PC at 03:59 and killed the 03:00 new-products run: no new offers that day. The owner chose: never restart while logged on (the daily jobs only run while logged on).",
+   "run": "python windows_update_policy.py --check",
+   "timeout_s": 60
   }
  ]
 }

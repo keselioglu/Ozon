@@ -219,6 +219,34 @@ What the Ozon checks cover:
   `pages_failed` > 50, prices `urls_failed` + `urls_unverifiable` > 50 (a missing key counts 0, exactly 50
   passes), or a file has no valid line. (2026-12-02..07: ~1,800 M&S offers showed as sold out for 6 days
   while both jobs ended with "Done." and exit 0.)
+- `windows-update-restart` (task #352, not pre_merge: it reads this PC's registry): `python
+  windows_update_policy.py --check`, see "Windows Update restarts" below. It fails until the owner has run
+  `apply_windows_update_policy.bat` as administrator once: that is expected, never weaken or disable it.
+
+## Windows Update restarts (owner decision 2026-12-09, task #352)
+
+2026-12-09 at 03:59 Windows Update restarted the PC and killed the 03:00 new-products run (no new offers that
+day). The owner chose: **never restart while I'm logged on**. The daily jobs are Interactive, so they only run
+while the owner is logged on. Policy: five REG_DWORD values under ONE key,
+`HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU`: `NoAutoUpdate` 0, `AUOptions` 4 (auto download,
+scheduled install; `NoAutoRebootWithLoggedOnUsers` only works with it), `ScheduledInstallDay` 0 (every day),
+`ScheduledInstallTime` 12 (noon; with AUOptions 4 the default is 03:00, in the night jobs),
+`NoAutoRebootWithLoggedOnUsers` 1. Updates still download and install; only the restart waits for the owner
+(Settings shows "Some settings are managed by your organization"). A logged-off PC or a compliance deadline
+policy can still restart.
+- `windows_update_policy.py` (stdlib `winreg`; reader/writer/admin check injectable for tests). `--check`
+  (default) is read-only, no admin: exit 0 with "OK: Windows Update will not restart this PC while a user is
+  logged on (policy set)", else exit 1 with one `PROBLEM:` line per missing or wrong POLICY value (or
+  `AlwaysAutoRebootAtScheduledTime` 1) and "Windows may restart the PC during the 01:00-08:30 jobs (2026-12-09
+  03:59). Fix: right-click apply_windows_update_policy.bat -> Run as administrator, once." `--apply` exits 2
+  and writes nothing without admin (`shell32.IsUserAnAdmin`); with admin it writes ONLY the five values under
+  that key, prints each before -> after, then runs the check. It never touches another key or a service.
+- **Apply** (owner, once): right-click `apply_windows_update_policy.bat` → Run as administrator (started
+  normally it re-launches itself elevated through UAC), then read the result and press a key. Agents never
+  run `--apply` or the .bat.
+- **Undo**: delete those five values (e.g. regedit, or `reg delete
+  "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" /v NoAutoRebootWithLoggedOnUsers /f`, and the
+  same for the other four) as administrator; the check then fails again.
 
 ## Daily pipeline (legacy `daily_run.py`, retired 2026-11-30)
 
