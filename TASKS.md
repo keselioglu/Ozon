@@ -9,6 +9,16 @@ How this works: add new tasks under **Todo**. When we start one, it moves to **I
 - **Owner action (task #352):** Run apply_windows_update_policy.bat as administrator once (right-click →
   Run as administrator). Windows Update then never restarts the PC while you're logged on (2026-12-09 03:59
   restart killed the 03:00 new-products run). The `windows-update-restart` health check fails until then.
+- **Install step (task #351), right after the merge:** from C:\Git\mands-product-crawl run
+  `python install_resume_task.py` once (no administrator). It's this task's install step for Dev Manager
+  after the merge; if nobody has run it, the owner runs it. Agents don't register scheduled tasks
+  themselves. It registers OzonSales_ResumeCutOffJobs. Until then nothing starts again a job that a
+  restart cut off, and `job-resume-cut-off` / `log-resume-cut-off` fail. If the task is registered by
+  21:45 on 2026-12-09, a tick that day (every 30 min, resumes only start 01:00-21:59) starts that day's
+  cut-off 03:00 new-products run again, which creates the day's offers. `log-new-products` /
+  `job-new-products` then pass on the re-check. Check: `schtasks /query /tn OzonSales_ResumeCutOffJobs`.
+  If Windows says access denied, don't run it as administrator: the owner runs the command from his own
+  session.
 - Website check for M&S and H&M (feeds New Product Adding table)
 - Make discovery/upload honour New Product Adding URL targets and priorities
 - MVP2 ideas for #52 (Ozon Sales app):
