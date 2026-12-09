@@ -11,7 +11,8 @@ at once. The second job would attach to, or terminate, the first one's browser.
 
 The lock is a file (hm_chrome.lock: {"pid", "name", "started"}) created atomically. If it is held,
 the caller waits (log line every 5 min) up to `wait_s`, then raises ChromeBusy. A lock whose pid is
-gone, or that is older than STALE_S, is taken over. Stdlib only.
+gone, that is older than STALE_S, or that was taken before the PC last started (last_boot_ts(); a pid
+reused after a reboot must not keep it alive, task #350) is taken over. Stdlib only.
 """
 import json
 import os
@@ -59,6 +60,33 @@ def pid_alive(pid):
     return True
 
 
+def last_boot_ts():
+    """When the PC last started (epoch seconds): now minus GetTickCount64 on Windows. None elsewhere
+    or on any error; never raises. Sleep/hibernate (and Fast Startup's "shutdown") don't reset the
+    counter; a restart or a power cut does."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        tick = ctypes.windll.kernel32.GetTickCount64
+        tick.restype = ctypes.c_ulonglong
+        tick.argtypes = []
+        return time.time() - tick() / 1000.0
+    except Exception:
+        return None
+
+
+def started_before_boot(ts, now, boot_ts):
+    """True when `ts` is before the last boot. A boot time that is unknown or later than `now` (a
+    different clock, e.g. a test's) can't be compared and gives False."""
+    try:
+        if boot_ts is None or now is None or float(boot_ts) > float(now):
+            return False
+        return float(ts) < float(boot_ts)
+    except (TypeError, ValueError):
+        return False
+
+
 def read_lock(path=LOCK_FILE):
     try:
         with open(path, encoding="utf-8") as f:
@@ -67,12 +95,16 @@ def read_lock(path=LOCK_FILE):
         return None
 
 
-def is_stale(info, now=None, alive=pid_alive):
+def is_stale(info, now=None, alive=pid_alive, boot_ts=None):
+    """boot_ts: the last boot (epoch seconds); None = last_boot_ts(). Tests inject it."""
     if not info:
         return True
     now = time.time() if now is None else now
-    if now - float(info.get("started_ts") or 0) > STALE_S:
+    started_ts = float(info.get("started_ts") or 0)
+    if now - started_ts > STALE_S:
         return True
+    if started_before_boot(started_ts, now, last_boot_ts() if boot_ts is None else boot_ts):
+        return True   # taken before the PC restarted: its pid may now belong to another process
     return not alive(info.get("pid"))
 
 

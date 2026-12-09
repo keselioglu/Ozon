@@ -150,6 +150,15 @@ Rules shared by the jobs (2026-11-30):
 - **One code version per run.** `run_new_products.py` imports all its lazily-used modules at start
   (`PRELOAD`), because this folder is the live install and Dev Manager merges into it. An H&M
   failure (including an import error) never stops the M&S part.
+- **A cut-off new-products run is recoverable** (task #350). On 2026-12-09 at 03:59 Windows Update
+  restarted the PC during the 03:00 run: no `Done.`, no offers, a dead pid in `new_products.lock`
+  that blocked any re-run for 6 h, and `new_products_status.json` stuck on "running". Now
+  `lock_state()` takes over a lock whose pid isn't running, written before the last boot
+  (`hm_chrome_lock.last_boot_ts()`, GetTickCount64), unreadable / no pid, or 6 h+ old ("new_products.lock
+  from pid N (since HH:MM) is stale (<reason>) -- taking it over"); a live one still exits 3. A real
+  run that finds the status still "running" appends one `"state": "interrupted"` line (`date`,
+  `started_at` copied, `finished_at` null, `detected_at`, `note`) to `new_products_history.jsonl`
+  before its own. `hm_chrome_lock.is_stale()` also treats a lock taken before the last boot as stale.
 - **Variant aspects on every new upload** (task #223, after the #197 report: offers sharing one
   8292 page must differ in an aspect). H&M (`hm_catalog.build_items`) and M&S
   (`upload_to_ozon.build_ozon_item`) items now also carry colour name **10097** (source colour text

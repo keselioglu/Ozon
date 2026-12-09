@@ -25,6 +25,11 @@ Steps (each logged; any failure stops before the upload and is reported):
      fresh crawl count, H&M: 5 / 1 / 0) with the normal warehouse routing
   9. new_products_status.json + new_products_history.jsonl + a short Telegram message
 
+Lock (new_products.lock, plain pid): a live run makes a second one exit 3. A lock whose pid isn't
+running, written before the PC last started, unreadable, or 6 h old is taken over. A status still
+"running" at the start of a real run = the previous run was cut off (PC restart, killed): one
+"interrupted" line goes to new_products_history.jsonl and this run starts over (task #350).
+
     python run_new_products.py --dry-run     everything up to the upload, nothing written to
                                              Ozon or the state files, no translation calls
                                              (a placeholder translation tests the item build)
@@ -47,11 +52,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(HERE)
 
 import daily_plan  # noqa: E402
+import hm_chrome_lock  # noqa: E402  (stdlib only: pid_alive / last_boot_ts for the job's own lock)
 
 STATUS_FILE = "new_products_status.json"
 HISTORY_FILE = "new_products_history.jsonl"
 DRYRUN_FILE = "new_products_dryrun.json"
 LOCK_FILE = "new_products.lock"
+LOCK_STALE_S = 6 * 3600    # a lock this old is never a live run (the job's time limit is shorter)
+INTERRUPTED_NOTE = "cut off before it finished (PC restart or process killed); no result recorded"
 OVERSHOOT = 1.5            # look at this many more offers than needed (checks drop some)
 MS_OVERSHOOT = 3.0         # M&S loses more at build (already on Ozon, unmapped size/colour)
 MAX_MS_PAGES_PER_LABEL = 60  # product pages fetched per M&S category at most
@@ -936,6 +944,73 @@ def preload_modules(names=PRELOAD):
             log(f"! preload {name}: {type(e).__name__}: {str(e)[:200]}")
 
 
+# --- the job's own lock + a run cut off (task #350) ---------------------------------------------
+# 2026-12-09 03:59 Windows Update restarted the PC during the 03:00 run: its new_products.lock (a
+# dead pid) blocked any re-run for 6 h and new_products_status.json stayed "running" for ever.
+
+def lock_state(path, now=None, alive=hm_chrome_lock.pid_alive, boot_ts=None):
+    """(stale, reason, pid) for the new-products lock file (plain pid). Stale = missing, unreadable,
+    no int pid, written before the PC last started (boot_ts; None = hm_chrome_lock.last_boot_ts()),
+    LOCK_STALE_S old or more, or its pid isn't running. Pure apart from reading the file; never raises."""
+    if not os.path.exists(path):
+        return True, "no lock file", None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        mtime = os.path.getmtime(path)
+    except OSError as e:
+        return True, f"unreadable: {type(e).__name__}", None
+    try:
+        pid = int(text.strip())
+    except ValueError:
+        return True, "no pid in it", None
+    now = time.time() if now is None else now
+    if boot_ts is None:
+        boot_ts = hm_chrome_lock.last_boot_ts()
+    if hm_chrome_lock.started_before_boot(mtime, now, boot_ts):
+        return True, "PC restarted since", pid
+    if now - mtime >= LOCK_STALE_S:
+        return True, f"{(now - mtime) / 3600:.1f} h old", pid
+    try:
+        running = alive(pid)
+    except Exception:
+        running = False
+    if not running:
+        return True, f"pid {pid} not running", pid
+    return False, "pid running", pid
+
+
+def _lock_since(path):
+    try:
+        return datetime.fromtimestamp(os.path.getmtime(path)).strftime("%H:%M")
+    except (OSError, ValueError, OverflowError):
+        return "?"
+
+
+def note_interrupted_run():
+    """Call while holding the lock, before run() overwrites the status: a status still "running"
+    belongs to a run that was cut off (it can't be alive, we hold the lock). Appends ONE "interrupted"
+    line to HISTORY_FILE and returns it; a missing/corrupt/other status does nothing (None). Never raises."""
+    try:
+        with open(STATUS_FILE, encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(st, dict) or st.get("state") != "running":
+        return None
+    line = {"date": st.get("date"), "started_at": st.get("started_at"), "dry_run": False,
+            "state": "interrupted", "finished_at": None,
+            "detected_at": datetime.now().isoformat(timespec="seconds"), "note": INTERRUPTED_NOTE}
+    try:
+        with open(HISTORY_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
+    except OSError as e:
+        log(f"! could not record the cut-off run in {HISTORY_FILE}: {e}")
+    log(f"Previous run of {line['date']} (started {line['started_at']}) was cut off before it finished "
+        f"-- this run starts over")
+    return line
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Add new M&S + H&M products to Ozon (daily plan).")
     ap.add_argument("--dry-run", action="store_true")
@@ -952,11 +1027,18 @@ def main(argv=None):
     if a.date and not a.dry_run:
         ap.error("--date only with --dry-run")
     preload_modules()
-    if os.path.exists(LOCK_FILE) and time.time() - os.path.getmtime(LOCK_FILE) < 6 * 3600:
-        log(f"{LOCK_FILE} exists -- another run is active. Exiting.")
+    lock_name = os.path.basename(LOCK_FILE)
+    stale, reason, holder = lock_state(LOCK_FILE, alive=hm_chrome_lock.pid_alive)
+    if not stale:
+        log(f"{lock_name} exists -- another run is active (pid {holder}, since {_lock_since(LOCK_FILE)}). Exiting.")
         return 3
+    if os.path.exists(LOCK_FILE):
+        log(f"{lock_name} from pid {holder if holder is not None else '?'} (since {_lock_since(LOCK_FILE)}) "
+            f"is stale ({reason}) -- taking it over")
     with open(LOCK_FILE, "w") as f:
         f.write(str(os.getpid()))
+    if not a.dry_run:
+        note_interrupted_run()
     report = {"date": a.date or daily_plan.utc_today(), "dry_run": a.dry_run}
     rc = 0
     try:

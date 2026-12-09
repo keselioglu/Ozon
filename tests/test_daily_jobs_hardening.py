@@ -120,6 +120,56 @@ def test_pid_alive_self_and_garbage():
     assert not lock.pid_alive(0)
 
 
+# --- task #350: a lock taken before the last boot is stale (a reused pid must not keep it) -----
+
+def test_lock_started_before_boot_is_stale_even_when_alive():
+    now = 1_800_000_000.0
+    info = {"pid": 4321, "name": "refresh_hm_stock", "started_ts": now - 3600}
+    assert lock.is_stale(info, now=now, alive=lambda pid: True, boot_ts=now - 600)
+    # taken after the boot, pid alive, young -> still held
+    assert not lock.is_stale(info, now=now, alive=lambda pid: True, boot_ts=now - 7200)
+
+
+def test_unknown_or_future_boot_time_is_ignored():
+    now = 1_800_000_000.0
+    info = {"pid": 4321, "name": "x", "started_ts": now - 3600}
+    assert not lock.is_stale(info, now=now, alive=lambda pid: True, boot_ts=now + 60)   # other clock
+    assert lock.is_stale(info, now=now, alive=lambda pid: False, boot_ts=now + 60)      # pid rule kept
+
+
+def test_is_stale_reads_last_boot_ts_by_default(monkeypatch):
+    now = 1_800_000_000.0
+    info = {"pid": 4321, "name": "x", "started_ts": now - 3600}
+    monkeypatch.setattr(lock, "last_boot_ts", lambda: now - 60)
+    assert lock.is_stale(info, now=now, alive=lambda pid: True)
+    monkeypatch.setattr(lock, "last_boot_ts", lambda: None)
+    assert not lock.is_stale(info, now=now, alive=lambda pid: True)
+
+
+def test_acquire_takes_over_a_lock_from_before_the_boot(tmp_path, monkeypatch):
+    p = str(tmp_path / "l.lock")
+    t = lock.time.time()
+    with open(p, "w") as f:
+        json.dump({"pid": 4321, "name": "before-reboot", "started": "x", "started_ts": t - 1800}, f)
+    monkeypatch.setattr(lock, "last_boot_ts", lambda: t - 600)
+    lock.acquire("me", path=p, alive=lambda pid: True, log=lambda m: None)
+    assert json.load(open(p))["name"] == "me"
+
+
+def test_last_boot_ts_is_a_past_time_or_none():
+    b = lock.last_boot_ts()
+    if os.name == "nt":
+        assert isinstance(b, float) and 0 < b <= lock.time.time()
+    else:
+        assert b is None
+
+
+def test_last_boot_ts_never_raises(monkeypatch):
+    import ctypes
+    monkeypatch.setattr(ctypes, "windll", None, raising=False)   # any error -> None
+    assert lock.last_boot_ts() is None
+
+
 # --- new products: one code version per run --------------------------------------------------
 
 def test_preload_imports_every_lazy_module(monkeypatch):
