@@ -86,3 +86,5 @@ variant_fix_report.txt
 variant_fix_log.jsonl
 # overview_refresh.py (task #231) run history
 overview_refresh_history.jsonl
+# resume_cut_off_jobs.py (task #353) daily log; its history resume_cut_off_jobs_history.jsonl is covered by *.jsonl
+resume_cut_off_jobs_*.log

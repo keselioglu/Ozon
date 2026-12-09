@@ -185,6 +185,24 @@ Rules shared by the jobs (2026-11-30):
   and counts the page in `urls_unverifiable` (not in `urls_failed`). A page whose code belongs to a
   DIFFERENT product is still "wrong URL" → stock 0, as before. The `ms-identity` health check
   alarms above 50.
+- **A job cut off by a restart or sign-out is started again** (task #353, Dev Manager #347). On
+  2026-12-09 a Windows Update restart at 03:59 killed the 03:00 new products job (last result
+  0x40010004, which `task_status` now shows as "Stopped by a restart or sign-out"; its log has no end
+  line). "Start when available" only covers missed starts. `resume_cut_off_jobs.py`
+  (`run_resume_cut_off_jobs.bat`, log `resume_cut_off_jobs_YYYY-MM-DD.log`) reads the last 64 KB of
+  today's log (local date) of each job in `JOBS`. These are the same task/glob pairs as the `log-*`
+  checks, and a test keeps them in step. `log_state()`: no or blank log = `not_run`; last non-blank
+  line = the .bat's own `[<date> H:MM:SS,cc] Finished with exit code N` or `[...] SKIPPED:` line
+  (`END_LINE_RE`, needs centiseconds, so Python's `[03:00:22]` lines never match) = `finished`;
+  anything else = `cut_off`. A cut-off job is started again with `schtasks /run /tn <task>`, the only
+  scheduler write. It runs in `JOBS` order, one at a time: the helper waits for each run
+  (`POLL_S` 30 s, `START_GRACE_S` 120 s, `WAIT_MAX_S` 4.5 h) and looks at the next job again before
+  starting it. A cut-off job is skipped when the task is missing, disabled, running, its last result
+  is 0x41306 (ended by hand or by its time limit), or it was already resumed `MAX_RESUMES_PER_DAY`
+  (2) times today (`resume_cut_off_jobs_history.jsonl`, one line per real run). `--dry-run`
+  (optionally `--date`) starts nothing and writes nothing. Exit 1 if the scheduler query or a start
+  failed. The at-sign-in scheduled task that runs the .bat is registered separately (not by task
+  #353).
 
 ## Health checks
 

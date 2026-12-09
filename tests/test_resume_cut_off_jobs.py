@@ -1,0 +1,595 @@
+"""Offline tests for resume_cut_off_jobs.py (task #353, Dev Manager #347). No scheduler call, no real
+sleep, no writes outside tmp_path: the scheduler query, the run-now runner and the sleep are fakes.
+The log samples are the real 2026-12-09 shapes (the new products job killed by a Windows Update restart
+at 03:59: a .bat start line, then Python lines, no "Finished with exit code" line)."""
+import json
+import re
+import subprocess
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+
+import pytest
+
+import resume_cut_off_jobs as rc
+import task_status
+
+ROOT = Path(__file__).resolve().parent.parent
+TODAY = "2026-12-09"
+NOW = datetime(2026, 12, 9, 12, 30, tzinfo=timezone(timedelta(hours=3)))
+
+NEW_PRODUCTS_1209 = (
+    "[09/12/2026  3:00:04,10] Starting new products run \n"
+    "[03:00:22] Ozon: 19085 offer(s) on the account (left out of the plan)\n"
+    "[03:00:23] Rules: daily 2000, min sale $15, max cost 8000 TL\n"
+    "    page 13: 10 product link(s), 10 new\n"
+    "    page 14: 0 product link(s), 0 new\n"
+)
+FINISHED_0 = (
+    "[09/12/2026  2:00:03,79] Starting H&M stock refresh \n"
+    "Done. {\"date\": \"2026-12-09\"}\n"
+    "[09/12/2026  2:48:10,73] Finished with exit code 0 \n"
+)
+FINISHED_2 = (
+    "[09/12/2026  7:30:02,78] Content development: longer descriptions, max 150 offers \n"
+    "STOP: yesterday's batch lowered the rating\n"
+    "[09/12/2026  7:30:40,01] Finished with exit code 2 \n"
+)
+SKIPPED = (
+    "[24/11/2026  1:00:03,69] Preflight \n"
+    "M&S not reachable\n"
+    "[24/11/2026  1:00:09,12] SKIPPED: preflight failed, no stock pushed. \n"
+)
+# run_price_update.bat loses its first lines to the bare & in "M&S": a price run killed inside
+# refresh_prices.py has Python lines only
+PRICE_PYTHON_ONLY = (
+    "Fetching live MS-* offer_ids from Ozon (for products.csv-derived matching)...\n"
+    "Confirming which of those offer_ids are actually live right now...\n"
+    "19115 product(s) live on the account in total.\n"
+    "  [1200/2408] pages read\n"
+)
+FIX_FINISHED = (
+    "[09/12/2026  6:30:02,44] Checking and fixing offers with Ozon card errors \n"
+    "Done. 7 with Ozon errors (239 not for sale): archived 3 (3 older than 3 months), re-imported 4.\n"
+    "[09/12/2026  6:30:34,13] Finished with exit code 0 \n"
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_scheduler_or_sleep(monkeypatch):
+    """Nothing here may start a real task or really sleep."""
+    def no_run(*a, **k):
+        raise AssertionError("subprocess.run called in a test")
+
+    def no_sleep(*a, **k):
+        raise AssertionError("time.sleep called in a test")
+
+    monkeypatch.setattr(rc.subprocess, "run", no_run)
+    monkeypatch.setattr(rc.time, "sleep", no_sleep)
+    monkeypatch.setattr(rc.task_status, "query_scheduled_tasks",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("real query")))
+
+
+def _row(name, status="Ready", state="Enabled", code=0x40010004):
+    return {"name": name, "path": "\\" + name, "status": status, "state": state,
+            "last_result_code": code}
+
+
+def _all_rows(**overrides):
+    rows = []
+    for task, _ in rc.JOBS:
+        kw = overrides.get(task, {})
+        rows.append(_row(task, **kw))
+    return rows
+
+
+def _write_logs(tmp_path, logs, date=TODAY):
+    for task, pattern in rc.JOBS:
+        text = logs.get(task)
+        if text is not None:
+            (tmp_path / rc.log_name(pattern, date)).write_bytes(text.encode("utf-8"))
+
+
+def _normal_day_logs():
+    """Every job finished except new products (the 2026-12-09 shape)."""
+    return {
+        "OzonSales_DailyStockUpdate": FINISHED_0,
+        "OzonSales_DailyHMStockUpdate": FINISHED_0,
+        "OzonSales_DailyNewProducts": NEW_PRODUCTS_1209,
+        "OzonSales_DailyPriceUpdate": FINISHED_0,
+        "OzonSales_DailyFixProductErrors": FIX_FINISHED,
+        "OzonSales_DailyContent": FINISHED_0,
+    }
+
+
+class FakeScheduler:
+    """Fake scheduler: query() returns rows; runner() records the run-now call and makes the task show
+    Running for `run_polls` queries, then Ready with result 0."""
+
+    def __init__(self, rows, run_polls=2, rc_value=0):
+        self.rows = {r["name"]: dict(r) for r in rows}
+        self.run_polls = run_polls
+        self.rc_value = rc_value
+        self.calls = []
+        self.queries = 0
+        self.left = {}
+
+    def query(self):
+        self.queries += 1
+        for name in list(self.left):
+            if self.left[name] <= 0:
+                self.rows[name].update(status="Ready", last_result_code=0)
+                del self.left[name]
+            else:
+                self.left[name] -= 1
+        return [dict(r) for r in self.rows.values()], None
+
+    def runner(self, args):
+        self.calls.append(list(args))
+        if self.rc_value == 0:
+            name = args[-1]
+            self.rows[name].update(status="Running", last_result_code=0x41301)
+            self.left[name] = self.run_polls
+        return self.rc_value, "SUCCESS: Attempted to run the scheduled task." if self.rc_value == 0 else "ERROR"
+
+
+# log_state ------------------------------------------------------------------------------------------------
+
+def test_finished_exit_0_and_2():
+    assert rc.log_state(FINISHED_0) == {"state": "finished",
+                                        "last_line": "[09/12/2026  2:48:10,73] Finished with exit code 0"}
+    assert rc.log_state(FINISHED_2)["state"] == "finished"
+    assert rc.log_state("[09/12/2026 14:12:01,55] Finished with exit code -1073741510\n")["state"] == "finished"
+
+
+def test_skipped_line_is_finished():
+    st = rc.log_state(SKIPPED)
+    assert st["state"] == "finished" and "SKIPPED: preflight failed" in st["last_line"]
+
+
+def test_new_products_1209_is_cut_off():
+    st = rc.log_state(NEW_PRODUCTS_1209)
+    assert st == {"state": "cut_off", "last_line": "page 14: 0 product link(s), 0 new"}
+
+
+def test_python_only_log_is_cut_off():
+    assert rc.log_state(PRICE_PYTHON_ONLY)["state"] == "cut_off"
+
+
+def test_python_stamped_finished_line_is_not_an_end_line():
+    # Python's own "[03:00:22]" stamp has no centiseconds
+    assert rc.log_state("[03:00:22] Finished with exit code 0\n")["state"] == "cut_off"
+    # daily_price_update.py prints an unstamped "SKIPPED:" line
+    assert rc.log_state("== H&M ==\nSKIPPED: too few costs\n")["state"] == "cut_off"
+
+
+def test_finished_then_a_new_start_is_cut_off():
+    text = FINISHED_0 + "[09/12/2026 10:15:00,01] Starting new products run \n[10:15:20] Ozon: 1 offer(s)\n"
+    assert rc.log_state(text)["state"] == "cut_off"
+    # a new start line alone (killed before Python wrote anything) is cut off too
+    assert rc.log_state(FINISHED_0 + "[09/12/2026 10:15:00,01] Starting new products run \n")["state"] == "cut_off"
+
+
+def test_missing_empty_blank_are_not_run():
+    for text in (None, "", "   \n\n \r\n", b""):
+        assert rc.log_state(text) == {"state": "not_run", "last_line": None}
+
+
+def test_trailing_blank_lines_ignored():
+    assert rc.log_state(FINISHED_0 + "\n\n   \r\n")["state"] == "finished"
+    assert rc.log_state(FINISHED_0.replace("\n", "\r\n") + "\r\n\r\n")["state"] == "finished"
+
+
+def test_turkish_and_us_date_stamps():
+    assert rc.log_state("x\n[09.12.2026  3:00:04,10] Finished with exit code 0 \n")["state"] == "finished"
+    assert rc.log_state("x\n[Wed 12/09/2026  3:00:04.10] Finished with exit code 1 \n")["state"] == "finished"
+    assert rc.log_state("x\n[Çar 09.12.2026 13:00:04,10] SKIPPED: x\n")["state"] == "finished"
+    assert rc.log_state("x\n[12/09/2026 15:20:11.07] Finished with exit code 0\n")["state"] == "finished"
+
+
+def test_last_line_truncated_and_never_raises():
+    st = rc.log_state("x" * 500 + "\n")
+    assert st["state"] == "cut_off" and len(st["last_line"]) == rc.LAST_LINE_MAX == 160
+    assert rc.log_state(12345)["state"] == "not_run"
+
+
+def test_read_log_tail_reads_only_the_tail_and_replaces_bad_bytes(tmp_path):
+    p = tmp_path / "x.log"
+    p.write_bytes(b"A" * (200 * 1024) + b"\n\xff\xfe bad\n" + FINISHED_0.encode("utf-8"))
+    text = rc.read_log_tail(str(p))
+    assert len(text.encode("utf-8")) <= rc.LOG_TAIL_BYTES + 16
+    assert "�" in text
+    assert rc.log_state(text)["state"] == "finished"
+    assert rc.read_log_tail(str(tmp_path / "missing.log")) is None
+
+
+# decide ---------------------------------------------------------------------------------------------------
+
+def _states(**kw):
+    out = {task: {"state": "finished", "last_line": "[..] Finished with exit code 0"} for task, _ in rc.JOBS}
+    for task, state in kw.items():
+        out[task] = {"state": state, "last_line": "x"}
+    return out
+
+
+NP = "OzonSales_DailyNewProducts"
+
+
+def _decision(jobs, task=NP):
+    return next(j for j in jobs if j["task"] == task)
+
+
+def test_decide_resumes_a_cut_off_job_in_jobs_order():
+    jobs = rc.decide(_states(**{NP: "cut_off"}), _all_rows(), [], TODAY)
+    assert [j["task"] for j in jobs] == [t for t, _ in rc.JOBS]
+    d = _decision(jobs)
+    assert d["action"] == "resume" and d["state"] == "cut_off"
+    assert d["log"] == "new_products_daily_2026-12-09.log"
+    assert d["last_result"] == "0x40010004"
+    for j in jobs:
+        if j["task"] != NP:
+            assert j["action"] == "none" and j["reason"] == "finished"
+
+
+def test_decide_not_run_is_none():
+    jobs = rc.decide({}, _all_rows(), [], TODAY)
+    assert all(j["action"] == "none" and j["state"] == "not_run" for j in jobs)
+
+
+def test_decide_skip_not_in_scheduler():
+    rows = [r for r in _all_rows() if r["name"] != NP]
+    d = _decision(rc.decide(_states(**{NP: "cut_off"}), rows, [], TODAY))
+    assert d["action"] == "skip" and d["reason"] == "not in Task Scheduler"
+
+
+def test_decide_skip_when_query_failed():
+    d = _decision(rc.decide(_states(**{NP: "cut_off"}), None, [], TODAY))
+    assert d["action"] == "skip" and "could not be read" in d["reason"]
+
+
+@pytest.mark.parametrize("kw", [{"state": "Disabled"}, {"state": "Devre dışı"}, {"status": "Disabled"}])
+def test_decide_skip_disabled(kw):
+    d = _decision(rc.decide(_states(**{NP: "cut_off"}), _all_rows(**{NP: kw}), [], TODAY))
+    assert d["action"] == "skip" and d["reason"] == "the task is disabled"
+
+
+@pytest.mark.parametrize("status", ["Running", "Çalışıyor", "running"])
+def test_decide_skip_running(status):
+    d = _decision(rc.decide(_states(**{NP: "cut_off"}), _all_rows(**{NP: {"status": status}}), [], TODAY))
+    assert d["action"] == "skip" and d["reason"] == "still running"
+
+
+def test_decide_skip_ended_by_hand_or_time_limit():
+    d = _decision(rc.decide(_states(**{NP: "cut_off"}), _all_rows(**{NP: {"code": 0x41306}}), [], TODAY))
+    assert d["action"] == "skip" and "ended by hand or by its time limit" in d["reason"]
+
+
+def test_decide_cap_of_two_resumes_a_day_from_history():
+    one = [{"date": TODAY, "resumed": [NP]}, {"date": "2026-12-08", "resumed": [NP, NP]}]
+    assert _decision(rc.decide(_states(**{NP: "cut_off"}), _all_rows(), one, TODAY))["action"] == "resume"
+    two = one + [{"date": TODAY, "resumed": ["OzonSales_DailyPriceUpdate", NP]}]
+    d = _decision(rc.decide(_states(**{NP: "cut_off"}), _all_rows(), two, TODAY))
+    assert rc.MAX_RESUMES_PER_DAY == 2
+    assert d["action"] == "skip" and "already resumed 2 time(s) today" in d["reason"]
+    # another day's resumes don't count
+    assert _decision(rc.decide(_states(**{NP: "cut_off"}), _all_rows(), two, "2026-12-10"))["action"] == "resume"
+
+
+def test_load_history_skips_bad_lines(tmp_path):
+    p = tmp_path / rc.HISTORY_NAME
+    p.write_text('{"date": "2026-12-09", "resumed": ["X"]}\nnot json\n\n[1, 2]\n', encoding="utf-8")
+    assert rc.load_history(str(p)) == [{"date": "2026-12-09", "resumed": ["X"]}]
+    assert rc.load_history(str(tmp_path / "missing.jsonl")) == []
+
+
+# JOBS = the log checks --------------------------------------------------------------------------------------
+
+def test_jobs_match_the_log_health_checks():
+    checks = json.loads((ROOT / "health_checks.json").read_text(encoding="utf-8"))["checks"]
+    pairs = [(c["task"], c["glob"]) for c in checks if c.get("kind") == "log"]
+    assert pairs == list(rc.JOBS)
+
+
+# main -------------------------------------------------------------------------------------------------------
+
+def _main(tmp_path, sched, argv=(), sleeps=None):
+    lines = []
+    sleeps = [] if sleeps is None else sleeps
+    code = rc.main(list(argv) + ["--repo-dir", str(tmp_path)], runner=sched.runner, query=sched.query,
+                   sleep=sleeps.append, now=NOW, out=lines.append)
+    return code, lines
+
+
+def test_dry_run_starts_nothing_and_writes_no_history(tmp_path):
+    _write_logs(tmp_path, _normal_day_logs())
+    sched = FakeScheduler(_all_rows())
+    code, lines = _main(tmp_path, sched, ["--dry-run", "--date", TODAY])
+    assert code == 0
+    assert sched.calls == []
+    assert not (tmp_path / rc.HISTORY_NAME).exists()
+    np_line = next(x for x in lines if "(OzonSales_DailyNewProducts)" in x)
+    assert np_line == ('New products (OzonSales_DailyNewProducts): cut off, last log line '
+                       '"page 14: 0 product link(s), 0 new" (last result 0x40010004) -> would resume')
+    assert sum(1 for x in lines if ": finished, last log line" in x) == 5
+    assert lines[-1] == "Done (dry run). 1 cut-off job(s) would be resumed, 0 skipped (2026-12-09)."
+
+
+def test_real_run_calls_run_now_once_and_appends_one_history_line(tmp_path):
+    _write_logs(tmp_path, _normal_day_logs())
+    sched = FakeScheduler(_all_rows())
+    sleeps = []
+    code, lines = _main(tmp_path, sched, sleeps=sleeps)
+    assert code == 0
+    assert sched.calls == [["schtasks", "/run", "/tn", "OzonSales_DailyNewProducts"]]
+    assert sleeps == []          # one job: nothing to wait for before a next start
+    assert any(x.endswith("-> resumed") and "(OzonSales_DailyNewProducts)" in x for x in lines)
+    assert lines[-1] == "Done. 1 cut-off job(s) resumed, 0 skipped (2026-12-09)."
+    hist = (tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8").splitlines()
+    assert len(hist) == 1
+    rec = json.loads(hist[0])
+    assert rec["date"] == TODAY and rec["resumed"] == [NP]
+    assert datetime.fromisoformat(rec["at"]).tzinfo is not None
+    assert [j["task"] for j in rec["jobs"]] == [t for t, _ in rc.JOBS]
+    for j in rec["jobs"]:
+        assert set(j) == {"task", "log", "state", "action", "reason", "last_result", "run_rc"}
+    np_job = _decision(rec["jobs"])
+    assert np_job["state"] == "cut_off" and np_job["action"] == "resume" and np_job["run_rc"] == 0
+    assert np_job["last_result"] == "0x40010004"
+    # the next sign-in the same day: the history counts 1, a second resume is still allowed, a third not
+    code, _ = _main(tmp_path, FakeScheduler(_all_rows()))
+    sched3 = FakeScheduler(_all_rows())
+    code3, lines3 = _main(tmp_path, sched3)
+    assert sched3.calls == [] and code3 == 0
+    assert lines3[-1] == "Done. 0 cut-off job(s) resumed, 1 skipped (2026-12-09)."
+
+
+def test_nothing_to_do_exits_0_and_still_writes_history(tmp_path):
+    sched = FakeScheduler(_all_rows())
+    code, lines = _main(tmp_path, sched)
+    assert code == 0 and sched.calls == []
+    assert lines[-1] == "Done. 0 cut-off job(s) resumed, 0 skipped (2026-12-09)."
+    assert all("no log today -> nothing to do" in x for x in lines[:-1])
+    rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
+    assert rec["resumed"] == [] and len(rec["jobs"]) == 6
+
+
+def test_failed_start_exits_1(tmp_path):
+    _write_logs(tmp_path, _normal_day_logs())
+    sched = FakeScheduler(_all_rows(), rc_value=1)
+    code, lines = _main(tmp_path, sched)
+    assert code == 1
+    assert sched.calls == [["schtasks", "/run", "/tn", NP]]
+    assert any("resume FAILED (schtasks exit 1" in x for x in lines)
+    assert lines[-1] == "Done. 0 cut-off job(s) resumed, 0 skipped, 1 failed to start (2026-12-09)."
+    rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
+    assert rec["resumed"] == [] and _decision(rec["jobs"])["run_rc"] == 1
+
+
+def test_query_failure_exits_1_and_starts_nothing(tmp_path):
+    _write_logs(tmp_path, _normal_day_logs())
+    calls = []
+    lines = []
+    code = rc.main(["--repo-dir", str(tmp_path)], runner=lambda a: calls.append(a) or (0, ""),
+                   query=lambda: ([], "schtasks timed out after 30s"), sleep=lambda s: None,
+                   now=NOW, out=lines.append)
+    assert code == 1 and calls == []
+    assert lines[0].startswith("Task Scheduler could not be read")
+    assert "skipped: Task Scheduler could not be read" in next(x for x in lines if NP in x)
+
+
+def test_raising_query_exits_1_without_a_crash(tmp_path):
+    _write_logs(tmp_path, _normal_day_logs())
+    lines = []
+
+    def query():
+        raise OSError("no scheduler")
+
+    code = rc.main(["--repo-dir", str(tmp_path)], runner=lambda a: (0, ""), query=query,
+                   sleep=lambda s: None, now=NOW, out=lines.append)
+    assert code == 1 and "no scheduler" in lines[0]
+
+
+def test_failed_recheck_query_skips_the_later_job_and_exits_1(tmp_path):
+    logs = _normal_day_logs()
+    logs["OzonSales_DailyPriceUpdate"] = PRICE_PYTHON_ONLY
+    _write_logs(tmp_path, logs)
+    sched = FakeScheduler(_all_rows(), run_polls=1)   # query 2 sees Running, query 3+ fail
+    real_query = sched.query
+    n = {"q": 0}
+
+    def query():
+        n["q"] += 1
+        return real_query() if n["q"] <= 2 else ([], "schtasks timed out after 30s")
+
+    lines = []
+    code = rc.main(["--repo-dir", str(tmp_path)], runner=sched.runner, query=query, sleep=lambda s: None,
+                   now=NOW, out=lines.append)
+    assert code == 1
+    assert sched.calls == [["schtasks", "/run", "/tn", NP]]
+    rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
+    price = _decision(rec["jobs"], "OzonSales_DailyPriceUpdate")
+    assert price["action"] == "skip" and "could not be read" in price["reason"]
+
+
+def test_two_cut_off_jobs_resume_in_order_one_at_a_time(tmp_path):
+    logs = _normal_day_logs()
+    logs["OzonSales_DailyPriceUpdate"] = PRICE_PYTHON_ONLY
+    _write_logs(tmp_path, logs)
+    sched = FakeScheduler(_all_rows(), run_polls=3)
+    order = []
+    real_runner = sched.runner
+
+    def runner(args):
+        # the price job only starts once new products no longer shows Running
+        order.append((args[-1], sched.rows[NP]["status"]))
+        return real_runner(args)
+
+    sched.runner = runner
+    sleeps = []
+    code, lines = _main(tmp_path, sched, sleeps=sleeps)
+    assert code == 0
+    assert sched.calls == [["schtasks", "/run", "/tn", NP],
+                           ["schtasks", "/run", "/tn", "OzonSales_DailyPriceUpdate"]]
+    assert order[0][0] == NP and order[1] == ("OzonSales_DailyPriceUpdate", "Ready")
+    assert sleeps and set(sleeps) == {rc.POLL_S}
+    assert lines[-1] == "Done. 2 cut-off job(s) resumed, 0 skipped (2026-12-09)."
+    rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
+    assert rec["resumed"] == [NP, "OzonSales_DailyPriceUpdate"]
+
+
+def test_later_job_is_looked_at_again_before_its_start(tmp_path):
+    logs = _normal_day_logs()
+    logs["OzonSales_DailyPriceUpdate"] = PRICE_PYTHON_ONLY
+    _write_logs(tmp_path, logs)
+    sched = FakeScheduler(_all_rows(), run_polls=1)
+    price_log = tmp_path / rc.log_name("price_update_daily_{date}.log", TODAY)
+
+    def sleep(s):
+        # while we wait for new products, the price job finished on its own
+        price_log.write_text(PRICE_PYTHON_ONLY + FINISHED_0, encoding="utf-8")
+
+    lines = []
+    code = rc.main(["--repo-dir", str(tmp_path)], runner=sched.runner, query=sched.query, sleep=sleep,
+                   now=NOW, out=lines.append)
+    assert code == 0
+    assert sched.calls == [["schtasks", "/run", "/tn", NP]]
+    rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
+    price = _decision(rec["jobs"], "OzonSales_DailyPriceUpdate")
+    assert price["state"] == "finished" and price["action"] == "none" and price["run_rc"] is None
+    assert rec["resumed"] == [NP]
+
+
+# wait_for_finish --------------------------------------------------------------------------------------------
+
+def _query_seq(*statuses):
+    seq = list(statuses)
+
+    def query():
+        status = seq.pop(0) if len(seq) > 1 else seq[0]
+        return [_row(NP, status=status)], None
+    return query
+
+
+def test_wait_seen_running_then_not_running(tmp_path):
+    sleeps = []
+    outcome, waited = rc.wait_for_finish(NP, str(tmp_path / "none.log"),
+                                         query=_query_seq("Running", "Çalışıyor", "Running", "Ready"),
+                                         sleep=sleeps.append, out=lambda s: None)
+    assert outcome == "finished" and waited == 4 * rc.POLL_S and sleeps == [30, 30, 30, 30]
+
+
+def test_wait_not_seen_running_but_log_finished_moves_on_after_grace(tmp_path):
+    log = tmp_path / "x.log"
+    log.write_text(FINISHED_0, encoding="utf-8")
+    sleeps = []
+    outcome, waited = rc.wait_for_finish(NP, str(log), query=_query_seq("Ready"), sleep=sleeps.append,
+                                         out=lambda s: None)
+    assert rc.START_GRACE_S == 120
+    assert outcome == "finished" and waited == rc.START_GRACE_S and len(sleeps) == 4
+
+
+def test_wait_not_seen_running_log_not_finished_keeps_waiting_then_sees_it(tmp_path):
+    log = tmp_path / "x.log"
+    log.write_text(NEW_PRODUCTS_1209, encoding="utf-8")
+    statuses = ["Ready"] * 6 + ["Running", "Ready"]
+    sleeps = []
+    outcome, waited = rc.wait_for_finish(NP, str(log), query=_query_seq(*statuses), sleep=sleeps.append,
+                                         out=lambda s: None)
+    assert outcome == "finished" and len(sleeps) == 8
+
+
+def test_wait_gives_up_after_max(tmp_path):
+    log = tmp_path / "x.log"
+    log.write_text(NEW_PRODUCTS_1209, encoding="utf-8")
+    sleeps, lines = [], []
+    outcome, waited = rc.wait_for_finish(NP, str(log), query=_query_seq("Running"), sleep=sleeps.append,
+                                         out=lines.append)
+    assert rc.WAIT_MAX_S == 4.5 * 3600 and rc.POLL_S == 30
+    assert outcome == "gave_up" and waited == rc.WAIT_MAX_S and len(sleeps) == rc.WAIT_MAX_S // rc.POLL_S
+    assert lines and "gave up waiting" in lines[0]
+
+
+def test_wait_survives_a_failing_query(tmp_path):
+    calls = {"n": 0}
+
+    def query():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+        if calls["n"] == 2:
+            return [], "schtasks timed out"
+        return [_row(NP, status="Running" if calls["n"] == 3 else "Ready")], None
+
+    outcome, _ = rc.wait_for_finish(NP, str(tmp_path / "x.log"), query=query, sleep=lambda s: None,
+                                    out=lambda s: None)
+    assert outcome == "finished" and calls["n"] == 4
+
+
+# scheduler write ----------------------------------------------------------------------------------------------
+
+def test_default_runner_runs_exactly_the_run_now_command(monkeypatch):
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen["args"], seen["kwargs"] = args, kwargs
+        return subprocess.CompletedProcess(args, 0, b"SUCCESS: ok\r\n", b"")
+
+    monkeypatch.setattr(rc.subprocess, "run", fake_run)
+    assert rc.start_task(NP) == (0, "SUCCESS: ok")
+    assert seen["args"] == ["schtasks", "/run", "/tn", NP]
+    assert seen["kwargs"]["timeout"] == 30
+    if rc.sys.platform == "win32":
+        assert seen["kwargs"]["creationflags"] == subprocess.CREATE_NO_WINDOW
+
+
+def test_start_task_refuses_a_task_outside_jobs():
+    calls = []
+    rc_, msg = rc.start_task("SomeOtherTask", runner=lambda a: calls.append(a) or (0, ""))
+    assert rc_ is None and calls == []
+
+
+def test_source_has_no_other_scheduler_write():
+    src = (ROOT / "resume_cut_off_jobs.py").read_text(encoding="utf-8").lower()
+    for word in ("/create", "/change", "/end", "/delete"):
+        assert word not in src, word
+
+
+# CLI / bat / task_status ----------------------------------------------------------------------------------------
+
+def test_date_without_dry_run_is_an_argparse_error():
+    with pytest.raises(SystemExit) as e:
+        rc.parse_args(["--date", TODAY])
+    assert e.value.code == 2
+    with pytest.raises(SystemExit):
+        rc.parse_args(["--dry-run", "--date", "09/12/2026"])
+    args = rc.parse_args(["--dry-run", "--date", TODAY])
+    assert args.dry_run and args.date == TODAY
+    assert Path(rc.parse_args([]).repo_dir) == ROOT
+
+
+def test_describe_result_restart_code():
+    assert task_status.describe_result(1073807364)[1:] == ("Stopped by a restart or sign-out", False)
+    assert task_status.describe_result("0x40010004") == (0x40010004, "Stopped by a restart or sign-out", False)
+
+
+def test_bat_file_shape():
+    bat = (ROOT / "run_resume_cut_off_jobs.bat").read_text(encoding="utf-8")
+    assert 'cd /d "%~dp0"' in bat and "set PYTHONUTF8=1" in bat
+    assert "set LOG=resume_cut_off_jobs_%D%.log" in bat
+    assert "Get-Date -Format yyyy-MM-dd" in bat
+    assert "%PY% -u resume_cut_off_jobs.py >> %LOG% 2>&1" in bat
+    assert "echo [%date% %time%] Checking for daily jobs cut off by a restart or sign-out >> %LOG%" in bat
+    assert "echo [%date% %time%] Finished with exit code %RC% >> %LOG%" in bat
+    assert "exit /b %RC%" in bat and "#347" in bat
+    # no bare & in an echo line (it would split the command)
+    for line in bat.splitlines():
+        if line.lower().startswith("echo"):
+            assert not re.search(r"(?<!\^)&", line), line
+    # same interpreter as the other daily jobs
+    other = (ROOT / "run_fix_product_errors.bat").read_text(encoding="utf-8")
+    py = re.search(r"^set PY=.*$", other, re.M).group(0)
+    assert py in bat
+
+
+def test_gitignore_covers_log_and_history():
+    gi = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "resume_cut_off_jobs_*.log" in gi and "*.jsonl" in gi

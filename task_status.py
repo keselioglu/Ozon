@@ -124,6 +124,7 @@ RESULT_CODES = {
     0x41303: ("Never run", None),
     0x41304: ("No more runs scheduled", None),
     0x41306: ("Terminated by user", False),
+    0x40010004: ("Stopped by a restart or sign-out", False),  # process ended at shutdown/sign-out (task #353)
     0x8004131F: ("An instance is already running", False),
     0x800710E0: ("Refused (operator/admin)", False),
     0x80070002: ("File not found", False),
