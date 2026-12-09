@@ -32,10 +32,13 @@ start-when-available, no parallel instance):
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 150`: content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, only where Ozon's 100-500 condition is unmet (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). Exits 2 and pushes nothing if yesterday's batch lowered the rating |
+| at sign-in + every 30 min 01:15-22:15 | `OzonSales_ResumeCutOffJobs` | `run_resume_cut_off_jobs.bat` | `resume_cut_off_jobs.py`: starts a job above again (`schtasks /run`) when a restart or sign-out cut off its log today, one at a time, only 01:00-21:59 (see "A job cut off by a restart or sign-out is started again" below). Log `resume_cut_off_jobs_YYYY-MM-DD.log` ends with `Done. N cut-off job(s) resumed, M skipped (date).` |
 
 `daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
 quota top-up/fill, today's stock check) are **retired**: not scheduled on this PC and not wanted.
 The section below describes that legacy pipeline.
+`OzonSales_ResumeCutOffJobs` (tasks #351/#353, Dev Manager #348/#347) is the one addition to the owner's
+2026-11-30 list, added after the 2026-12-09 03:59 Windows Update restart; it runs no work of its own.
 
 Rules shared by the jobs (2026-11-30):
 - **Live and for sale only.** Stock and price only touch offers Ozon created (`/v3/product/list`
@@ -198,11 +201,25 @@ Rules shared by the jobs (2026-11-30):
   scheduler write. It runs in `JOBS` order, one at a time: the helper waits for each run
   (`POLL_S` 30 s, `START_GRACE_S` 120 s, `WAIT_MAX_S` 4.5 h) and looks at the next job again before
   starting it. A cut-off job is skipped when the task is missing, disabled, running, its last result
-  is 0x41306 (ended by hand or by its time limit), or it was already resumed `MAX_RESUMES_PER_DAY`
-  (2) times today (`resume_cut_off_jobs_history.jsonl`, one line per real run). `--dry-run`
-  (optionally `--date`) starts nothing and writes nothing. Exit 1 if the scheduler query or a start
-  failed. The at-sign-in scheduled task that runs the .bat is registered separately (not by task
-  #353).
+  is 0x41306 (ended by hand or by its time limit), it was already resumed `MAX_RESUMES_PER_DAY`
+  (2) times today (`resume_cut_off_jobs_history.jsonl`, one line per real run), or the local time is
+  outside 01:00-21:59 (`RESUME_FROM_HOUR` / `RESUME_UNTIL_HOUR`, task #351: a later start, e.g. a
+  new-products run of several hours, would still hold its lock when the next day's jobs start; the look
+  before a later start uses the run's start time plus the time waited). `--dry-run` (optionally
+  `--date`) starts nothing and writes nothing. Exit 1 if the scheduler query or a start failed. Output:
+  one line per job, then `Done. N cut-off job(s) resumed, M skipped (YYYY-MM-DD).` (`Done (dry run).
+  ...` with `--dry-run`).
+  **The scheduled task** (task #351, Dev Manager #348):
+  `OzonSales_ResumeCutOffJobs`, registered or refreshed (no administrator) by `python
+  install_resume_task.py` (`--repo PATH`, default the live `C:\Git\mands-product-crawl`; `--dry-run`
+  prints the XML; it only runs `schtasks /create /tn OzonSales_ResumeCutOffJobs /xml <tmp> /f` and a
+  read-only query, never touches another task, never elevates). Current user, InteractiveToken,
+  LeastPrivilege; triggers: the current user's sign-in (2 min delay) and daily 01:15 repeating every
+  30 min for 21 h (to 22:15); start when available; IgnoreNew (ticks are skipped while one run waits
+  for a resumed job); time limit PT10H (two `WAIT_MAX_S` waits fit); runs on battery. Undo: `schtasks
+  /delete /tn OzonSales_ResumeCutOffJobs /f`. The app's Daily tasks card is "Resume cut-off jobs"
+  (dashes, no metrics); planner_ui / task_status never import the helper or the installer. Checks
+  `job-resume-cut-off` / `log-resume-cut-off` (Health checks).
 
 ## Health checks
 
@@ -249,6 +266,12 @@ What the Ozon checks cover:
 - `windows-update-restart` (task #352, not pre_merge: it reads this PC's registry): `python
   windows_update_policy.py --check`, see "Windows Update restarts" below. It fails until the owner has run
   `apply_windows_update_policy.bat` as administrator once: that is expected, never weaken or disable it.
+
+- `job-resume-cut-off` / `log-resume-cut-off` (task #351, not pre_merge): `OzonSales_ResumeCutOffJobs` ran
+  in the last 26 h with result 0, and today's `resume_cut_off_jobs_{date}.log` has `^Done\. \d+ cut-off
+  job` and `Finished with exit code 0`, no traceback. Both fail until `python install_resume_task.py` has
+  registered the task. The resume helper's own log check is the one `log` check that isn't in
+  `resume_cut_off_jobs.JOBS` (the test that keeps them in step leaves it out).
 
 ## Windows Update restarts (owner decision 2026-12-09, task #352)
 

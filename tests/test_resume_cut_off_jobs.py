@@ -274,6 +274,31 @@ def test_decide_cap_of_two_resumes_a_day_from_history():
     assert _decision(rc.decide(_states(**{NP: "cut_off"}), _all_rows(), two, "2026-12-10"))["action"] == "resume"
 
 
+# 01:00-21:59 window (task #351) -------------------------------------------------------------------------
+
+def _at(hour, minute=0):
+    return datetime(2026, 12, 9, hour, minute, tzinfo=NOW.tzinfo)
+
+
+@pytest.mark.parametrize("hour,minute", [(1, 0), (4, 5), (12, 30), (21, 59)])
+def test_decide_resumes_inside_the_window(hour, minute):
+    d = _decision(rc.decide(_states(**{NP: "cut_off"}), _all_rows(), [], TODAY, now=_at(hour, minute)))
+    assert d["action"] == "resume"
+
+
+@pytest.mark.parametrize("hour,minute", [(22, 0), (22, 15), (23, 30), (0, 0), (0, 59)])
+def test_decide_skips_outside_the_window(hour, minute):
+    assert (rc.RESUME_FROM_HOUR, rc.RESUME_UNTIL_HOUR) == (1, 22)
+    d = _decision(rc.decide(_states(**{NP: "cut_off"}), _all_rows(), [], TODAY, now=_at(hour, minute)))
+    assert d["action"] == "skip"
+    assert d["reason"].startswith(f"outside 01:00-21:59 ({hour:02d}:{minute:02d})")
+
+
+def test_decide_without_a_time_has_no_window():
+    assert rc.in_resume_window(None) is True
+    assert _decision(rc.decide(_states(**{NP: "cut_off"}), _all_rows(), [], TODAY))["action"] == "resume"
+
+
 def test_load_history_skips_bad_lines(tmp_path):
     p = tmp_path / rc.HISTORY_NAME
     p.write_text('{"date": "2026-12-09", "resumed": ["X"]}\nnot json\n\n[1, 2]\n', encoding="utf-8")
@@ -285,7 +310,9 @@ def test_load_history_skips_bad_lines(tmp_path):
 
 def test_jobs_match_the_log_health_checks():
     checks = json.loads((ROOT / "health_checks.json").read_text(encoding="utf-8"))["checks"]
-    pairs = [(c["task"], c["glob"]) for c in checks if c.get("kind") == "log"]
+    # the resume helper's own log check (task #351) is not a daily job
+    pairs = [(c["task"], c["glob"]) for c in checks
+             if c.get("kind") == "log" and c.get("task") != "OzonSales_ResumeCutOffJobs"]
     assert pairs == list(rc.JOBS)
 
 
@@ -340,6 +367,37 @@ def test_real_run_calls_run_now_once_and_appends_one_history_line(tmp_path):
     code3, lines3 = _main(tmp_path, sched3)
     assert sched3.calls == [] and code3 == 0
     assert lines3[-1] == "Done. 0 cut-off job(s) resumed, 1 skipped (2026-12-09)."
+
+
+def test_nothing_is_resumed_at_22(tmp_path):
+    _write_logs(tmp_path, _normal_day_logs())
+    sched = FakeScheduler(_all_rows())
+    lines = []
+    code = rc.main(["--repo-dir", str(tmp_path)], runner=sched.runner, query=sched.query,
+                   sleep=lambda s: None, now=_at(22, 15), out=lines.append)
+    assert code == 0 and sched.calls == []
+    np_line = next(x for x in lines if "(OzonSales_DailyNewProducts)" in x)
+    assert "skipped: outside 01:00-21:59 (22:15)" in np_line
+    assert lines[-1] == "Done. 0 cut-off job(s) resumed, 1 skipped (2026-12-09)."
+    rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
+    assert rec["resumed"] == [] and _decision(rec["jobs"])["action"] == "skip"
+
+
+def test_later_start_after_a_long_wait_respects_the_window(tmp_path):
+    # new products resumed at 21:00 and ran past 22:00: the price job is not started any more
+    logs = _normal_day_logs()
+    logs["OzonSales_DailyPriceUpdate"] = PRICE_PYTHON_ONLY
+    _write_logs(tmp_path, logs)
+    sched = FakeScheduler(_all_rows(), run_polls=2 * 60 * 60 // rc.POLL_S)   # Running for ~2 h
+    lines = []
+    code = rc.main(["--repo-dir", str(tmp_path)], runner=sched.runner, query=sched.query,
+                   sleep=lambda s: None, now=_at(21, 0), out=lines.append)
+    assert code == 0
+    assert sched.calls == [["schtasks", "/run", "/tn", NP]]
+    price_line = next(x for x in lines if "(OzonSales_DailyPriceUpdate)" in x)
+    assert "skipped: outside 01:00-21:59 (23:0" in price_line
+    rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
+    assert rec["resumed"] == [NP]
 
 
 def test_nothing_to_do_exits_0_and_still_writes_history(tmp_path):

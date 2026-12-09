@@ -766,6 +766,7 @@ TASK_DISPLAY_NAMES = {
     "OzonSales_DailyNewProducts": "New products upload",
     "OzonSales_DailyFixProductErrors": "Fix product errors",
     "OzonSales_DailyContent": "Content development",
+    "OzonSales_ResumeCutOffJobs": "Resume cut-off jobs",
 }
 _TASK_DISPLAY_FOLDED = {k.casefold(): v for k, v in TASK_DISPLAY_NAMES.items()}
 

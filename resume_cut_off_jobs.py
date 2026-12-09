@@ -8,7 +8,8 @@ with no "Finished with exit code" line, Task Scheduler recorded 0x40010004 (proc
 and nothing was uploaded that day. "Start when available" only covers a MISSED start, so nothing
 started the killed job again.
 
-What it does (run at sign-in by run_resume_cut_off_jobs.bat):
+What it does (run_resume_cut_off_jobs.bat, scheduled as OzonSales_ResumeCutOffJobs by
+install_resume_task.py: at sign-in and every 30 min 01:15-22:15, task #351 / Dev Manager #348):
   1. Reads today's log (local date, the date the run_*.bat files use) of each daily job in JOBS. Only
      the file's last 64 KB is read. log_state() says
        not_run   no log, or an empty / blank-only log;
@@ -20,7 +21,9 @@ What it does (run at sign-in by run_resume_cut_off_jobs.bat):
      resume_cut_off_jobs_history.jsonl, then decide() says per job: resume, skip (with the reason) or
      none. A cut-off job is skipped when its task is not in Task Scheduler, is disabled, is running
      right now, its last result is 0x41306 (ended by hand or by its time limit: on purpose, not a
-     restart), or it was already resumed MAX_RESUMES_PER_DAY times today.
+     restart), it was already resumed MAX_RESUMES_PER_DAY times today, or the local time is outside
+     01:00-21:59 (RESUME_FROM_HOUR / RESUME_UNTIL_HOUR, task #351: a later start would run into the
+     next day's 01:00-03:00 jobs and hold their locks).
   3. Starts each job to resume, in JOBS (schedule) order, one at a time, with the scheduler's own
      "run now" (RUN_ARGS + task name; the task's Last Run Result then shows the resumed run, which the
      job-* health checks read). Before the next one it waits for the current one (wait_for_finish).
@@ -43,7 +46,7 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import task_status
 
@@ -76,6 +79,10 @@ DISPLAY_NAMES = {
 
 HISTORY_NAME = "resume_cut_off_jobs_history.jsonl"
 MAX_RESUMES_PER_DAY = 2
+# Resumes only start from 01:00 to 21:59 local time (task #351): a long job started later (new products
+# can take hours) would still run when the next day's jobs start and hold their locks.
+RESUME_FROM_HOUR = 1
+RESUME_UNTIL_HOUR = 22
 LOG_TAIL_BYTES = 64 * 1024
 LAST_LINE_MAX = 160
 
@@ -225,7 +232,21 @@ def _task_rows(tasks):
     return out
 
 
-def decide_job(task, pattern, state, rows, history, today, tasks_known=True):
+def in_resume_window(now):
+    """True when `now` (a datetime; None = no time given) is inside 01:00-21:59. Never raises."""
+    if now is None:
+        return True
+    try:
+        return RESUME_FROM_HOUR <= now.hour < RESUME_UNTIL_HOUR
+    except Exception:
+        return True
+
+
+def window_text():
+    return f"{RESUME_FROM_HOUR:02d}:00-{RESUME_UNTIL_HOUR - 1:02d}:59"
+
+
+def decide_job(task, pattern, state, rows, history, today, tasks_known=True, now=None):
     """One JOBS entry -> {task, log, state, action, reason}; see decide()."""
     st = state if isinstance(state, dict) else {"state": state}
     s = st.get("state") or "not_run"
@@ -250,6 +271,9 @@ def decide_job(task, pattern, state, rows, history, today, tasks_known=True):
         out["reason"] = "still running"
     elif row.get("last_result_code") == ENDED_ON_PURPOSE_CODE:
         out["reason"] = "ended by hand or by its time limit (0x41306)"
+    elif not in_resume_window(now):
+        out["reason"] = (f"outside {window_text()} ({now:%H:%M}): a late start would run into "
+                         "tomorrow's jobs")
     else:
         done = resumes_today(history, task, today)
         if done >= MAX_RESUMES_PER_DAY:
@@ -260,14 +284,15 @@ def decide_job(task, pattern, state, rows, history, today, tasks_known=True):
     return out
 
 
-def decide(states, tasks, history, today):
+def decide(states, tasks, history, today, now=None):
     """Pure. Per job in JOBS order -> {task, log, state, action: resume|skip|none, reason, last_line,
     last_result}. states: {task: log_state() dict or state text}; tasks: task_status rows (None = the
-    scheduler query failed); history: parsed history lines; today: 'YYYY-MM-DD'."""
+    scheduler query failed); history: parsed history lines; today: 'YYYY-MM-DD'; now: the local time
+    (None = no window check; outside 01:00-21:59 a cut-off job is skipped)."""
     rows = _task_rows(tasks)
     states = states if isinstance(states, dict) else {}
     return [decide_job(task, pattern, states.get(task), rows, history, today,
-                       tasks_known=tasks is not None)
+                       tasks_known=tasks is not None, now=now)
             for task, pattern in JOBS]
 
 
@@ -412,13 +437,14 @@ def main(argv=None, *, runner=None, query=None, sleep=None, now=None, out=print)
     if query_failed:
         out(f"Task Scheduler could not be read: {err}")
     history = load_history(history_path)
-    jobs = decide(read_states(repo_dir, today), None if query_failed else rows, history, today)
+    jobs = decide(read_states(repo_dir, today), None if query_failed else rows, history, today, now=now)
     for job in jobs:
         job["run_rc"] = None
 
     resumed, run_failed = [], 0
     to_resume = [j for j in jobs if j["action"] == "resume"]
     started_any = False
+    waited_total = 0   # seconds spent waiting for started jobs: the time a later start is checked at
     for job in jobs:
         if job["action"] != "resume":
             out(describe_job(job, _outcome_text(job)))
@@ -433,7 +459,8 @@ def main(argv=None, *, runner=None, query=None, sleep=None, now=None, out=print)
                 query_failed = True
                 out(f"Task Scheduler could not be read: {err2}")
             again = decide({job["task"]: log_state(read_log_tail(log_paths[job["task"]]))},
-                           None if err2 else rows2, history, today)
+                           None if err2 else rows2, history, today,
+                           now=now + timedelta(seconds=waited_total))
             fresh = next(j for j in again if j["task"] == job["task"])
             if fresh["action"] != "resume":
                 job.update({k: fresh[k] for k in ("state", "last_line", "action", "reason",
@@ -454,6 +481,7 @@ def main(argv=None, *, runner=None, query=None, sleep=None, now=None, out=print)
         if to_resume.index(job) < len(to_resume) - 1:
             outcome, waited = wait_for_finish(job["task"], log_paths[job["task"]],
                                               query=query, sleep=sleep, out=out)
+            waited_total += waited
             if outcome == "finished":
                 out(f"  {job['task']} finished after about {max(1, round(waited / 60))} min")
 

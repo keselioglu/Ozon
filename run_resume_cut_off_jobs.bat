@@ -1,5 +1,7 @@
 @echo off
 REM At sign-in: start a daily OzonSales job again when a restart or sign-out cut it off (task #347/#353).
+REM Scheduled as OzonSales_ResumeCutOffJobs by install_resume_task.py (task #348/#351): at sign-in and
+REM every 30 min 01:15-22:15; resumes only start 01:00-21:59. Check: job-/log-resume-cut-off.
 REM 2026-12-09: Windows Update restarted the PC at 03:59 and killed the 03:00 new products job (last
 REM result 0x40010004, no "Finished with exit code" line in its log); "start when available" only covers
 REM missed starts, so nothing started it again and nothing was uploaded that day.
