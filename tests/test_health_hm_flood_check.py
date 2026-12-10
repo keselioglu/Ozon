@@ -1,7 +1,9 @@
 """Offline tests for health_hm_flood_check.py (task #367, health check `new-products-hm-flood`). No network,
 no writes outside tmp_path. Sample lines are real lines of the 2026-12-08 / 12-09 / 12-10 new-products logs.
-The last test runs hm_candidates over a real hm_site.HMBrowser._next (fake page answering 403) and counts its
-log output, so a change to the log wording can't quietly make the check always pass."""
+The last tests run hm_candidates over a real hm_site.HMBrowser (fake page answering 403) and count its
+log output, so a change to the log wording can't quietly make the check always pass. Since task #372 a
+product page answering 403 gets one new H&M session and one retry, and 3 such products in a row stop the
+H&M part (3 lines); listing pages answering 403 still stop after 20 (task #367)."""
 import json
 import sys
 import types
@@ -148,7 +150,8 @@ def test_log_name_matches_the_bat_and_the_log_check():
 
 # --- the real log wording (hm_site message + run_new_products line) is what the check counts --------------
 
-def test_real_blocked_reads_log_lines_are_counted(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("blocked_kind,lines", [("productpage", 3), ("urune-gore", 20)])
+def test_real_blocked_reads_log_lines_are_counted(tmp_path, monkeypatch, capsys, blocked_kind, lines):
     monkeypatch.setitem(sys.modules, "hm_inventory", types.SimpleNamespace(live_hm_articles=lambda: set()))
     monkeypatch.setattr(hm_catalog, "summarize_hit", lambda h: {"article": h["article"],
                                                                  "type_id": TYPE_ID_PANTIES, "price_try": 100})
@@ -157,14 +160,26 @@ def test_real_blocked_reads_log_lines_are_counted(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(rnp, "needed", lambda *a: 1000)
     monkeypatch.setattr(rnp, "price_ok", lambda *a: True)
     monkeypatch.setattr(hm_site.time, "sleep", lambda s: None)
+    if blocked_kind == "urune-gore":         # 30 sections, each page 1 answering 403
+        monkeypatch.setitem(rnp.HM_SECTIONS_FOR, "Underwear", [f"sec{i:02d}" for i in range(30)])
     listing = {"props": {"pageProps": {"plpProps": {"productListingSectionProps": {"productListingData": {
         "hits": [{"article": f"13{i:08d}"} for i in range(36)], "pagination": {"totalPages": 3}}}}}}}
 
     class Page:
+        product_requests = 0
+
         def evaluate(self, _js, url):
             if "productpage" in url:
+                Page.product_requests += 1
+            if blocked_kind in url:
                 return {"status": 403}
             return {"status": 200, "next": json.dumps(listing)}
+
+        def goto(self, *_a, **_k):       # renew_session's home page (no response object: unknown, not blocked)
+            return None
+
+        def wait_for_timeout(self, _ms):
+            pass
 
     hm = hm_site.HMBrowser()
     hm.page = Page()
@@ -174,8 +189,13 @@ def test_real_blocked_reads_log_lines_are_counted(tmp_path, monkeypatch, capsys)
     report = {"hm_found": {}}
     rnp.hm_candidates(["Underwear"], {}, {}, report, hm)
     out = capsys.readouterr().out
-    assert report["hm_blocked_reads"] == 20 and report["hm_stopped"]["reason"] == "blocked"
+    assert report["hm_blocked_reads"] == lines
+    if blocked_kind == "productpage":       # task #372: 3 products, each tried after a new session
+        assert report["hm_blocked"] and "hm_stopped" not in report
+        assert Page.product_requests == 6
+    else:                                   # task #367: listing 403s, 10 + fresh session + 10
+        assert report["hm_stopped"]["reason"] == "blocked"
     write_log(tmp_path, "2026-12-11", out.splitlines())
-    assert fc.count_blocked(out.splitlines()) == 20
-    assert fc.check("2026-12-11", str(tmp_path), limit=19)[0] == 1
+    assert fc.count_blocked(out.splitlines()) == lines
+    assert fc.check("2026-12-11", str(tmp_path), limit=lines - 1)[0] == 1
     assert fc.check("2026-12-11", str(tmp_path))[0] == 0

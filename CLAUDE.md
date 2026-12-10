@@ -129,6 +129,29 @@ Rules shared by the jobs (2026-11-30):
   only then. A stopped H&M part means fewer H&M new offers that day; that is accepted, to protect the 02:00
   stock job. refresh_hm_stock.py, its 20% abort and the price job's 80% rule are unchanged. Check
   `new-products-hm-flood`.
+  Task #372 (Dev Manager #368, the new-products side): since the afternoon of 2026-12-09 H&M answers 403
+  once one browser session has read about 42-44 product pages (2026-12-10 04:08: the very first product was
+  403, the profile still held the 02:00 job's cookie). `hm_site.HMBrowser.product()` now handles it:
+  a new H&M session (`renew_session()`: `refresh_hm_stock.reset_hm_session()`, then the home page and
+  `SESSION_RENEW_WAIT_MS` 10 s; a blocked home page gets `open_home()`'s single `fresh_session()`, no
+  wait loop; never raises) every `RENEW_EVERY` (30) product pages, at most `MAX_RENEWALS` (20) per
+  browser ("  H&M: new H&M session after 30 product page(s) (renewal k)"). A product page answering 403:
+  after `MIN_SESSION_READS` (10)+ good pages in the session the interval shrinks to max(10, int(good ×
+  `SESSION_BUDGET_SHARE` 0.7)) (20 → 14, logged); then one new session and one retry of that product
+  (no renewal left: no retry). Still 403 → `HMBlocked`; `PRODUCT_403_STOP` (3) such products in a row set
+  `product_pages_blocked` ("  H&M: product pages answer 403 even right after a new session (3 products in a
+  row) - no more H&M product pages this run", once) and every later `product()` raises `HMBlocked` ("H&M
+  product pages blocked (403) - not read") without a request; a good page or a 404 resets the run. A 429,
+  `_next()` (403/429 never retried, #367), `listing()`, `open_home()` and `__enter__` are unchanged;
+  `HMBrowser.fresh_session()` also restarts the session count. `run_new_products.hm_candidates` then
+  stops the H&M part at once (no further listing or product read; a stand-in without the attribute
+  behaves as before): "  ! H&M product pages blocked (403): H&M part stopped, N product(s) found before
+  the block", `hm_skips["product pages blocked (403)"]`, report/history key `hm_blocked` (additive, the
+  text in `HM_PRODUCT_PAGES_BLOCKED`); the per-label lines and `hm_found` are written and the products
+  found are kept. The Telegram message adds "H&M stopped: <hm_blocked>" only then. A permanent product
+  403 now costs 6 product-page requests (3 products, each after a new session) instead of 7-9 hours.
+  improve_content_hm.py gets the same `product()`. health_checks.json is unchanged (`log-new-products`,
+  `job-new-products`, `new-products-hm-flood`).
   Task #339 (same incident, on top of #340): product pages answering 403 while the home page looks
   fine. The #328 re-warms re-opened the home page with the same cookies, so 6 re-warms and the retry
   pass all got 403. Now a first-pass failure streak whose failures are all "page 403" (`is_hard_block()`,
