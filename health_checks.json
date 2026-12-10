@@ -74,6 +74,13 @@
    "task": "OzonSales_DailyNewProducts"
   },
   {
+   "id": "new-products-hm-flood",
+   "name": "New products job stops when H&M blocks it",
+   "why": "2026-12-09/10: the new-products job sent ~5,000 blocked requests to H&M over 9 hours; the next 02:00 H&M stock job was blocked, so H&M stock and prices weren't updated and the Overview showed 0.",
+   "run": "python health_hm_flood_check.py",
+   "timeout_s": 60
+  },
+  {
    "id": "job-price",
    "name": "Price job (05:00) ran",
    "why": "Prices follow cost and the price ladder every day.",

@@ -18,13 +18,20 @@ Uses the same Chrome port/profile as refresh_hm_stock.py (02:00), so don't run b
 When the warm-up's home page is blocked (HTTP 403 or "Access Denied" title, 2026-12-08), open_home()
 starts one fresh session (cookies cleared, refresh_hm_stock.fresh_session()) and logs it; no wait and
 no raise, so a still-blocked site only means unreadable sections are skipped and reported (task #341).
+HMBrowser keeps that state as `home_state`; `fresh_session()` starts one more fresh session on request.
+
+A page answered with HTTP 403 or 429 (BLOCK_STATUSES) raises HMBlocked (an HMError, with `.status`) after
+one request and the normal pause: no retry and no back-off (task #367). 2026-12-09/10 the new-products
+job tried each blocked product page 3 times (~18 s) for hours (~5,000 blocked requests), which kept our
+IP flagged and got the 02:00 H&M stock job blocked. An aborted fetch (status 0), a page without
+__NEXT_DATA__ and other statuses keep their retries; 404 still means "gone" (None).
 """
 import json
 import subprocess
 import time
 import urllib.request
 
-from refresh_hm_stock import CHROME, HM_HOME, PORT, PROFILE, fresh_session
+from refresh_hm_stock import CHROME, HM_HOME, PORT, PROFILE, fresh_session, one_line
 
 PAUSE = 0.8
 HOME_WAIT_MS = 4000   # wait on the home page after the warm-up load
@@ -40,8 +47,20 @@ JS_FETCH_NEXT = """async (u) => {
 }"""
 
 
+BLOCK_STATUSES = (403, 429)   # H&M is blocking / rate-limiting us: never retried (task #367)
+
+
 class HMError(RuntimeError):
     pass
+
+
+class HMBlocked(HMError):
+    """H&M answered a page read with a status in BLOCK_STATUSES (task #367). Raised at once (no retry);
+    an HMError, so every `except HMError` keeps working. `.status` = the HTTP status."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 def _home_state(resp, page):
@@ -84,6 +103,7 @@ class HMBrowser:
     def __init__(self, pause=PAUSE):
         self.pause = pause
         self._proc = self._pw = self._browser = self.page = None
+        self.home_state = None   # open_home()'s / fresh_session()'s last home-page state
 
     def __enter__(self):
         from playwright.sync_api import sync_playwright
@@ -106,7 +126,8 @@ class HMBrowser:
             self._pw = sync_playwright().start()
             self._browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}")
             self.page = self._browser.contexts[0].pages[0]
-            open_home(self.page)   # one fresh session if the home page is blocked (task #341)
+            # one fresh session if the home page is blocked (task #341); kept for the caller (task #367)
+            self.home_state = open_home(self.page)
         except BaseException:
             self.__exit__(None, None, None)
             raise
@@ -126,6 +147,20 @@ class HMBrowser:
             self._locked = False
         return False
 
+    def fresh_session(self, log=print):
+        """Start a new H&M session (task #367): refresh_hm_stock.fresh_session() clears the cookies and
+        loads the home page again. -> its state {"status", "title", "blocked"} (also kept as home_state).
+        Never raises (an unexpected error gives an unknown, not-blocked state, as home_check() does)."""
+        try:
+            state = fresh_session(self.page, log=log)
+        except Exception as e:
+            log(f"  H&M: fresh session failed: {type(e).__name__}: {one_line(e)}")
+            state = None
+        if not isinstance(state, dict):
+            state = {"status": None, "title": "", "blocked": False}
+        self.home_state = state
+        return state
+
     def _next(self, url, retries=2):
         last = None
         for attempt in range(retries + 1):
@@ -138,6 +173,9 @@ class HMBrowser:
                 return json.loads(r["next"])
             if r.get("status") == 404:
                 return None
+            if r.get("status") in BLOCK_STATUSES:
+                # task #367: H&M is blocking us -- a retry 2-8 s later only adds blocked requests
+                raise HMBlocked(f"{url}: {r}", r.get("status"))
             last = r
             time.sleep(2 + 3 * attempt)
             if r.get("status") == 0 and attempt < retries:

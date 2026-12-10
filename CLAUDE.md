@@ -98,6 +98,35 @@ Rules shared by the jobs (2026-11-30):
   Access Denied) - fresh session, cookies cleared", then "H&M: still blocked after a fresh session" if
   so); no wait, no retry, no raise on a block (unreadable sections are skipped and reported as before);
   a failing home-page load still raises.
+  Task #367: the new-products H&M part stops when H&M blocks it. On 2026-12-09 (14:54-00:11, the run
+  started again after the restart) it logged 1,817 H&M product pages as "unreadable ... {'status': 403}",
+  and on 2026-12-10 from 04:07 another 1,400. Each was tried 3 times (~18 s), about 5,000 blocked requests.
+  Our IP stayed flagged, so the 12-10 02:00 H&M stock job was blocked (680/979 failed → ABORT, cost for 39%)
+  → 05:00 skipped H&M → Overview H&M stock and price 0. Now `hm_site.HMBrowser._next` raises `HMBlocked`
+  (an `HMError`, `.status`) after one request for a status in `BLOCK_STATUSES` (403, 429): no retry, no
+  2/5/8 s back-off; status 0, 200 without __NEXT_DATA__ and other statuses keep their retries, 404 is
+  still None. This also applies to hm_inventory.py and improve_content_hm.py, which already catch `HMError`.
+  `HMBrowser` keeps `open_home()`'s result as `home_state`. `HMBrowser.fresh_session()` calls
+  `refresh_hm_stock.fresh_session()` and never raises.
+  `run_new_products.hm_candidates()` (`HMBlockStop`) counts every listing/product read answered
+  `HMBlocked`. A good read or a 404/gone resets the run of blocked reads in a row; other errors (AbortError)
+  neither count nor reset it. After `HM_BLOCK_STREAK` (10) blocked reads in a row it logs "  H&M: 10 reads
+  in a row answered 403 - fresh session, cookies cleared" and starts one fresh session. It stops at once
+  instead when `home_state` was already blocked (open_home() used its fresh session) or the new session's
+  home page is still blocked. The next 10 in a row → stop. The H&M part also stops after
+  `HM_PART_MAX_MINUTES` (60; normally ~5 min), checked before each listing page and product read. On a
+  stop it logs "  H&M: still answering 403 after a fresh session - stopping the H&M part (N read(s)
+  answered 403, K section(s) not read)" or "  H&M: the H&M part has run 60 min - stopping (K section(s)
+  not read)" (K = sections not started or cut short), sends no further H&M request and keeps what it found.
+  Leaving the browser releases the H&M Chrome lock early. The M&S part, pick/build/upload, `Done.` and the
+  exit codes are unchanged. So a fully blocked run sends at most 20 blocked reads (plus one fresh session).
+  Each blocked read keeps its own "! H&M ... unreadable: ... {'status': 403}" line. Report/history keys
+  (additive): `hm_blocked_reads` (whenever the H&M part ran) and `hm_stopped` = `{reason: "blocked" |
+  "time_limit", blocked_reads, sections_not_read, at: "HH:MM:SS"}` (only when it stopped). The Telegram
+  message adds "H&M stopped early: H&M answered 403 (N read(s)) - K section(s) not read" (or "60 min limit")
+  only then. A stopped H&M part means fewer H&M new offers that day; that is accepted, to protect the 02:00
+  stock job. refresh_hm_stock.py, its 20% abort and the price job's 80% rule are unchanged. Check
+  `new-products-hm-flood`.
   Task #339 (same incident, on top of #340): product pages answering 403 while the home page looks
   fine. The #328 re-warms re-opened the home page with the same cookies, so 6 re-warms and the retry
   pass all got 403. Now a first-pass failure streak whose failures are all "page 403" (`is_hard_block()`,
@@ -263,6 +292,15 @@ What the Ozon checks cover:
   `pages_failed` > 50, prices `urls_failed` + `urls_unverifiable` > 50 (a missing key counts 0, exactly 50
   passes), or a file has no valid line. (2026-12-02..07: ~1,800 M&S offers showed as sold out for 6 days
   while both jobs ended with "Done." and exit 0.)
+- `new-products-hm-flood` (task #367, not pre_merge: it reads live logs): `health_hm_flood_check.py` (stdlib,
+  read-only, no H&M or Ozon call) counts today's (local date; `--date YYYY-MM-DD`, `--log-dir PATH`)
+  `new_products_daily_<date>.log` lines matching `! H&M .*unreadable.*\b(403|429)\b`, i.e. blocked H&M
+  reads. It fails ("PROBLEM: the new-products run sent N H&M read(s) that H&M answered 403 on <date> (limit
+  40): ...") above `MAX_BLOCKED_READS` (40 = two runs at the stop rule's most). Exactly 40 passes, and so
+  does no log for that day ("log-new-products reports a missing run"). Normal days have 0-12;
+  2026-12-09 had 1,817. It reads the log, not the history, so a run still going at 11:00 counts too.
+  A test runs `hm_candidates` over the real `_next` and counts its log output, so a change to the log
+  wording can't quietly make the check pass.
 - `windows-update-restart` (task #352, not pre_merge: it reads this PC's registry): `python
   windows_update_policy.py --check`, see "Windows Update restarts" below. It fails until the owner has run
   `apply_windows_update_policy.bat` as administrator once: that is expected, never weaken or disable it.
