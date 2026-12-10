@@ -81,7 +81,9 @@ Rules shared by the jobs (2026-11-30):
   hm_chrome_profile is H&M-only, then the home page again with `REWARM_WAIT_MS`); still blocked → wait
   `BLOCK_PROBE_WAIT_MS` (10 min) and another fresh session, at most `BLOCK_WAIT_MAX_MS` (60 min) of
   waiting per run (`BlockGuard`, one per run). No product page is read while waiting; the H&M Chrome
-  lock stays held on purpose (worst case ~2h15m with a full read, under `hm_chrome_lock.STALE_S` 3 h).
+  lock stays held on purpose (worst case ~2h15m with a full read, plus at most
+  `MAX_SESSION_RENEWALS` × `SESSION_RENEW_WAIT_MS` (~8 min) of #368 session renewals, ~2h23m, still
+  under `hm_chrome_lock.STALE_S` 3 h).
   Log lines: "H&M: home page blocked (403, title: Access Denied) - fresh session, cookies cleared (n)",
   "H&M: still blocked - waiting 10 min (W of 60 min used)", "H&M: home page readable again (fresh
   sessions n, waited W min)". Budget spent = a hard block: if the next 10 products all fail too, every
@@ -153,6 +155,33 @@ Rules shared by the jobs (2026-11-30):
   (products still not read at the end) and `home_status` (last home-page HTTP status, null if none),
   from `HARD_BLOCK_STATS`; no key renamed or removed. The 20% abort, the #326 constants and the
   `log-hm-stock` / `job-hm-stock` checks are unchanged.
+  Task #368 (Dev Manager #368): H&M now allows each browser session only about 43 product pages. On
+  2026-12-10 every new session read 42-43 products (sessions started at products 1, 54, 107, 167, 220,
+  272 and the retry pass), then got "page 403" on every read; after the 2nd such session the home page
+  itself answered 403 for 10-20 min, `BlockGuard`'s 60 min ran out, the first pass stopped at 324 and the
+  retry pass at 62 → 680/979 failed → ABORT, no `Done.`. Now `read_products()` learns the allowance in
+  the run (nothing is saved between runs): it counts the products requested / read fine since the
+  current H&M session started (at the start, after a #339 reset that didn't fail, after a renewal, after
+  the guard's fresh session; a plain re-warm doesn't start one). When an all-403 first-pass streak
+  reaches 10 (where `hard_block` is set) after `MIN_SESSION_READS` (10) good reads in the session, that
+  count is the budget (smallest seen) and a new session starts every max(10, int(budget ×
+  `SESSION_BUDGET_SHARE` 0.7)) products, 43 → 30 ("  H&M: this session read 43 product(s) before H&M
+  answered 403 - a new H&M session every 30 product(s) from now on", once per session); the #339
+  re-warm / cool-down / stop then runs unchanged. Same in the retry pass: 10 "page 403" in a row after
+  10+ good reads in the session → learn, a new session at once, the retry streak starts again (else the
+  20-failure stop is unchanged). A renewal (before a product read, both passes, only with a
+  `reset_session`): "  H&M: new H&M session after 30 product read(s) (renewal k/50)",
+  `reset_hm_session()` (not in `session_resets`), the guard's home-page check with
+  `SESSION_RENEW_WAIT_MS` (10 s; a blocked home page goes through `BlockGuard`, same 60 min budget), new
+  counters; at most `MAX_SESSION_RENEWALS` (50) per run ("  H&M: 50 session renewal(s) used - no more
+  this run", once). Renewals aren't re-warms (`read_rewarms`, `MAX_REWARMS` untouched). Without a 403
+  streak after good reads nothing changes (the 12-08 permanent 403 still costs 120 page reads). `main()`
+  prints "H&M sessions: H&M answered 403 after 43 product(s) in one session; 31 new session(s), one
+  every 30 product(s)." right after the "Read ..." line when an allowance was learned; the history line
+  adds `session_budget`, `session_renew_every` (null when none was learned) and `session_renewals`
+  (`SESSION_STATS`, `session_counts()`); no key renamed or removed. The ABORT / 20% rule, the #326 /
+  #339 constants and the `log-hm-stock` / `job-hm-stock` / `overview` checks are unchanged. The
+  new-products H&M part (`hm_site.py`, `run_new_products.py`) is not changed by this task.
 - **Card errors are fixed daily** (`fix_product_errors.py`, owner rules 2026-12-01, Dev Manager #190).
   Only offers Ozon shows as "Не продаётся" with an ERROR_LEVEL_ERROR code; "Убран из продажи"
   (taken off sale on purpose) is never touched. **First rule** (owner task #236, task #240): an

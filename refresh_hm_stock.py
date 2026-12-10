@@ -89,6 +89,32 @@ such a streak one line follows the unchanged ABORT line: "H&M block: HTTP 403 on
 page 200); 9 session reset(s), 4 cool-down(s) of 15 min, 846 product(s) not read." The history line
 adds session_resets, block_cooldowns, not_read_blocked and home_status (HARD_BLOCK_STATS); the 20%
 abort is unchanged.
+
+Task #368 (2026-12-10): H&M now allows each browser session only about 43 product pages. Every new
+session read 42-43 products (sessions started at products 1, 54, 107, 167, 220, 272 and the retry
+pass), then got "page 403" on every read; after the 2nd such session the home page itself answered
+403 for 10-20 min, the 60 min wait budget ran out, the first pass stopped at 324, the retry pass at
+62 -> 680/979 failed -> ABORT (exit 2, no "Done."). Now read_products() learns the allowance in the
+run: when an all-403 first-pass streak reaches REWARM_AFTER_FAILS (10) after a session read at least
+MIN_SESSION_READS (10) products fine, that count is the budget (the smallest seen) and a new H&M
+session is started every max(MIN_SESSION_READS, int(budget * SESSION_BUDGET_SHARE (0.7))) products
+(43 -> every 30): "  H&M: this session read 43 product(s) before H&M answered 403 - a new H&M session
+every 30 product(s) from now on"; the #339 re-warm / cool-down / stop then runs unchanged. The same
+in the retry pass: 10 "page 403" in a row after >= 10 good reads in the session -> learn, a new
+session right away, the retry streak starts again (otherwise the 20-failure stop is unchanged). A
+renewal happens before a product read once the session requested renew_every products: "  H&M: new
+H&M session after 30 product read(s) (renewal k/50)", reset_hm_session() (not counted in
+session_resets), the guard's home-page check with SESSION_RENEW_WAIT_MS (10 s; a blocked home page
+goes through BlockGuard, same 60 min budget), new counters; at most MAX_SESSION_RENEWALS (50) per run
+("  H&M: 50 session renewal(s) used - no more this run", once). A session also starts after a #339
+reset and after the guard's fresh session (cookies cleared); a plain re-warm doesn't start one.
+Without a 403 streak after good reads nothing changes. Renewals never use MAX_REWARMS and aren't in
+read_rewarms. main() prints "H&M sessions: H&M answered 403 after 43 product(s) in one session; 31
+new session(s), one every 30 product(s)." right after the "Read ..." line when an allowance was
+learned; the history line adds session_budget, session_renew_every (null when none was learned) and
+session_renewals (SESSION_STATS, session_counts()). The ABORT / 20% rule is unchanged. Renewals add
+at most MAX_SESSION_RENEWALS x SESSION_RENEW_WAIT_MS (~8 min) to the lock's worst case (~2h23m),
+still under hm_chrome_lock.STALE_S (3 h).
 """
 import argparse
 import json
@@ -135,6 +161,12 @@ HARD_BLOCK_COOLDOWN_MS = 15 * 60 * 1000   # one cool-down once the re-warms are 
 MAX_HARD_BLOCK_COOLDOWNS = 4              # cool-downs per run (inside BLOCK_WAIT_MAX_MS), then stop
 NOT_READ_BLOCKED_ERROR = "not read: H&M kept answering 403 (blocked)"
 HM_ORIGIN = "https://www2.hm.com"
+# H&M allows each browser session only so many product pages (task #368, 2026-12-10: 42-43): the
+# allowance is learned in the run from a 403 streak, then a new session starts before it runs out.
+MIN_SESSION_READS = 10          # good reads a session needs before its 403 streak counts as its allowance
+SESSION_BUDGET_SHARE = 0.7      # a new session after 70% of the learned allowance (43 -> every 30)
+SESSION_RENEW_WAIT_MS = 10000   # wait on the home page after a renewal
+MAX_SESSION_RENEWALS = 50       # renewals per run
 
 # Stats of the last read_hm() run for main()'s history line: {rewarms, retried, recovered}.
 READ_STATS = {}
@@ -144,6 +176,9 @@ BLOCK_STATS = {}
 # The 403-streak stats of the last read_all() run (task #339): session_resets, block_cooldowns,
 # not_read_blocked, home_status, hard_block; for main()'s history line and its "H&M block:" line.
 HARD_BLOCK_STATS = {}
+# The learned per-session allowance of the last read_all() run (task #368): budget, renew_every,
+# renewals; for main()'s history line and its "H&M sessions:" line.
+SESSION_STATS = {}
 
 
 # Live H&M offers that Ozon never created (sku 0): skipped, counted in the summary.
@@ -528,7 +563,7 @@ def _result_text(res):
 
 
 def read_products(page, products, sleep=time.sleep, log=print, guard=None, reset_session=None,
-                  block_stats=None):
+                  block_stats=None, session_stats=None):
     """Read every product ({7-digit: [10-digit articles]}) in sorted order -> (out, stats).
     out is read_hm()'s result; stats = {"rewarms", "retried", "recovered"} (task #326):
     - first pass: after REWARM_AFTER_FAILS failed products in a row, re-warm on the home page
@@ -556,13 +591,49 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None, reset
     keeps the task #326 behaviour exactly. block_stats, when a dict, gets session_resets,
     block_cooldowns, not_read_blocked (products still NOT_READ_BLOCKED_ERROR at the end),
     home_status (last home-page HTTP status the guard saw; a value already there is kept when it saw
-    none) and hard_block (an all-403 streak reached REWARM_AFTER_FAILS)."""
+    none) and hard_block (an all-403 streak reached REWARM_AFTER_FAILS).
+
+    H&M's per-session allowance (task #368; 2026-12-10: every new session read 42-43 product pages,
+    then got 403 on every read). session_reads / session_good count the products requested / read
+    without an error since the current H&M session started: at the start (the caller's warm-up),
+    after a new_session() whose reset didn't fail or return False, after a renewal, and whenever the
+    guard started a fresh session (cookies cleared); a plain re-warm doesn't start one.
+    - learning: when an all-403 first-pass streak reaches REWARM_AFTER_FAILS (where hard_block is set)
+      and session_good >= MIN_SESSION_READS, budget = session_good (the smallest seen) and renew_every
+      = min(renew_every, max(MIN_SESSION_READS, int(session_good * SESSION_BUDGET_SHARE))), learned and
+      logged once per session (a session that isn't renewed doesn't repeat the line); the #339
+      re-warm / cool-down / stop then runs unchanged. In the retry pass, REWARM_AFTER_FAILS "page 403"
+      in a row after >= MIN_SESSION_READS good reads in the session learn the same way and renew the
+      session at once (a renewal), which resets the retry streak; otherwise the 20-failure stop applies.
+    - renewal: before each product read (both passes), only with reset_session, once renew_every is
+      learned and session_reads >= renew_every: reset_session(page) (not in session_resets; a raise
+      is logged on one line and the renewal still counts), the
+      guard's home-page check with SESSION_RENEW_WAIT_MS (a blocked home page goes through the guard,
+      same 60 min budget), new session counters. At most MAX_SESSION_RENEWALS per run; the first
+      renewal the cap refuses logs "  H&M: 50 session renewal(s) used - no more this run" once.
+      Renewals are not in stats["rewarms"] and never use MAX_REWARMS.
+    Without a learned allowance (no 403 streak after enough good reads) nothing changes.
+    session_stats, when a dict, gets budget (int|None), renew_every (int|None) and renewals (int)."""
     guard = guard if guard is not None else BlockGuard()
     out = {}
     stats = {"rewarms": 0, "retried": 0, "recovered": 0}
     block = block_stats if isinstance(block_stats, dict) else {}
     block.update({"session_resets": 0, "block_cooldowns": 0, "not_read_blocked": 0,
                   "home_status": block.get("home_status"), "hard_block": False})
+    # task #368: the current H&M session and the allowance learned in this run
+    sess = {"reads": 0, "good": 0, "learned": False, "budget": None, "renew_every": None, "renewals": 0,
+            "cap_logged": False}
+    sess_out = session_stats if isinstance(session_stats, dict) else {}
+    sess_out.update({"budget": None, "renew_every": None, "renewals": 0})
+
+    def start_session():
+        sess["reads"] = sess["good"] = 0
+        sess["learned"] = False
+
+    def count_read(res):
+        sess["reads"] += 1
+        if "error" not in res:
+            sess["good"] += 1
 
     def new_session():
         if reset_session is None:
@@ -574,11 +645,60 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None, reset
             return
         if ok is not False:
             block["session_resets"] += 1
+            start_session()
+
+    def warm(wait_ms):
+        """guard.warm(); a fresh session it started (cookies cleared) is a new H&M session too."""
+        fresh_before = guard.fresh_sessions
+        ok = guard.warm(page, wait_ms, log=log)
+        if guard.fresh_sessions > fresh_before:
+            start_session()
+        return ok
+
+    def learn():
+        """This session's 403 streak after >= MIN_SESSION_READS good reads: H&M's allowance.
+        -> True when the session read enough; learned (and logged) once per session."""
+        good = sess["good"]
+        if good < MIN_SESSION_READS:
+            return False
+        if not sess["learned"]:
+            sess["learned"] = True
+            sess["budget"] = good if sess["budget"] is None else min(sess["budget"], good)
+            every = max(MIN_SESSION_READS, int(good * SESSION_BUDGET_SHARE))
+            sess["renew_every"] = every if sess["renew_every"] is None else min(sess["renew_every"], every)
+            log(f"  H&M: this session read {good} product(s) before H&M answered 403 - a new H&M session "
+                f"every {sess['renew_every']} product(s) from now on")
+        return True
+
+    def renew(due_only=True):
+        """A new H&M session (renewal) -> True when one was started. due_only: only once renew_every
+        products were requested in this session (before a read); False: right away (retry pass)."""
+        if reset_session is None or sess["renew_every"] is None:
+            return False
+        if due_only and sess["reads"] < sess["renew_every"]:
+            return False
+        if sess["renewals"] >= MAX_SESSION_RENEWALS:
+            if not sess["cap_logged"]:
+                sess["cap_logged"] = True
+                log(f"  H&M: {MAX_SESSION_RENEWALS} session renewal(s) used - no more this run")
+            return False
+        sess["renewals"] += 1
+        log(f"  H&M: new H&M session after {sess['reads']} product read(s) "
+            f"(renewal {sess['renewals']}/{MAX_SESSION_RENEWALS})")
+        try:
+            reset_session(page)
+        except Exception as e:
+            log(f"  H&M: clearing the H&M session failed: {type(e).__name__}: {one_line(e)}")
+        warm(SESSION_RENEW_WAIT_MS)
+        start_session()
+        return True
 
     def finish():
         block["not_read_blocked"] = sum(1 for r in out.values() if r.get("error") == NOT_READ_BLOCKED_ERROR)
         if guard.home_status is not None:
             block["home_status"] = guard.home_status
+        sess_out.update({"budget": sess["budget"], "renew_every": sess["renew_every"],
+                         "renewals": sess["renewals"]})
         return out, stats
 
     items = sorted(products.items())
@@ -586,7 +706,9 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None, reset
     all_403 = True            # task #339: every failure of the current streak answered 403
     stopped = False
     for i, (pn, arts) in enumerate(items, 1):
+        renew()                   # task #368: a new H&M session before the learned allowance runs out
         res = read_product(page, pn, arts, sleep=sleep)
+        count_read(res)
         out[pn] = res
         if i % 25 == 0 or "error" in res:
             log(f"  [{i}/{len(products)}] {pn}: {_result_text(res)}")
@@ -613,6 +735,7 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None, reset
             continue
         if all_403:
             block["hard_block"] = True
+            learn()               # task #368: H&M's per-session allowance, when this session read enough
         if first_pass_rewarms < MAX_REWARMS:
             first_pass_rewarms += 1
             stats["rewarms"] += 1
@@ -622,7 +745,7 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None, reset
                 log(f"  H&M: all {streak} answered 403 - clearing the H&M session (cookies, site data) "
                     f"before the re-warm")
                 new_session()
-            guard.warm(page, REWARM_WAIT_MS, log=log)
+            warm(REWARM_WAIT_MS)
             streak = 0
         elif (all_403 and block["block_cooldowns"] < MAX_HARD_BLOCK_COOLDOWNS
               and guard.wait_left_ms() >= HARD_BLOCK_COOLDOWN_MS):
@@ -636,7 +759,7 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None, reset
             except Exception as e:
                 log(f"  H&M: cool-down wait failed: {type(e).__name__}: {one_line(e)}")
             new_session()
-            guard.warm(page, REWARM_WAIT_MS, log=log)
+            warm(REWARM_WAIT_MS)
             streak = 0
         elif all_403 and i < len(items):
             rest = items[i:]
@@ -654,17 +777,20 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None, reset
         return finish()
     log(f"Retry pass: re-reading {len(failed)} failed H&M product(s)...")
     stats["rewarms"] += 1
-    guard.warm(page, REWARM_WAIT_MS, log=log)
-    streak = 0
+    warm(REWARM_WAIT_MS)
+    streak = streak_403 = 0       # streak_403 (task #368): "page 403" failures in a row
     for j, pn in enumerate(failed, 1):
+        renew()
         res = read_product(page, pn, products[pn], sleep=sleep)
+        count_read(res)
         stats["retried"] += 1
         out[pn] = res
         if "error" in res:
             streak += 1
+            streak_403 = streak_403 + 1 if is_hard_block(res) else 0
         else:
             stats["recovered"] += 1
-            streak = 0
+            streak = streak_403 = 0
             guard.probe_left = 0
         if j % 25 == 0 or "error" in res:
             log(f"  retry [{j}/{len(failed)}] {pn}: {_result_text(res)}")
@@ -675,6 +801,9 @@ def read_products(page, products, sleep=time.sleep, log=print, guard=None, reset
                 log(f"  retry pass stopped: H&M is blocking us ({guard.desc()}; "
                     f"{len(failed) - j} product(s) not retried)")
                 break
+        # task #368: this session's allowance ran out in the retry pass -> learn it, new session now
+        if streak_403 == REWARM_AFTER_FAILS and learn() and j < len(failed) and renew(due_only=False):
+            streak = streak_403 = 0
         if streak >= RETRY_STOP_AFTER_FAILS and j < len(failed):
             log(f"  retry pass stopped: H&M still not readable ({streak} failed in a row; "
                 f"{len(failed) - j} product(s) not retried)")
@@ -689,9 +818,12 @@ def read_all(page, products, sleep=time.sleep, log=print, reset_session=None):
     guard. -> (out, stats) like read_products(); the guard's summary goes to BLOCK_STATS.
     Task #339: logs "H&M home page: HTTP <status>" ("unknown" without one) after the first load;
     reset_session (None -> reset_hm_session() with this log) starts a new H&M session for a 403
-    streak; the 403-streak stats go to HARD_BLOCK_STATS."""
+    streak; the 403-streak stats go to HARD_BLOCK_STATS.
+    Task #368: the same reset_session renews the session once H&M's per-session allowance is learned;
+    the learned budget / renew_every / renewals go to SESSION_STATS."""
     BLOCK_STATS.clear()
     HARD_BLOCK_STATS.clear()
+    SESSION_STATS.clear()
 
     def live_reset(pg):
         return reset_hm_session(pg, log=log)
@@ -700,12 +832,14 @@ def read_all(page, products, sleep=time.sleep, log=print, reset_session=None):
     log(f"H&M home page: HTTP {first['status'] if first['status'] is not None else 'unknown'}")
     if guard.note(first):
         guard.recover(page, log=log)
-    block = {}
+    block, sessions = {}, {}
     out, stats = read_products(page, products, sleep=sleep, log=log, guard=guard,
                                reset_session=reset_session if reset_session is not None else live_reset,
-                               block_stats=block)
+                               block_stats=block, session_stats=sessions)
     BLOCK_STATS.update(guard.summary())
     HARD_BLOCK_STATS.update(block)
+    SESSION_STATS.update({"budget": sessions.get("budget"), "renew_every": sessions.get("renew_every"),
+                          "renewals": sessions.get("renewals", 0)})
     return out, stats
 
 
@@ -749,14 +883,40 @@ def hard_block_line(stats):
             f"{c['not_read_blocked']} product(s) not read.")
 
 
+def session_counts(stats):
+    """SESSION_STATS -> the task #368 history keys: session_budget and session_renew_every (a positive
+    int, else None) and session_renewals (an int >= 0, else 0). Bools are rejected. Never raises."""
+    try:
+        stats = stats if isinstance(stats, dict) else {}
+
+        def is_int(v):
+            return isinstance(v, int) and not isinstance(v, bool)
+        budget, every, renewals = stats.get("budget"), stats.get("renew_every"), stats.get("renewals")
+        return {"session_budget": budget if is_int(budget) and budget > 0 else None,
+                "session_renew_every": every if is_int(every) and every > 0 else None,
+                "session_renewals": renewals if is_int(renewals) and renewals >= 0 else 0}
+    except Exception:
+        return {"session_budget": None, "session_renew_every": None, "session_renewals": 0}
+
+
+def session_line(stats):
+    """main()'s "H&M sessions: ..." line (task #368), or None when no per-session allowance was learned."""
+    c = session_counts(stats)
+    if c["session_budget"] is None:
+        return None
+    every = c["session_renew_every"] if c["session_renew_every"] is not None else "?"
+    return (f"H&M sessions: H&M answered 403 after {c['session_budget']} product(s) in one session; "
+            f"{c['session_renewals']} new session(s), one every {every} product(s).")
+
+
 def read_hm(products):
     """products: {7-digit: [10-digit articles]} ->
     {7-digit: {"sizes": {article: {name: code}}, "prices": {article: TRY|None}, "avail": set, "few": set}
      | {"error": ...}}. The re-warm / retry stats go to READ_STATS (task #326), the home-page block
     guard's summary to BLOCK_STATS (task #338), the 403-streak stats to HARD_BLOCK_STATS (task #339,
-    read_all() resets the session with reset_hm_session()). The H&M Chrome lock stays held during a
-    block wait on purpose: the new-products H&M part must not hit the blocked site from the same
-    profile meanwhile."""
+    read_all() resets the session with reset_hm_session()), the learned per-session allowance to
+    SESSION_STATS (task #368). The H&M Chrome lock stays held during a block wait on purpose: the
+    new-products H&M part must not hit the blocked site from the same profile meanwhile."""
     READ_STATS.clear()
     from playwright.sync_api import sync_playwright
     import hm_chrome_lock
@@ -883,12 +1043,16 @@ def main():
 
     BLOCK_STATS.clear()
     HARD_BLOCK_STATS.clear()
+    SESSION_STATS.clear()
     info = read_hm(products)
     failed = [pn for pn, r in info.items() if "error" in r]
     print(f"Read {len(info) - len(failed):,} of {len(info):,} H&M product(s); {len(failed)} failed."
           + (f" (after {READ_STATS.get('rewarms', 0)} re-warm(s) and a retry pass:"
              f" {READ_STATS.get('recovered', 0)} of {READ_STATS.get('retried', 0)} re-read ok)"
              if READ_STATS.get("retried") else ""))
+    sessions = session_line(SESSION_STATS)   # task #368: only when H&M's per-session allowance was learned
+    if sessions:
+        print(sessions)
 
     cost_rows = hm_cost_rows(parsed, info, datetime.now().strftime("%Y-%m-%d"))
     try:
@@ -964,6 +1128,7 @@ def main():
                "read_recovered": READ_STATS.get("recovered", 0)}
     summary.update(block_retry_counts(READ_STATS))  # task #327, additive
     summary.update(hard_block_counts(HARD_BLOCK_STATS))  # task #339, additive
+    summary.update(session_counts(SESSION_STATS))  # task #368, additive
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(summary) + "\n")
     print("Done.", json.dumps(summary))

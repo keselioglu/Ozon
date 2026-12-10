@@ -672,7 +672,9 @@ OLD_HISTORY_KEYS = {"date", "offers_live", "skipped_not_created", "products_read
                     "hm_cost_captured", "hm_cost_share", "examples",
                     "read_rewarms", "read_retried", "read_recovered",
                     "products_retried", "products_recovered_on_retry", "block_pauses"}
-NEW_HISTORY_KEYS = {"session_resets", "block_cooldowns", "not_read_blocked", "home_status"}
+NEW_HISTORY_KEYS = {"session_resets", "block_cooldowns", "not_read_blocked", "home_status",
+                    # task #368, additive
+                    "session_budget", "session_renew_every", "session_renewals"}
 
 
 class FakeBrowser:
