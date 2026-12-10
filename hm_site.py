@@ -25,6 +25,10 @@ one request and the normal pause: no retry and no back-off (task #367). 2026-12-
 job tried each blocked product page 3 times (~18 s) for hours (~5,000 blocked requests), which kept our
 IP flagged and got the 02:00 H&M stock job blocked. An aborted fetch (status 0), a page without
 __NEXT_DATA__ and other statuses keep their retries; 404 still means "gone" (None).
+
+HMBrowser(lock_wait_s=...) bounds the wait for the H&M Chrome lock (None = hm_chrome_lock.WAIT_S, 90 min).
+run_new_products passes the time left before its 2h30m H&M read limit (task #369: on 2026-12-09/10 the
+03:00 job ran into its 4 h Task Scheduler limit).
 """
 import json
 import subprocess
@@ -100,8 +104,9 @@ def open_home(page, log=print):
 
 
 class HMBrowser:
-    def __init__(self, pause=PAUSE):
+    def __init__(self, pause=PAUSE, lock_wait_s=None):
         self.pause = pause
+        self.lock_wait_s = lock_wait_s   # None = hm_chrome_lock.WAIT_S (task #369: run_new_products bounds it)
         self._proc = self._pw = self._browser = self.page = None
         self.home_state = None   # open_home()'s / fresh_session()'s last home-page state
 
@@ -111,7 +116,7 @@ class HMBrowser:
         PROFILE.mkdir(exist_ok=True)
         # The 02:00 H&M stock job uses the same Chrome profile/port: wait for it instead of clashing.
         # ChromeBusy (waited too long) propagates; run_new_products reports it like any H&M failure.
-        hm_chrome_lock.acquire("hm_site.HMBrowser")
+        hm_chrome_lock.acquire("hm_site.HMBrowser", wait_s=self.lock_wait_s or hm_chrome_lock.WAIT_S)
         self._locked = True
         self._proc = subprocess.Popen([CHROME, f"--remote-debugging-port={PORT}", f"--user-data-dir={PROFILE}",
                                        "--no-first-run", "--no-default-browser-check", "--window-size=1100,800",

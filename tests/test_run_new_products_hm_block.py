@@ -369,12 +369,12 @@ def test_run_blocked_hm_part_keeps_the_ms_part_and_reaches_pick(setup, monkeypat
     monkeypatch.setattr(rnp, "targets_for_today", lambda t, n, o=None: (remaining, want, set()))
     ms = {"Underwear": [{"url": "https://ms/1", "name": "x", "rows": []}]}
     monkeypatch.setattr(rnp, "ms_candidates", lambda *a: ms)
-    monkeypatch.setattr(rnp, "wait_for_hm_port", lambda: True)
+    monkeypatch.setattr(rnp, "wait_for_hm_port", lambda max_wait_s=1800: True)
     hm = FakeHM(blocked_from(3))
     monkeypatch.setattr(rnp, "hm_candidates",
-                        lambda labels, want, remaining, report, h, _real=rnp.hm_candidates:
+                        lambda labels, want, remaining, report, h, _real=rnp.hm_candidates, **_kw:
                         _real(labels, want, remaining, report, h, clock=hm.clock))
-    monkeypatch.setattr(hm_site, "HMBrowser", lambda: FakeBrowser(hm))
+    monkeypatch.setattr(hm_site, "HMBrowser", lambda **_kw: FakeBrowser(hm))
     FakeBrowser.entered = FakeBrowser.exited = 0
     picked = {}
 

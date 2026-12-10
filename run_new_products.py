@@ -16,7 +16,10 @@ Steps (each logged; any failure stops before the upload and is reported):
      stock job) -> products not on Ozon, in H&M's own ranking order -> product page details.
      When H&M blocks us (403/429, never retried by hm_site), the H&M part stops for the day (task
      #367): HM_BLOCK_STREAK blocked reads in a row -> one fresh session; HM_BLOCK_STREAK more -> stop.
-     Also stops after HM_PART_MAX_MINUTES. What was found is kept; report hm_stopped / hm_blocked_reads
+     Also stops after HM_PART_MAX_MINUTES. What was found is kept; report hm_stopped / hm_blocked_reads.
+     All H&M reading also ends HM_READ_UNTIL_S (2h30m) after the run started, and the H&M Chrome port
+     and lock waits are bounded by it; past it the H&M part is skipped (task #369: the 03:00 job ran
+     into its 4 h Task Scheduler limit on 2026-12-09/10). hm_stopped reason "run_time_limit"
   4. pick whole products per category until the plan is covered; build a separate reserve of
      +15% (daily_plan.reserve_for) from products past their category's allocation -- used only
      to complete the day's total (short categories now, failed imports after step 8)
@@ -74,6 +77,11 @@ HM_PAGES_PER_SECTION = 25
 # answered 403 (~1,800 / 1,400 products, 3 requests each); the 02:00 H&M stock job was then blocked.
 HM_BLOCK_STREAK = 10        # blocked reads in a row -> one fresh session; again -> stop the H&M part
 HM_PART_MAX_MINUTES = 60    # the H&M part normally takes about 5 minutes
+# Task #369: 2026-12-09/10 the H&M part ran 7-10 h and at 07:00 Task Scheduler ended the 03:00 job at its
+# 4 h limit (result 0x41306). All H&M reading (the Chrome port and lock waits too) ends this long after
+# the run started, whatever the M&S part took: 1h30m of the 4 h limit stays for pick / translate /
+# upload / the import and price waits / the reject check.
+HM_READ_UNTIL_S = 9000      # 2h30m
 IMPORT_WAIT_S = 900
 HM_SECTIONS_FOR = {
     "Dress": ["elbise"], "Trousers": ["pantolon", "jean"], "Skirt": ["etek"], "Blouse": ["gomlek-bluz"],
@@ -304,12 +312,14 @@ class HMBlockStop:
     reaches HM_BLOCK_STREAK: one fresh session (hm.fresh_session()), streak reset -- unless open_home()
     already used its fresh session on a blocked home page (hm.home_state) or the new session's home page
     is still blocked: then stop. The second time: stop. time_up(): stop once the H&M part has run more
-    than HM_PART_MAX_MINUTES (clock: seconds, injectable). Once stopped, `reason` is set and no H&M
-    request may follow."""
+    than HM_PART_MAX_MINUTES (clock: seconds, injectable), or (task #369) once clock() reaches
+    `deadline` (a clock() value, None = none: the run's HM_READ_UNTIL_S mark). Once stopped, `reason` is
+    set and no H&M request may follow."""
 
-    def __init__(self, hm, clock=time.monotonic, log=None):
+    def __init__(self, hm, clock=time.monotonic, log=None, deadline=None):
         self.hm, self.clock = hm, clock
         self.log = log or globals()["log"]
+        self.deadline = deadline
         self.started = clock()
         self.streak = 0
         self.blocked_reads = 0
@@ -317,7 +327,7 @@ class HMBlockStop:
         home = getattr(hm, "home_state", None)
         self.home_blocked = isinstance(home, dict) and bool(home.get("blocked"))
         self.fresh_done = False
-        self.reason = None       # "blocked" | "time_limit" once stopped
+        self.reason = None       # "blocked" | "time_limit" | "run_time_limit" (task #369) once stopped
         self.at = None
 
     @property
@@ -334,8 +344,12 @@ class HMBlockStop:
 
     def time_up(self):
         """Call before each listing page and each product read. -> True when the H&M part must stop."""
-        if self.reason is None and self.clock() - self.started > HM_PART_MAX_MINUTES * 60:
-            self._stop("time_limit")
+        if self.reason is None:
+            now = self.clock()
+            if self.deadline is not None and now >= self.deadline:
+                self._stop("run_time_limit")
+            elif now - self.started > HM_PART_MAX_MINUTES * 60:
+                self._stop("time_limit")
         return self.stopped
 
     def read_ok(self):
@@ -370,6 +384,9 @@ class HMBlockStop:
         return False
 
     def stop_line(self, sections_not_read):
+        if self.reason == "run_time_limit":
+            return (f"  H&M: stopping the H&M read, the run is {hm_limit_text()} old (task time limit 4h); "
+                    f"{sections_not_read} section(s) not read")
         if self.reason == "time_limit":
             return (f"  H&M: the H&M part has run {HM_PART_MAX_MINUTES} min - stopping "
                     f"({sections_not_read} section(s) not read)")
@@ -378,22 +395,45 @@ class HMBlockStop:
                 f"not read)")
 
 
-def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic):
-    """-> {label: [ {rec, detail} ... ]} not on Ozon, in H&M ranking order. Stops early when H&M
-    blocks us or after HM_PART_MAX_MINUTES (HMBlockStop, task #367); what was found until then is kept."""
-    import hm_catalog as hc
-    import hm_inventory as hi
-    from hm_site import HMBlocked
-    if not labels:
-        return {}
-    guard = HMBlockStop(hm, clock=clock, log=log)
-    live = hi.live_hm_articles()
+def hm_limit_text(seconds=None):
+    """HM_READ_UNTIL_S (or `seconds`) as e.g. "2h30m" (task #369)."""
+    s = int(HM_READ_UNTIL_S if seconds is None else seconds)
+    return f"{s // 3600}h{s % 3600 // 60:02d}m"
+
+
+def hm_sections(labels):
+    """The H&M listing sections the labels are read from, in label order, each once."""
     sections = []
     for lbl in labels:
         for name in HM_SECTIONS_FOR.get(lbl, []):
             path = f"/tr_tr/kadin/urune-gore-satin-al/{name}.html"
             if path not in sections:
                 sections.append(path)
+    return sections
+
+
+def hm_skipped_for_time(report, labels):
+    """Task #369: the run is already past its HM_READ_UNTIL_S mark when the H&M part would start (or
+    after the Chrome port wait): no H&M read at all. Logs one line and sets report["hm_stopped"]."""
+    log(f"H&M skipped: the run is already {hm_limit_text()} old (task time limit 4h)")
+    report["hm_stopped"] = {"reason": "run_time_limit", "blocked_reads": 0,
+                            "sections_not_read": len(hm_sections(labels)),
+                            "at": datetime.now().strftime("%H:%M:%S")}
+
+
+def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, deadline=None):
+    """-> {label: [ {rec, detail} ... ]} not on Ozon, in H&M ranking order. Stops early when H&M
+    blocks us or after HM_PART_MAX_MINUTES (HMBlockStop, task #367), or once clock() reaches `deadline`
+    (task #369: the run's HM_READ_UNTIL_S mark, a clock() value; None = none); what was found until
+    then is kept."""
+    import hm_catalog as hc
+    import hm_inventory as hi
+    from hm_site import HMBlocked
+    if not labels:
+        return {}
+    guard = HMBlockStop(hm, clock=clock, log=log, deadline=deadline)
+    live = hi.live_hm_articles()
+    sections = hm_sections(labels)
     goal = {lbl: needed("H&M", lbl, want, remaining) * OVERSHOOT for lbl in labels}
     got = Counter()
     out = defaultdict(list)
@@ -441,17 +481,20 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic):
                     continue
                 if guard.time_up():
                     break
+                blocked = False
                 try:
                     detail = hm.product(rec["article"])
                 except Exception as e:
                     log(f"  ! H&M product {rec['article']} unreadable: {str(e)[:120]}")
                     detail = None
                     if isinstance(e, HMBlocked):
+                        blocked = True
                         guard.read_blocked(getattr(e, "status", None))
                 else:
                     guard.read_ok()   # a page, or 404/gone (None)
                 if not detail:
-                    skips["product page gone"] += 1
+                    # task #369: a page H&M refused (403/429) is counted apart from a gone one
+                    skips["product page blocked (403/429)" if blocked else "product page gone"] += 1
                     if guard.stopped:
                         break
                     continue
@@ -795,15 +838,26 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None):
 
     ms_found = ms_candidates(ms_labels, want, remaining, report)
     hm_found = {}
-    if hm_labels:
+    # Task #369: H&M reading ends HM_READ_UNTIL_S after the run started, so the job ends inside its
+    # 4 h Task Scheduler limit; the port and lock waits come out of the same time.
+    hm_left = started.timestamp() + HM_READ_UNTIL_S - time.time()
+    if hm_labels and hm_left <= 0:
+        hm_skipped_for_time(report, hm_labels)
+    elif hm_labels:
         try:
             # Inside the try (2026-11-30: an ImportError here killed the M&S part of the day too).
             from hm_site import HMBrowser
-            if not wait_for_hm_port():
-                raise RuntimeError("H&M Chrome port still busy after 30 min")
-            log(f"H&M: categories {hm_labels}")
-            with HMBrowser() as hm:
-                hm_found = hm_candidates(hm_labels, want, remaining, report, hm)
+            hm_deadline = time.monotonic() + hm_left     # the same mark on hm_candidates' clock
+            port_wait = max(1, int(min(1800, hm_left)))   # >= 1 s: the port is looked at once
+            if not wait_for_hm_port(max_wait_s=port_wait):
+                raise RuntimeError(f"H&M Chrome port still busy after {max(1, round(port_wait / 60))} min")
+            left = hm_deadline - time.monotonic()
+            if left <= 0:
+                hm_skipped_for_time(report, hm_labels)
+            else:
+                log(f"H&M: categories {hm_labels}")
+                with HMBrowser(lock_wait_s=max(60, int(min(hm_chrome_lock.WAIT_S, left)))) as hm:
+                    hm_found = hm_candidates(hm_labels, want, remaining, report, hm, deadline=hm_deadline)
         except Exception as e:
             # H&M down must not cost the M&S part of the day (the reserve/other categories fill in).
             log(f"! H&M unavailable, continuing with M&S only: {type(e).__name__}: {str(e)[:200]}")
@@ -1131,11 +1185,13 @@ def note_interrupted_run():
 
 
 def hm_stopped_text(stopped):
-    """The Telegram line for report["hm_stopped"] (task #367); "" when the H&M part did not stop early.
-    Never raises."""
+    """The Telegram line for report["hm_stopped"] (tasks #367, #369); "" when the H&M part did not stop
+    early. Never raises."""
     if not isinstance(stopped, dict):
         return ""
     k = stopped.get("sections_not_read", "?")
+    if stopped.get("reason") == "run_time_limit":   # task #369
+        return f"\nH&M stopped early: the run reached {hm_limit_text()} (task limit 4h) - {k} section(s) not read"
     if stopped.get("reason") == "time_limit":
         return f"\nH&M stopped early: {HM_PART_MAX_MINUTES} min limit - {k} section(s) not read"
     return (f"\nH&M stopped early: H&M answered 403 ({stopped.get('blocked_reads', '?')} read(s)) - "

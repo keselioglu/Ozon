@@ -220,6 +220,35 @@ Rules shared by the jobs (2026-11-30):
   run that finds the status still "running" appends one `"state": "interrupted"` line (`date`,
   `started_at` copied, `finished_at` null, `detected_at`, `note`) to `new_products_history.jsonl`
   before its own. `hm_chrome_lock.is_stale()` also treats a lock taken before the last boot as stale.
+- **New products ends inside its 4 h limit** (task #369, on top of task #367). On 2026-12-09 and 12-10
+  H&M's listing pages read fine but every product page answered 403 (about 18 s a page with the old
+  retries); the H&M loop went through every listing page of every section and ran 7 to 10 h. At 07:00
+  Task Scheduler ended the 03:00 job at its `PT4H` limit (0x41306, which `job-new-products` reports and
+  the resume helper skips); the python process kept running and still held `new_products.lock` and the
+  H&M Chrome lock. Task #367 (see the H&M bullet above: 403/429 not retried, 10 blocked reads → one fresh
+  session → 10 more → stop, 60 min cap on the H&M part) stops a blocked H&M read; #369 adds a cap from the
+  RUN's start, so a slow M&S part or long waits can't push the job past 4 h either:
+  - **2h30m mark.** All H&M reading ends `HM_READ_UNTIL_S` (9000 s, 2h30m) after the run started,
+    checked by `HMBlockStop.time_up()` before each listing page and each product read
+    (`hm_candidates(..., deadline=)`, a `time.monotonic()` value; the #367 60 min cap still applies, the
+    first one reached wins). Log: "  H&M: stopping the H&M read, the run is 2h30m old (task time limit
+    4h); K section(s) not read". Past the mark when the H&M part would start, or once the Chrome-port
+    wait has used up the time, H&M is skipped without a read: "H&M skipped: the run is already 2h30m old
+    (task time limit 4h)". 1h30m stays for pick, translate, upload, the import/price waits and the reject
+    check.
+  - **Bounded waits.** The Chrome-port wait is `wait_for_hm_port(max_wait_s=min(1800, time left))` (its
+    error now names that wait, "after 30 min" on a normal run), the H&M Chrome lock wait
+    `HMBrowser(lock_wait_s=min(hm_chrome_lock.WAIT_S, time left))`, at least 60 s (`lock_wait_s` None =
+    `WAIT_S`, so hm_inventory / improve_content_hm are unchanged).
+  - **Report keys** (additive, no key renamed or removed): `hm_stopped.reason` can also be
+    `"run_time_limit"` (same dict as #367: `blocked_reads`, `sections_not_read` = all sections on a skip,
+    `at`). `hm_skips` counts a product page H&M refused (HMBlocked, 403/429) as "product page blocked
+    (403/429)"; "product page gone" keeps 404 / article not among the variations / other read errors.
+  - **Telegram line**, only on that stop: "H&M stopped early: the run reached 2h30m (task limit 4h) - K
+    section(s) not read" (#367's "H&M answered 403" / "60 min limit" lines unchanged).
+  - **Unchanged:** the products already found are kept, the M&S part, the state rules and exit code 0
+    (an H&M stop is not an `hm_error`), the task's 4 h limit, `job-new-products` / `log-new-products`.
+    This does not unblock H&M: while it answers 403, the day's H&M new offers stay 0.
 - **Variant aspects on every new upload** (task #223, after the #197 report: offers sharing one
   8292 page must differ in an aspect). H&M (`hm_catalog.build_items`) and M&S
   (`upload_to_ozon.build_ozon_item`) items now also carry colour name **10097** (source colour text
