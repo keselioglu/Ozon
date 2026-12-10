@@ -28,7 +28,7 @@ start-when-available, no parallel instance):
 |---|---|---|---|
 | 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock |
 | 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 5/1/0, H&M cost capture |
-| 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers (daily plan) |
+| 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers (daily plan). Log ends with `Done. New products <date>: ...` (task #370) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 150`: content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, only where Ozon's 100-500 condition is unmet (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). Exits 2 and pushes nothing if yesterday's batch lowered the rating |
@@ -148,7 +148,8 @@ Rules shared by the jobs (2026-11-30):
   behaves as before): "  ! H&M product pages blocked (403): H&M part stopped, N product(s) found before
   the block", `hm_skips["product pages blocked (403)"]`, report/history key `hm_blocked` (additive, the
   text in `HM_PRODUCT_PAGES_BLOCKED`); the per-label lines and `hm_found` are written and the products
-  found are kept. The Telegram message adds "H&M stopped: <hm_blocked>" only then. A permanent product
+  found are kept. The Telegram message adds "H&M stopped early: <hm_blocked>" only then (task #370; it
+  said "H&M stopped:" before). A permanent product
   403 now costs 6 product-page requests (3 products, each after a new session) instead of 7-9 hours.
   improve_content_hm.py gets the same `product()`. health_checks.json is unchanged (`log-new-products`,
   `job-new-products`, `new-products-hm-flood`).
@@ -272,6 +273,37 @@ Rules shared by the jobs (2026-11-30):
   - **Unchanged:** the products already found are kept, the M&S part, the state rules and exit code 0
     (an H&M stop is not an `hm_error`), the task's 4 h limit, `job-new-products` / `log-new-products`.
     This does not unblock H&M: while it answers 403, the day's H&M new offers stay 0.
+- **New products: the Done line, H&M read counts, one Telegram wording** (task #370, on top of #367,
+  #369 and #372 above, which stop a blocked H&M read, end all H&M reading 2h30m after the run started and
+  renew the H&M session every 30 product pages). On 2026-12-09/10 the 03:00 run read 403 product pages
+  for hours; at 07:00 Task Scheduler's PT4H limit ended only `run_new_products.bat`'s cmd.exe (python ran
+  on until 19:06), so the log had no `Finished with exit code 0` and the result was 0x41306. It also had no
+  `^Done\.` line: until then only `update_stocks`' "Done. N updated" line matched, so a run that pushed no
+  stock (nothing found, nothing planned, every import failed) failed `log-new-products` too. Now:
+  - **The Done line.** On exit code 0, `main()` prints `Done. New products <date>: <state>, created N
+    offer(s), not imported M` as its last stdout line (`done_line()`, plain `print`, never raises; a
+    strange report still gives `Done. New products <date> (<error>).`), also on a `nothing_planned` or
+    `nothing_found` day. When they apply it adds `; H&M stopped early (blocked: H&M answered 403)` or
+    `; H&M stopped early (time limit)` for `hm_stopped` (#367's 60 min `time_limit` and #369's
+    `run_time_limit` alike, `HM_STOP_REASONS`; the log and Telegram lines say which), else
+    `; H&M stopped early (blocked: H&M answered 403)` for #372's `hm_blocked`; then `; H&M skipped
+    (<hm_error, 120 chars>)`. A dry run prints `Done (dry run). ...`, which the check doesn't count. Exit 1
+    (FAILED) and the exit-3 lock path print no Done line.
+  - **`hm_reads`** (report/history, additive, whenever the H&M reads ran; not when no H&M label is
+    planned): `{product_reads, failed, failed_403, session_resets}` = product pages requested
+    (`hm.product()` calls), those that raised, those answered 403, and the new H&M sessions during the
+    reads: #367's fresh sessions (`HMBlockStop.fresh_sessions`) + #372's renewals (`hm.renewals` after
+    minus before, `hm_renewals()`; a stand-in without an int `renewals` gives 0; `open_home()`'s fresh
+    session at browser start isn't counted). A permanent product 403 gives `{3, 3, 3, 3}` (#372's 6
+    page requests). No key renamed or removed.
+  - **One Telegram wording.** Every H&M stop's line starts `H&M stopped early`: #367 / #369's lines are
+    unchanged, #372's is now "H&M stopped early: <hm_blocked>" (was "H&M stopped: ..."), added only when
+    there is no `hm_stopped` line, so a message has at most one such line.
+  - #372's one new session + one retry per 403 product stays (`hm_site.py` is not changed by this task).
+    No separate 45 min read cap: #367's 60 min H&M part cap and #369's 2h30m mark already bound the reads.
+  - **Unchanged:** the stop rules, `health_checks.json` (`log-new-products`, `job-new-products`,
+    `new-products-hm-flood`; the new line matches `^Done\.`), `run_new_products.bat`, the scheduled task
+    and its PT4H limit.
 - **Variant aspects on every new upload** (task #223, after the #197 report: offers sharing one
   8292 page must differ in an aspect). H&M (`hm_catalog.build_items`) and M&S
   (`upload_to_ozon.build_ozon_item`) items now also carry colour name **10097** (source colour text

@@ -515,3 +515,47 @@ def _hm_candidates_setup(monkeypatch, need):
     logs = []
     monkeypatch.setattr(rnp, "log", lambda msg="": logs.append(msg))
     return logs
+
+
+# --- task #370: hm_reads and the Done line over the real browser -------------------------------------------
+
+def test_370_permanent_403_hm_reads_and_the_done_line(slept, monkeypatch):
+    """Task #372's stop over the real HMBrowser: 3 products, 6 product-page requests, 3 new sessions."""
+    _hm_candidates_setup(monkeypatch, need=1000)
+    monkeypatch.setitem(rnp.HM_SECTIONS_FOR, "Underwear", ["sec-a", "sec-b", "sec-c"])
+    page = SessionPage(allowed=0)
+    b, _b_logs = browser(page)
+    report = {"hm_found": {}}
+    rnp.hm_candidates(["Underwear"], {}, {}, report, b)
+    assert len(page.product_requests()) == 6
+    assert report["hm_blocked"] == rnp.HM_PRODUCT_PAGES_BLOCKED and "hm_stopped" not in report
+    assert report["hm_reads"] == {"product_reads": 3, "failed": 3, "failed_403": 3, "session_resets": 3}
+    line = rnp.done_line(dict(report, date="2026-12-11", state="completed", created={}, failed={}))
+    assert "; H&M stopped early (blocked: H&M answered 403)" in line
+    assert line == ("Done. New products 2026-12-11: completed, created 0 offer(s), not imported 0; "
+                    "H&M stopped early (blocked: H&M answered 403).")
+
+
+def test_370_renewals_before_the_reads_are_not_counted(slept, monkeypatch):
+    _hm_candidates_setup(monkeypatch, need=1000)
+    page = SessionPage(allowed=0)
+    b, _b_logs = browser(page)
+    b.renewals = 2                                            # e.g. used before hm_candidates started
+    report = {"hm_found": {}}
+    rnp.hm_candidates(["Underwear"], {}, {}, report, b)
+    assert b.renewals == 5
+    assert report["hm_reads"]["session_resets"] == 3
+
+
+def test_370_43_allowed_one_renewal_no_stop_in_the_done_line(slept, monkeypatch):
+    _hm_candidates_setup(monkeypatch, need=40)                # goal 60 offers -> 60 products
+    page = SessionPage(allowed=43)
+    b, _b_logs = browser(page)
+    report = {"hm_found": {}}
+    out = rnp.hm_candidates(["Underwear"], {}, {}, report, b)
+    assert len(out["Underwear"]) == 60
+    assert report["hm_reads"] == {"product_reads": 60, "failed": 0, "failed_403": 0, "session_resets": 1}
+    line = rnp.done_line(dict(report, date="2026-12-11", state="completed", created={"H&M/Underwear": 60},
+                              failed={}))
+    assert "H&M stopped early" not in line
+    assert line == "Done. New products 2026-12-11: completed, created 60 offer(s), not imported 0."

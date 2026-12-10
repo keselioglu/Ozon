@@ -21,7 +21,8 @@ Steps (each logged; any failure stops before the upload and is reported):
      and lock waits are bounded by it; past it the H&M part is skipped (task #369: the 03:00 job ran
      into its 4 h Task Scheduler limit on 2026-12-09/10). hm_stopped reason "run_time_limit"
      hm_site renews the H&M session every 30 product pages and once on a product 403; 3 products in a row
-     still 403 right after a new session stop the H&M part too (report hm_blocked, task #372)
+     still 403 right after a new session stop the H&M part too (report hm_blocked, task #372).
+     report hm_reads = {product_reads, failed, failed_403, session_resets} (task #370)
   4. pick whole products per category until the plan is covered; build a separate reserve of
      +15% (daily_plan.reserve_for) from products past their category's allocation -- used only
      to complete the day's total (short categories now, failed imports after step 8)
@@ -37,6 +38,9 @@ Lock (new_products.lock, plain pid): a live run makes a second one exit 3. A loc
 running, written before the PC last started, unreadable, or 6 h old is taken over. A status still
 "running" at the start of a real run = the previous run was cut off (PC restart, killed): one
 "interrupted" line goes to new_products_history.jsonl and this run starts over (task #350).
+
+A run that ends with exit code 0 prints "Done. New products <date>: ..." as its last line ("Done (dry
+run). ..." for --dry-run); the log-new-products health check needs it (task #370).
 
     python run_new_products.py --dry-run     everything up to the upload, nothing written to
                                              Ozon or the state files, no translation calls
@@ -85,7 +89,7 @@ HM_PART_MAX_MINUTES = 60    # the H&M part normally takes about 5 minutes
 # upload / the import and price waits / the reject check.
 HM_READ_UNTIL_S = 9000      # 2h30m
 # Task #372: report["hm_blocked"] when hm_site stopped reading product pages (3 products in a row still 403
-# right after a new session); the Telegram message adds "H&M stopped: <this>"
+# right after a new session); the Telegram message adds "H&M stopped early: <this>" (task #370)
 HM_PRODUCT_PAGES_BLOCKED = "H&M product pages answered 403 even after a new session - H&M part stopped"
 IMPORT_WAIT_S = 900
 HM_SECTIONS_FOR = {
@@ -332,6 +336,7 @@ class HMBlockStop:
         home = getattr(hm, "home_state", None)
         self.home_blocked = isinstance(home, dict) and bool(home.get("blocked"))
         self.fresh_done = False
+        self.fresh_sessions = 0  # hm.fresh_session() calls (report hm_reads.session_resets, task #370)
         self.reason = None       # "blocked" | "time_limit" | "run_time_limit" (task #369) once stopped
         self.at = None
 
@@ -378,6 +383,7 @@ class HMBlockStop:
                  f"cookies cleared")
         fresh = getattr(self.hm, "fresh_session", None)
         if callable(fresh):
+            self.fresh_sessions += 1
             try:
                 state = fresh(log=self.log)
             except Exception as e:   # HMBrowser.fresh_session never raises; a stand-in might
@@ -426,6 +432,13 @@ def hm_skipped_for_time(report, labels):
                             "at": datetime.now().strftime("%H:%M:%S")}
 
 
+def hm_renewals(hm, default=0):
+    """hm.renewals (task #372's new H&M sessions in HMBrowser.product()) when it is an int, else `default`
+    (a stand-in without it). Never raises (task #370, hm_reads.session_resets)."""
+    n = getattr(hm, "renewals", None)
+    return n if isinstance(n, int) and not isinstance(n, bool) else default
+
+
 def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, deadline=None):
     """-> {label: [ {rec, detail} ... ]} not on Ozon, in H&M ranking order. Stops early when H&M
     blocks us or after HM_PART_MAX_MINUTES (HMBlockStop, task #367), or once clock() reaches `deadline`
@@ -435,13 +448,18 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
     on a 403); once it sets `product_pages_blocked` (3 products in a row still 403 right after a new
     session) the H&M part stops here too: one "  ! H&M product pages blocked (403): ..." line,
     skips["product pages blocked (403)"], report["hm_blocked"], no further listing or product read. A
-    stand-in without the attribute behaves as before."""
+    stand-in without the attribute behaves as before.
+    Task #370: report["hm_reads"] = {product_reads, failed, failed_403, session_resets}: product page reads
+    started, those that raised, those answered 403, and the new H&M sessions (#367's HMBlockStop fresh
+    sessions + #372's hm.renewals during these reads; 0 for a stand-in without `renewals`)."""
     import hm_catalog as hc
     import hm_inventory as hi
     from hm_site import HMBlocked
     if not labels:
         return {}
     guard = HMBlockStop(hm, clock=clock, log=log, deadline=deadline)
+    reads = {"product_reads": 0, "failed": 0, "failed_403": 0}
+    renew0 = hm_renewals(hm)   # task #370: #372's renewals before these reads (open_home()'s not counted)
     live = hi.live_hm_articles()
     sections = hm_sections(labels)
     goal = {lbl: needed("H&M", lbl, want, remaining) * OVERSHOOT for lbl in labels}
@@ -493,11 +511,15 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
                 if guard.time_up():
                     break
                 blocked = False
+                reads["product_reads"] += 1
                 try:
                     detail = hm.product(rec["article"])
                 except Exception as e:
                     log(f"  ! H&M product {rec['article']} unreadable: {str(e)[:120]}")
                     detail = None
+                    reads["failed"] += 1
+                    if getattr(e, "status", None) == 403:
+                        reads["failed_403"] += 1
                     if isinstance(e, HMBlocked):
                         blocked = True
                         guard.read_blocked(getattr(e, "status", None))
@@ -528,6 +550,8 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
         if pages_blocked:
             break
     report["hm_blocked_reads"] = guard.blocked_reads
+    renewed = max(0, hm_renewals(hm, renew0) - renew0)
+    report["hm_reads"] = dict(reads, session_resets=guard.fresh_sessions + renewed)
     if guard.stopped:
         # no further H&M request: returning leaves the HMBrowser (Chrome closed, H&M Chrome lock released)
         log(guard.stop_line(sections_not_read))
@@ -1219,6 +1243,38 @@ def hm_stopped_text(stopped):
             f"{k} section(s) not read")
 
 
+# report["hm_stopped"]["reason"] -> the Done line's words (task #370); #369's run-time limit and #367's
+# 60 min limit are both "time limit" there (the log and Telegram name which one).
+HM_STOP_REASONS = {"blocked": "blocked: H&M answered 403", "time_limit": "time limit",
+                   "run_time_limit": "time limit"}
+
+
+def done_line(report, dry_run=False):
+    """The run's last line on exit code 0 (task #370), plain, at line start: the log-new-products health
+    check looks for ^Done\\. in new_products_daily_<date>.log (2026-12-09/10 the log had none: Task
+    Scheduler's 4 h limit ended the job first; before, only update_stocks' "Done. N updated" line matched,
+    so a run that pushed no stock had none either). A dry run says "Done (dry run)." instead, which that
+    check doesn't count. Notes: "; H&M stopped early (...)" for report["hm_stopped"] (tasks #367/#369) or
+    else report["hm_blocked"] (task #372), "; H&M skipped (...)" for report["hm_error"]. Never raises."""
+    head = "Done (dry run). " if dry_run else "Done. "
+    try:
+        created = sum(v for v in (report.get("created") or {}).values()
+                      if isinstance(v, int) and not isinstance(v, bool))
+        line = (f"New products {report.get('date')}: {report.get('state')}, created {created} offer(s), "
+                f"not imported {len(report.get('failed') or {})}")
+        stopped = report.get("hm_stopped")
+        if isinstance(stopped, dict):
+            reason = stopped.get("reason")
+            line += f"; H&M stopped early ({HM_STOP_REASONS.get(reason, reason)})"
+        elif report.get("hm_blocked"):   # task #372: hm_site stopped reading product pages
+            line += f"; H&M stopped early ({HM_STOP_REASONS['blocked']})"
+        if report.get("hm_error"):
+            line += f"; H&M skipped ({' '.join(str(report['hm_error']).split())[:120]})"
+    except Exception as e:   # a strange report must not cost the Done line
+        line = f"New products {report.get('date') if isinstance(report, dict) else '?'} ({type(e).__name__})"
+    return head + line + "."
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Add new M&S + H&M products to Ozon (daily plan).")
     ap.add_argument("--dry-run", action="store_true")
@@ -1277,9 +1333,11 @@ def main(argv=None):
                     f"not imported: {len(report.get('failed') or {})}")
             if report.get("hm_error"):
                 text += f"\nH&M skipped: {report['hm_error'][:200]}"
-            text += hm_stopped_text(report.get("hm_stopped"))
-            if report.get("hm_blocked"):
-                text += "\nH&M stopped: " + str(report["hm_blocked"])[:200]
+            stopped_text = hm_stopped_text(report.get("hm_stopped"))
+            text += stopped_text
+            if report.get("hm_blocked") and not stopped_text:
+                # task #370: every H&M stop's line starts "H&M stopped early" (one such line per message)
+                text += "\nH&M stopped early: " + str(report["hm_blocked"])[:200]
             if report.get("rejected"):
                 codes = sorted({c for v in report["rejected"].values() for c in v})
                 text += f"\nrejected by Ozon after moderation: {len(report['rejected'])} {codes}"
@@ -1295,6 +1353,8 @@ def main(argv=None):
             if report.get("error"):
                 text += f"\nerror: {report['error'][:300]}"
             telegram(text)
+    if rc == 0:
+        print(done_line(report, a.dry_run), flush=True)
     return rc
 
 

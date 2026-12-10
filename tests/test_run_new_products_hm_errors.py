@@ -2,7 +2,8 @@
 
 Task #372: once hm_site.HMBrowser sets product_pages_blocked (3 products in a row still 403 right after a
 new H&M session), hm_candidates stops the H&M part (no further listing or product read), keeps what it
-found, counts the skip and sets report["hm_blocked"]; main() adds "H&M stopped: ..." to the Telegram text."""
+found, counts the skip and sets report["hm_blocked"]; main() adds "H&M stopped early: ..." to the Telegram text
+(task #370: every H&M stop's Telegram line starts "H&M stopped early")."""
 import json
 import sys
 import types
@@ -194,15 +195,15 @@ def _main_with(monkeypatch, report_extra):
 def test_main_telegram_has_the_hm_stopped_line_when_product_pages_were_blocked(monkeypatch, logs):
     line, sent = _main_with(monkeypatch, {"hm_blocked": rnp.HM_PRODUCT_PAGES_BLOCKED, "hm_blocked_reads": 3})
     assert len(sent) == 1
-    assert ("\nH&M stopped: H&M product pages answered 403 even after a new session - H&M part stopped"
+    assert ("\nH&M stopped early: H&M product pages answered 403 even after a new session - H&M part stopped"
             in sent[0])
-    assert sent[0].count("H&M stopped:") == 1
+    assert sent[0].count("H&M stopped early") == 1
     assert line["hm_blocked"] == rnp.HM_PRODUCT_PAGES_BLOCKED       # history line, through the report
 
 
 def test_main_telegram_hm_stopped_line_is_cut_at_200(monkeypatch, logs):
     _line, sent = _main_with(monkeypatch, {"hm_blocked": "x" * 500})
-    assert "\nH&M stopped: " + "x" * 200 in sent[0] and "x" * 201 not in sent[0]
+    assert "\nH&M stopped early: " + "x" * 200 in sent[0] and "x" * 201 not in sent[0]
 
 
 @pytest.mark.parametrize("extra", [
@@ -215,3 +216,4 @@ def test_main_telegram_hm_stopped_line_is_cut_at_200(monkeypatch, logs):
 def test_main_telegram_no_hm_stopped_line_without_hm_blocked(monkeypatch, logs, extra):
     _line, sent = _main_with(monkeypatch, extra)
     assert len(sent) == 1 and "H&M stopped:" not in sent[0]
+    assert rnp.HM_PRODUCT_PAGES_BLOCKED not in sent[0]
