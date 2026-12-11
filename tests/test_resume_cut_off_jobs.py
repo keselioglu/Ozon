@@ -651,3 +651,268 @@ def test_bat_file_shape():
 def test_gitignore_covers_log_and_history():
     gi = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "resume_cut_off_jobs_*.log" in gi and "*.jsonl" in gi
+
+
+# task #375: a blocked H&M stock run is started again ---------------------------------------------------------
+
+HM = "OzonSales_DailyHMStockUpdate"
+DAY_1211 = "2026-12-11"
+TZ = NOW.tzinfo
+# the real tail of hm_stock_daily_2026-12-11.log: H&M blocked the 02:00 run, ABORT, exit code 2
+HM_BLOCKED_1211 = (
+    "[11/12/2026  2:00:01,96] Starting H&M stock refresh \n"
+    "4 live H&M offer(s) were never created on Ozon (sku 0) — skipped.\n"
+    "6,306 live H&M offer_id(s), 984 H&M product(s) to read; 0 without a 10-digit article (untouched).\n"
+    "H&M home page: HTTP 200\n"
+    "  [442/984] 1347431: page 403\n"
+    "  H&M: still blocked - the 10 product(s) after the hard block all failed; stopping, 542 product(s) "
+    "not read\n"
+    "retry pass skipped: H&M is blocking us (home page 403, title: Access Denied)\n"
+    "Read 392 of 984 H&M product(s); 592 failed.\n"
+    "H&M sessions: H&M answered 403 after 20 product(s) in one session; 21 new session(s), one every 14 "
+    "product(s).\n"
+    "H&M cost captured for 2,913 of 6,306 live H&M offer(s) (46.2%) -> hm_price_history.jsonl\n"
+    "Decision per offer: {'sold_out': 959, 'read_failed': 3385, 'in_stock': 1480, 'size_not_matched': 3, "
+    "'few_left': 471, 'colour_gone': 8}\n"
+    "H&M blocked us: home page 403 (title: Access Denied); 18 fresh session(s), waited 60 min; 542 product(s) "
+    "not read.\n"
+    "ABORT: 592/984 products could not be read (> 20%) — H&M may be blocking us. Nothing pushed.\n"
+    "H&M block: HTTP 403 on every read (home page 403); 2 session reset(s), 0 cool-down(s) of 15 min, "
+    "0 product(s) not read.\n"
+    "[11/12/2026  3:28:35,58] Finished with exit code 2 \n"
+)
+HM_END_1211 = "[11/12/2026  3:28:35,58] Finished with exit code 2"
+HM_DONE_1211 = (
+    "[11/12/2026  3:45:02,11] Starting H&M stock refresh \n"
+    "392 H&M product(s) already read earlier today (hm_stock_reads_today.json) - reading the other 592.\n"
+    "Done. {\"date\": \"2026-12-11\"}\n"
+    "[11/12/2026  4:30:10,02] Finished with exit code 0 \n"
+)
+
+
+def _at_1211(hour, minute=0, second=0):
+    return datetime(2026, 12, 11, hour, minute, second, tzinfo=TZ)
+
+
+def _done_pattern():
+    checks = json.loads((ROOT / "health_checks.json").read_text(encoding="utf-8"))["checks"]
+    return {c["id"]: c for c in checks}["log-resume-cut-off"]["must_match"][0]
+
+
+def test_job_log_state_real_1211_h_and_m_log_is_blocked():
+    st = rc.job_log_state(HM, HM_BLOCKED_1211)
+    assert st == {"state": "blocked", "last_line": HM_END_1211, "ended_at": "03:28:35"}
+    assert rc.job_log_state(HM, HM_BLOCKED_1211.encode("utf-8"))["state"] == "blocked"
+    assert rc.job_log_state(HM, HM_BLOCKED_1211.replace("\n", "\r\n") + "\r\n\r\n")["state"] == "blocked"
+    # plain log_state() is unchanged: exit code 2 is a finished run
+    assert rc.log_state(HM_BLOCKED_1211) == {"state": "finished", "last_line": HM_END_1211}
+    assert rc.RETRY_WHEN_BLOCKED == {HM} and rc.BLOCKED_RETRY_GAP_MIN == 15
+
+
+def test_job_log_state_h_and_m_exit_2_without_abort_is_finished():
+    text = "[11/12/2026  2:00:01,96] Starting H&M stock refresh \nTraceback ...\n" + HM_END_1211 + "\n"
+    assert rc.job_log_state(HM, text) == {"state": "finished", "last_line": HM_END_1211}
+    # an ABORT from an earlier run, before the last start line, doesn't count
+    again = (HM_BLOCKED_1211 + "[11/12/2026  3:45:02,11] Starting H&M stock refresh \nboom\n"
+             "[11/12/2026  3:46:00,00] Finished with exit code 2 \n")
+    assert rc.job_log_state(HM, again)["state"] == "finished"
+
+
+def test_job_log_state_other_jobs_keep_log_state():
+    ms = HM_BLOCKED_1211.replace("H&M stock refresh", "M&S stock refresh")
+    assert rc.job_log_state("OzonSales_DailyStockUpdate", ms)["state"] == "finished"
+    assert rc.job_log_state("OzonSales_DailyContent", HM_BLOCKED_1211)["state"] == "finished"
+    assert rc.job_log_state(NP, NEW_PRODUCTS_1209) == rc.log_state(NEW_PRODUCTS_1209)
+    for text in (None, "", FINISHED_0, SKIPPED, NEW_PRODUCTS_1209):
+        assert rc.job_log_state(HM, text) == rc.log_state(text)
+
+
+def test_job_log_state_a_later_good_run_or_a_cut_off_retry():
+    assert rc.job_log_state(HM, HM_BLOCKED_1211 + HM_DONE_1211)["state"] == "finished"
+    # the retry is still running (or was cut off): cut off, not blocked
+    running = HM_BLOCKED_1211 + "[11/12/2026  3:45:02,11] Starting H&M stock refresh \n  [25/592] x: ok\n"
+    assert rc.job_log_state(HM, running)["state"] == "cut_off"
+    # the retry was blocked too: blocked again, with its own end time
+    second = HM_BLOCKED_1211.replace(" 2:00:01,96", " 3:45:02,11").replace(" 3:28:35,58", " 5:01:09,40")
+    st = rc.job_log_state(HM, HM_BLOCKED_1211 + second)
+    assert st["state"] == "blocked" and st["ended_at"] == "05:01:09"
+
+
+def test_job_log_state_without_a_start_line_in_the_tail_and_odd_times():
+    tail = HM_BLOCKED_1211.split("\n", 1)[1]              # the 64 KB tail lost the start line
+    assert rc.job_log_state(HM, tail)["state"] == "blocked"
+    odd = HM_BLOCKED_1211.replace(" 3:28:35,58]", " 29:61:35,58]")
+    st = rc.job_log_state(HM, odd)
+    assert st["state"] == "blocked" and st["ended_at"] is None
+    assert rc.job_log_state(HM, 12345)["state"] == "not_run"
+
+
+def _blocked_states(ended_at="03:28:35"):
+    states = _states()
+    states[HM] = {"state": "blocked", "last_line": HM_END_1211, "ended_at": ended_at}
+    return states
+
+
+def _hm_rows(**kw):
+    return _all_rows(**{HM: dict({"code": 0}, **kw)})
+
+
+def test_decide_blocked_starts_again_after_the_gap():
+    d = _decision(rc.decide(_blocked_states(), _hm_rows(), [], DAY_1211, now=_at_1211(3, 45)), HM)
+    assert d["action"] == "resume" and d["state"] == "blocked"
+    assert d["reason"] == "H&M blocked the reads (ABORT, exit code 2): reading the rest again"
+    d = _decision(rc.decide(_blocked_states(), _hm_rows(), [], DAY_1211, now=_at_1211(3, 40)), HM)
+    assert d["action"] == "skip" and d["reason"] == "H&M blocked it at 03:28; trying again from 03:43"
+    # exactly 15 min after the end line: started
+    at = _at_1211(3, 43, 35)
+    assert _decision(rc.decide(_blocked_states(), _hm_rows(), [], DAY_1211, now=at), HM)["action"] == "resume"
+    # unknown end time or no time given: no gap
+    assert _decision(rc.decide(_blocked_states(None), _hm_rows(), [], DAY_1211, now=_at_1211(3, 29)),
+                     HM)["action"] == "resume"
+    assert _decision(rc.decide(_blocked_states(), _hm_rows(), [], DAY_1211), HM)["action"] == "resume"
+
+
+@pytest.mark.parametrize("kw,reason", [
+    ({"status": "Running"}, "still running"),
+    ({"state": "Disabled"}, "the task is disabled"),
+    ({"code": 0x41306}, "ended by hand or by its time limit"),
+])
+def test_decide_blocked_skips_like_a_cut_off_job(kw, reason):
+    d = _decision(rc.decide(_blocked_states(), _hm_rows(**kw), [], DAY_1211, now=_at_1211(3, 45)), HM)
+    assert d["action"] == "skip" and reason in d["reason"]
+
+
+def test_decide_blocked_skips_not_in_scheduler_outside_the_window_and_after_the_cap():
+    rows = [r for r in _hm_rows() if r["name"] != HM]
+    d = _decision(rc.decide(_blocked_states(), rows, [], DAY_1211, now=_at_1211(3, 45)), HM)
+    assert d["action"] == "skip" and d["reason"] == "not in Task Scheduler"
+    d = _decision(rc.decide(_blocked_states(), _hm_rows(), [], DAY_1211, now=_at_1211(22, 0)), HM)
+    assert d["action"] == "skip" and d["reason"].startswith("outside 01:00-21:59 (22:00)")
+    # the cap of 2 a day is shared with cut-off resumes
+    two = [{"date": DAY_1211, "resumed": [HM]}, {"date": DAY_1211, "resumed": [HM], "retried_blocked": [HM]}]
+    d = _decision(rc.decide(_blocked_states(), _hm_rows(), two, DAY_1211, now=_at_1211(5, 15)), HM)
+    assert d["action"] == "skip" and "already resumed 2 time(s) today (max 2)" in d["reason"]
+    assert _decision(rc.decide(_blocked_states(), _hm_rows(), two[:1], DAY_1211, now=_at_1211(5, 15)),
+                     HM)["action"] == "resume"
+
+
+def _day_1211_logs(**over):
+    logs = {task: FINISHED_0 for task, _ in rc.JOBS}
+    logs["OzonSales_DailyFixProductErrors"] = FIX_FINISHED
+    logs[HM] = HM_BLOCKED_1211
+    logs.update(over)
+    return logs
+
+
+def _main_1211(tmp_path, sched, argv=(), now=None, sleep=None):
+    lines = []
+    code = rc.main(list(argv) + ["--repo-dir", str(tmp_path)], runner=sched.runner, query=sched.query,
+                   sleep=sleep or (lambda s: None), now=now or _at_1211(12, 30), out=lines.append)
+    return code, lines
+
+
+def test_real_run_starts_the_blocked_h_and_m_run_once(tmp_path):
+    _write_logs(tmp_path, _day_1211_logs(), date=DAY_1211)
+    sched = FakeScheduler(_hm_rows())
+    code, lines = _main_1211(tmp_path, sched)
+    assert code == 0
+    assert sched.calls == [["schtasks", "/run", "/tn", HM]]
+    assert f'H&M stock ({HM}): blocked by H&M, last log line "{HM_END_1211}" -> started again' in lines
+    assert sum(1 for x in lines if ": finished, last log line" in x and x.endswith("-> nothing to do")) == 5
+    done = "Done. 0 cut-off job(s) resumed, 1 blocked H&M run(s) started again, 0 skipped (2026-12-11)."
+    assert lines[-1] == done
+    assert re.search(_done_pattern(), done, re.M)
+    rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
+    assert rec["date"] == DAY_1211 and rec["resumed"] == [HM] and rec["retried_blocked"] == [HM]
+    for j in rec["jobs"]:
+        assert set(j) == {"task", "log", "state", "action", "reason", "last_result", "run_rc"}
+    hm = _decision(rec["jobs"], HM)
+    assert (hm["state"], hm["action"], hm["run_rc"], hm["log"]) == ("blocked", "resume", 0,
+                                                                     "hm_stock_daily_2026-12-11.log")
+    # blocked again later the same day: one more start, then the shared cap of 2
+    code, lines = _main_1211(tmp_path, FakeScheduler(_hm_rows()))
+    assert lines[-1] == done
+    sched3 = FakeScheduler(_hm_rows())
+    code3, lines3 = _main_1211(tmp_path, sched3)
+    assert code3 == 0 and sched3.calls == []
+    assert lines3[-1] == "Done. 0 cut-off job(s) resumed, 1 skipped (2026-12-11)."
+    assert "skipped: already resumed 2 time(s) today (max 2)" in next(x for x in lines3 if f"({HM})" in x)
+
+
+def test_dry_run_shows_would_start_again_and_starts_nothing(tmp_path):
+    _write_logs(tmp_path, _day_1211_logs(), date=DAY_1211)
+    sched = FakeScheduler(_hm_rows())
+    code, lines = _main_1211(tmp_path, sched, ["--dry-run", "--date", DAY_1211])
+    assert code == 0 and sched.calls == []
+    assert not (tmp_path / rc.HISTORY_NAME).exists()
+    assert f'H&M stock ({HM}): blocked by H&M, last log line "{HM_END_1211}" -> would start again' in lines
+    assert sum(1 for x in lines if x.endswith("-> nothing to do") and ": finished, last log line" in x) == 5
+    assert lines[-1] == ("Done (dry run). 0 cut-off job(s) would be resumed, 1 blocked H&M run(s) would be "
+                         "started again, 0 skipped (2026-12-11).")
+
+
+def test_inside_the_gap_the_blocked_run_is_skipped(tmp_path):
+    _write_logs(tmp_path, _day_1211_logs(), date=DAY_1211)
+    sched = FakeScheduler(_hm_rows())
+    code, lines = _main_1211(tmp_path, sched, now=_at_1211(3, 30))
+    assert code == 0 and sched.calls == []
+    assert (f'H&M stock ({HM}): blocked by H&M, last log line "{HM_END_1211}" -> skipped: H&M blocked it at '
+            "03:28; trying again from 03:43") in lines
+    assert lines[-1] == "Done. 0 cut-off job(s) resumed, 1 skipped (2026-12-11)."
+    rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
+    assert rec["resumed"] == [] and rec["retried_blocked"] == []
+
+
+def test_a_retry_that_finished_is_left_alone(tmp_path):
+    _write_logs(tmp_path, _day_1211_logs(**{HM: HM_BLOCKED_1211 + HM_DONE_1211}), date=DAY_1211)
+    sched = FakeScheduler(_hm_rows())
+    code, lines = _main_1211(tmp_path, sched)
+    assert code == 0 and sched.calls == []
+    assert lines[-1] == "Done. 0 cut-off job(s) resumed, 0 skipped (2026-12-11)."
+
+
+def test_cut_off_and_blocked_in_one_tick_one_at_a_time(tmp_path):
+    # M&S stock cut off by a restart, H&M blocked: M&S first, then H&M looked at again and started
+    _write_logs(tmp_path, _day_1211_logs(**{"OzonSales_DailyStockUpdate": PRICE_PYTHON_ONLY}), date=DAY_1211)
+    sched = FakeScheduler(_hm_rows(), run_polls=2)
+    sleeps = []
+    code, lines = _main_1211(tmp_path, sched, sleep=sleeps.append)
+    assert code == 0
+    assert sched.calls == [["schtasks", "/run", "/tn", "OzonSales_DailyStockUpdate"],
+                           ["schtasks", "/run", "/tn", HM]]
+    assert sleeps and set(sleeps) == {rc.POLL_S}
+    done = "Done. 1 cut-off job(s) resumed, 1 blocked H&M run(s) started again, 0 skipped (2026-12-11)."
+    assert lines[-1] == done and re.search(_done_pattern(), done, re.M)
+    rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
+    assert rec["resumed"] == ["OzonSales_DailyStockUpdate", HM] and rec["retried_blocked"] == [HM]
+
+
+def test_inside_the_gap_only_the_cut_off_job_starts(tmp_path):
+    # 03:30: M&S stock (cut off) is resumed; H&M (blocked at 03:28) is still inside its 15 min gap
+    _write_logs(tmp_path, _day_1211_logs(**{"OzonSales_DailyStockUpdate": PRICE_PYTHON_ONLY}), date=DAY_1211)
+    sched = FakeScheduler(_hm_rows(), run_polls=2)
+    code, lines = _main_1211(tmp_path, sched, now=_at_1211(3, 30))
+    assert code == 0
+    assert sched.calls == [["schtasks", "/run", "/tn", "OzonSales_DailyStockUpdate"]]
+    assert lines[-1] == "Done. 1 cut-off job(s) resumed, 1 skipped (2026-12-11)."
+
+
+def test_look_again_sees_a_run_that_h_and_m_blocked_meanwhile(tmp_path):
+    # first look: the H&M log has no end line (cut off); while M&S stock is resumed and waited for, the
+    # H&M log gets its ABORT and exit code 2: the look again (job_log_state) sees it blocked
+    _write_logs(tmp_path, _day_1211_logs(**{"OzonSales_DailyStockUpdate": PRICE_PYTHON_ONLY}), date=DAY_1211)
+    hm_log = tmp_path / rc.log_name("hm_stock_daily_{date}.log", DAY_1211)
+    hm_log.write_text(HM_BLOCKED_1211.rsplit("[11/12/2026  3:28", 1)[0], encoding="utf-8")
+    sched = FakeScheduler(_hm_rows(), run_polls=1)
+
+    def sleep(_s):
+        hm_log.write_text(HM_BLOCKED_1211, encoding="utf-8")
+
+    code, lines = _main_1211(tmp_path, sched, sleep=sleep)
+    assert code == 0
+    assert sched.calls == [["schtasks", "/run", "/tn", "OzonSales_DailyStockUpdate"],
+                           ["schtasks", "/run", "/tn", HM]]
+    rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
+    assert _decision(rec["jobs"], HM)["state"] == "blocked" and rec["retried_blocked"] == [HM]
+    assert lines[-1] == ("Done. 1 cut-off job(s) resumed, 1 blocked H&M run(s) started again, "
+                         "0 skipped (2026-12-11).")

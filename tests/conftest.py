@@ -70,6 +70,16 @@ def _no_real_unverifiable_files(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_hm_reads_file(monkeypatch, tmp_path):
+    """Task #375: refresh_hm_stock.main() reuses and rewrites hm_stock_reads_today.json; a test must
+    never read or write the live folder's file (the live job would reuse a test's fake reads)."""
+    mod = sys.modules.get("refresh_hm_stock")
+    if mod is not None and hasattr(mod, "TODAY_READS_FILE"):
+        monkeypatch.setattr(mod, "TODAY_READS_FILE",
+                            str(tmp_path / os.path.basename(str(mod.TODAY_READS_FILE))))
+
+
+@pytest.fixture(autouse=True)
 def _fresh_price_refetch_counter(monkeypatch):
     """Task #345: refresh_prices keeps its own per-run re-fetch counter; every test starts at 0."""
     try:

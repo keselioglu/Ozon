@@ -161,14 +161,14 @@
   {
    "id": "job-resume-cut-off",
    "name": "Cut-off job resumer (at sign-in and every 30 min 01:15-22:15) ran",
-   "why": "A job cut off by a restart (2026-12-09 03:59 Windows Update) is re-run the same day instead of waiting a day.",
+   "why": "A job cut off by a restart (2026-12-09 03:59 Windows Update) is re-run the same day instead of waiting a day, and an H&M stock run that H&M blocked (ABORT, exit code 2; 2026-12-10/11) is started again the same morning, so H&M stock and price on the Overview don't stay 0.",
    "kind": "scheduled_task",
    "task": "OzonSales_ResumeCutOffJobs"
   },
   {
    "id": "log-resume-cut-off",
    "name": "Cut-off job resumer finished cleanly",
-   "why": "Its Done line is there (how many cut-off jobs it resumed) and no crash, so a job killed by a restart or sign-out really gets its same-day re-run.",
+   "why": "Its Done line is there (how many cut-off jobs it resumed, and how many blocked H&M stock runs it started again) and no crash, so a job killed by a restart or sign-out, or an H&M stock run H&M blocked, really gets its same-day re-run.",
    "kind": "log",
    "glob": "resume_cut_off_jobs_{date}.log",
    "must_match": [

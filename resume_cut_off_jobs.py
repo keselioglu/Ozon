@@ -31,10 +31,33 @@ install_resume_task.py: at sign-in and every 30 min 01:15-22:15, task #351 / Dev
   The scheduler run-now call is the only scheduler write here: this module never creates, changes,
   ends or deletes a scheduled task.
 
+A blocked H&M stock run is started again too (task #375). 2026-12-10/11: H&M blocked the 02:00 H&M
+stock run after 300-400 of ~980 products; it printed "ABORT: ..." (more than 20% not read), exited 2
+and pushed nothing, so the Overview showed H&M stock and price 0, although H&M was readable again
+about 40 min later. job_log_state() (read_states() and the look before a later start use it; plain
+log_state() and wait_for_finish() are unchanged) gives a job in RETRY_WHEN_BLOCKED
+(OzonSales_DailyHMStockUpdate) the state
+       blocked   the last non-blank line is the .bat's "Finished with exit code 2" and a line starting
+                 "ABORT:" comes after the last .bat start line ("[...] Starting ..."); ended_at is the
+                 end line's H:MM:SS ("03:28:35"), None when it can't be read.
+Exit code 2 without an ABORT line, or any other job, stays 'finished'. A blocked job goes through the
+same skips as a cut-off one (not in Task Scheduler, disabled, running, 0x41306, outside 01:00-21:59,
+MAX_RESUMES_PER_DAY: cut-off resumes and blocked retries share the cap of 2 a day), plus a gap: it waits
+until BLOCKED_RETRY_GAP_MIN (15) min after ended_at ("H&M blocked it at 03:28; trying again from
+03:43"; an unknown ended_at has no gap). Then it is started again ("blocked by H&M, last log line ...
+-> started again"); refresh_hm_stock.py then reads only the products not read fine earlier today
+(hm_stock_reads_today.json). So a block morning gets the 02:00 run plus up to 2 retries (ticks about
+03:45 and 05:15) before the 05:00 price job's H&M cost check at about 06:35.
+
 Output: one line per job and a last line "Done. N cut-off job(s) resumed, M skipped (YYYY-MM-DD)."
-(dry run: "Done (dry run). N cut-off job(s) would be resumed, M skipped (...)"). A real run appends one
-line to resume_cut_off_jobs_history.jsonl: {at, date, resumed, jobs: [{task, log, state, action,
-reason, last_result, run_rc}]}. Exit 1 if the scheduler query failed or a start failed, else 0.
+(dry run: "Done (dry run). N cut-off job(s) would be resumed, M skipped (...)"). When a blocked H&M run
+was started again (K > 0, task #375): "Done. N cut-off job(s) resumed, K blocked H&M run(s) started
+again, M skipped (...)." (N = cut-off resumes only; dry run: "... would be resumed, K blocked H&M
+run(s) would be started again, ..."); both forms match the log-resume-cut-off check's "^Done\\. \\d+
+cut-off job". A real run appends one line to resume_cut_off_jobs_history.jsonl: {at, date, resumed,
+retried_blocked, jobs: [{task, log, state, action, reason, last_result, run_rc}]}; resumed lists every
+task started (blocked retries too, for the cap), retried_blocked (task #375) the blocked ones. Exit 1
+if the scheduler query failed or a start failed, else 0.
 
   python resume_cut_off_jobs.py                       (what run_resume_cut_off_jobs.bat runs)
   python resume_cut_off_jobs.py --dry-run [--date YYYY-MM-DD] [--repo-dir PATH]
@@ -101,6 +124,17 @@ END_LINE_RE = re.compile(
     r"^\[[^\]]*?\d{1,2}:\d{2}:\d{2}[,.]\d{2}\s*\]\s*"
     r"(?:Finished with exit code -?\d+\s*$|SKIPPED:)")
 
+# A blocked H&M stock run (task #375): the .bat's end line with its time and exit code, the .bat's own
+# start line ("[11/12/2026  2:00:01,96] Starting H&M stock refresh") and the Python ABORT line.
+RETRY_WHEN_BLOCKED = frozenset({"OzonSales_DailyHMStockUpdate"})
+BLOCKED_EXIT_CODE = 2
+BLOCKED_RETRY_GAP_MIN = 15     # minutes after the blocked run ended before it is started again
+ABORT_PREFIX = "ABORT:"
+END_EXIT_RE = re.compile(
+    r"^\[[^\]]*?(\d{1,2}):(\d{2}):(\d{2})[,.]\d{2}\s*\]\s*Finished with exit code (-?\d+)\s*$")
+START_LINE_RE = re.compile(r"^\[[^\]]*?\d{1,2}:\d{2}:\d{2}[,.]\d{2}\s*\]\s*Starting\b")
+BLOCKED_REASON = "H&M blocked the reads (ABORT, exit code 2): reading the rest again"
+
 _TR_FOLD = str.maketrans({"ç": "c", "Ç": "c", "ı": "i", "İ": "i", "ş": "s", "Ş": "s",
                           "ğ": "g", "Ğ": "g", "ö": "o", "Ö": "o", "ü": "u", "Ü": "u"})
 RUNNING_STATUSES = {"running", "calisiyor"}
@@ -151,9 +185,37 @@ def log_state(text):
         return {"state": "cut_off", "last_line": None}
 
 
+def job_log_state(task, text):
+    """log_state() that knows a blocked H&M run (task #375). Pure, never raises. For a task in
+    RETRY_WHEN_BLOCKED whose last non-blank line is the .bat's "Finished with exit code 2" and whose
+    tail has a line starting "ABORT:" after the last .bat start line (the whole tail when it has none)
+    -> {"state": "blocked", "last_line", "ended_at": "HH:MM:SS" (the end line's time; None if it can't
+    be read)}. Any other task, any other exit code, or exit code 2 without an ABORT line -> log_state()'s
+    result unchanged."""
+    st = log_state(text)
+    try:
+        folded = {t.casefold() for t in RETRY_WHEN_BLOCKED}
+        if not isinstance(task, str) or task.casefold() not in folded or st.get("state") != "finished":
+            return st
+        if isinstance(text, bytes):
+            text = text.decode("utf-8", errors="replace")
+        lines = [line.strip().lstrip("﻿") for line in text.splitlines() if line.strip()]
+        m = END_EXIT_RE.match(lines[-1])
+        if not m or int(m.group(4)) != BLOCKED_EXIT_CODE:
+            return st
+        start = max((i for i, line in enumerate(lines) if START_LINE_RE.match(line)), default=-1)
+        if not any(line.startswith(ABORT_PREFIX) for line in lines[start + 1:-1]):
+            return st
+        h, mi, s = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        ended = f"{h:02d}:{mi:02d}:{s:02d}" if h < 24 and mi < 60 and s < 60 else None
+        return dict(st, state="blocked", ended_at=ended)
+    except Exception:
+        return st
+
+
 def read_states(repo_dir, date):
-    """{task: log_state(...)} for every job in JOBS, from today's logs in repo_dir."""
-    return {task: log_state(read_log_tail(os.path.join(repo_dir, log_name(pattern, date))))
+    """{task: job_log_state(...)} for every job in JOBS, from today's logs in repo_dir."""
+    return {task: job_log_state(task, read_log_tail(os.path.join(repo_dir, log_name(pattern, date))))
             for task, pattern in JOBS}
 
 
@@ -246,6 +308,19 @@ def window_text():
     return f"{RESUME_FROM_HOUR:02d}:00-{RESUME_UNTIL_HOUR - 1:02d}:59"
 
 
+def blocked_ended(ended_at, today, now):
+    """The time a blocked run ended (its "HH:MM:SS" on the log's date `today`, in now's time zone) as a
+    datetime, or None when unknown or no `now` was given (then there is no gap check). Never raises."""
+    try:
+        if now is None or not ended_at:
+            return None
+        h, m, s = (int(x) for x in str(ended_at).split(":"))
+        day = datetime.strptime(str(today), "%Y-%m-%d")
+        return day.replace(hour=h, minute=m, second=s, tzinfo=now.tzinfo)
+    except Exception:
+        return None
+
+
 def decide_job(task, pattern, state, rows, history, today, tasks_known=True, now=None):
     """One JOBS entry -> {task, log, state, action, reason}; see decide()."""
     st = state if isinstance(state, dict) else {"state": state}
@@ -260,6 +335,9 @@ def decide_job(task, pattern, state, rows, history, today, tasks_known=True, now
     if s == "finished":
         out["reason"] = "finished"
         return out
+    blocked = s == "blocked"           # task #375: H&M blocked the run (ABORT, exit code 2)
+    ended = blocked_ended(st.get("ended_at"), today, now) if blocked else None
+    retry_from = ended + timedelta(minutes=BLOCKED_RETRY_GAP_MIN) if ended is not None else None
     out["action"] = "skip"
     if not tasks_known:
         out["reason"] = "Task Scheduler could not be read"
@@ -278,17 +356,21 @@ def decide_job(task, pattern, state, rows, history, today, tasks_known=True, now
         done = resumes_today(history, task, today)
         if done >= MAX_RESUMES_PER_DAY:
             out["reason"] = f"already resumed {done} time(s) today (max {MAX_RESUMES_PER_DAY})"
+        elif retry_from is not None and now < retry_from:
+            out["reason"] = f"H&M blocked it at {ended:%H:%M}; trying again from {retry_from:%H:%M}"
         else:
             out["action"] = "resume"
-            out["reason"] = "cut off (no end line in today's log)"
+            out["reason"] = BLOCKED_REASON if blocked else "cut off (no end line in today's log)"
     return out
 
 
 def decide(states, tasks, history, today, now=None):
     """Pure. Per job in JOBS order -> {task, log, state, action: resume|skip|none, reason, last_line,
-    last_result}. states: {task: log_state() dict or state text}; tasks: task_status rows (None = the
-    scheduler query failed); history: parsed history lines; today: 'YYYY-MM-DD'; now: the local time
-    (None = no window check; outside 01:00-21:59 a cut-off job is skipped)."""
+    last_result}. states: {task: job_log_state() / log_state() dict or state text}; tasks: task_status
+    rows (None = the scheduler query failed); history: parsed history lines; today: 'YYYY-MM-DD'; now:
+    the local time (None = no window or gap check; outside 01:00-21:59 a cut-off or blocked job is
+    skipped). A 'blocked' job (task #375) is also skipped until BLOCKED_RETRY_GAP_MIN after its
+    ended_at, then resumed with BLOCKED_REASON."""
     rows = _task_rows(tasks)
     states = states if isinstance(states, dict) else {}
     return [decide_job(task, pattern, states.get(task), rows, history, today,
@@ -393,6 +475,8 @@ def describe_job(job, outcome):
         body = "no log today"
     elif job["state"] == "finished":
         body = f"finished, last log line {_quote(job.get('last_line') or '')}"
+    elif job["state"] == "blocked":    # task #375
+        body = f"blocked by H&M, last log line {_quote(job.get('last_line') or '')}"
     else:
         body = f"cut off, last log line {_quote(job.get('last_line') or '')}"
         if job.get("last_result"):
@@ -441,7 +525,7 @@ def main(argv=None, *, runner=None, query=None, sleep=None, now=None, out=print)
     for job in jobs:
         job["run_rc"] = None
 
-    resumed, run_failed = [], 0
+    resumed, retried_blocked, run_failed = [], [], 0
     to_resume = [j for j in jobs if j["action"] == "resume"]
     started_any = False
     waited_total = 0   # seconds spent waiting for started jobs: the time a later start is checked at
@@ -450,7 +534,7 @@ def main(argv=None, *, runner=None, query=None, sleep=None, now=None, out=print)
             out(describe_job(job, _outcome_text(job)))
             continue
         if args.dry_run:
-            out(describe_job(job, "would resume"))
+            out(describe_job(job, "would start again" if job["state"] == "blocked" else "would resume"))
             continue
         if started_any:
             # look again right before a later start: the log or the task may have changed meanwhile
@@ -458,15 +542,18 @@ def main(argv=None, *, runner=None, query=None, sleep=None, now=None, out=print)
             if err2:
                 query_failed = True
                 out(f"Task Scheduler could not be read: {err2}")
-            again = decide({job["task"]: log_state(read_log_tail(log_paths[job["task"]]))},
+            task = job["task"]
+            again = decide({task: job_log_state(task, read_log_tail(log_paths[task]))},
                            None if err2 else rows2, history, today,
                            now=now + timedelta(seconds=waited_total))
             fresh = next(j for j in again if j["task"] == job["task"])
-            if fresh["action"] != "resume":
+            if fresh["action"] != "resume" or fresh["state"] != job["state"]:
                 job.update({k: fresh[k] for k in ("state", "last_line", "action", "reason",
                                                   "last_result")})
+            if fresh["action"] != "resume":
                 out(describe_job(job, _outcome_text(job)))
                 continue
+        blocked = job["state"] == "blocked"
         rc, msg = start_task(job["task"], runner=runner)
         job["run_rc"] = rc
         if rc != 0:
@@ -476,8 +563,10 @@ def main(argv=None, *, runner=None, query=None, sleep=None, now=None, out=print)
             out(describe_job(job, f"resume FAILED (schtasks exit {rc}{': ' + msg if msg else ''})"))
             continue
         started_any = True
-        resumed.append(job["task"])
-        out(describe_job(job, "resumed"))
+        resumed.append(job["task"])        # blocked retries too: they share MAX_RESUMES_PER_DAY
+        if blocked:
+            retried_blocked.append(job["task"])
+        out(describe_job(job, "started again" if blocked else "resumed"))
         if to_resume.index(job) < len(to_resume) - 1:
             outcome, waited = wait_for_finish(job["task"], log_paths[job["task"]],
                                               query=query, sleep=sleep, out=out)
@@ -487,15 +576,20 @@ def main(argv=None, *, runner=None, query=None, sleep=None, now=None, out=print)
 
     skipped = sum(1 for j in jobs if j["action"] == "skip")
     if args.dry_run:
-        n = sum(1 for j in jobs if j["action"] == "resume")
-        out(f"Done (dry run). {n} cut-off job(s) would be resumed, {skipped} skipped ({today}).")
+        n_blocked = sum(1 for j in jobs if j["action"] == "resume" and j["state"] == "blocked")
+        n = sum(1 for j in jobs if j["action"] == "resume") - n_blocked
+        blocked_txt = f", {n_blocked} blocked H&M run(s) would be started again" if n_blocked else ""
+        out(f"Done (dry run). {n} cut-off job(s) would be resumed{blocked_txt}, {skipped} skipped ({today}).")
     else:
         fail_txt = f", {run_failed} failed to start" if run_failed else ""
-        out(f"Done. {len(resumed)} cut-off job(s) resumed, {skipped} skipped{fail_txt} ({today}).")
+        blocked_txt = f", {len(retried_blocked)} blocked H&M run(s) started again" if retried_blocked else ""
+        out(f"Done. {len(resumed) - len(retried_blocked)} cut-off job(s) resumed{blocked_txt}, "
+            f"{skipped} skipped{fail_txt} ({today}).")
         record = {
             "at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "date": today,
             "resumed": resumed,
+            "retried_blocked": retried_blocked,   # task #375, additive
             "jobs": [{k: j.get(k) for k in ("task", "log", "state", "action", "reason",
                                              "last_result", "run_rc")} for j in jobs],
         }

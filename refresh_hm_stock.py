@@ -115,9 +115,35 @@ learned; the history line adds session_budget, session_renew_every (null when no
 session_renewals (SESSION_STATS, session_counts()). The ABORT / 20% rule is unchanged. Renewals add
 at most MAX_SESSION_RENEWALS x SESSION_RENEW_WAIT_MS (~8 min) to the lock's worst case (~2h23m),
 still under hm_chrome_lock.STALE_S (3 h).
+
+Task #375 (2026-12-10/11: H&M blocked the 02:00 run after 300-400 of ~980 products, ABORT, nothing
+pushed, H&M cost for 39-46% -> the price job skipped H&M -> Overview H&M stock and price 0; at 04:09
+H&M was readable again, but nothing tried again and every run started from zero). Today's good reads
+are kept in TODAY_READS_FILE (hm_stock_reads_today.json, gitignored): {version 1, date (local
+YYYY-MM-DD), updated_at, products: {pn: {arts (the articles requested, sorted), read_at, res}}}, res =
+read_product()'s result with its sets as sorted lists ("gone": true only when gone; results with an
+"error" are never saved). It is written right after reading, BEFORE the 20% decision, so an aborted
+run keeps its progress (atomically: a .tmp file, then os.replace; a failed write is a WARNING line);
+a dry run saves its reads too, like its cost rows.
+A later run the same day (OzonSales_ResumeCutOffJobs starts a blocked run again, see
+resume_cut_off_jobs.py) reuses a product's earlier read only when its current article list is a subset
+of the articles read then (reusable_reads(); a new colour article is re-read, otherwise decide() would
+call it colour_gone from old data, push 0 and archive it), prints "N H&M product(s) already read
+earlier today (hm_stock_reads_today.json) - reading the other M." and reads only the rest; with
+nothing left it doesn't start Chrome or take the H&M lock. Another day's, a corrupt or a malformed
+file/entry is ignored. --reread ignores today's reads (the file is still rewritten). The decisions, the
+detail file, the unchanged 20% abort, the push and the archive of gone offers use the merged results;
+the "Read X of Y ..." line adds " (E read earlier today)". hm_price_history.jsonl: a run that reused
+earlier reads appends only rows (of products read now or earlier today) whose offer_id has no row
+dated today yet, so no offer_id gets a second row for the day (a run that reused nothing appends its
+rows as before, cost_rows_to_write()); "H&M cost captured" / hm_cost_captured /
+hm_cost_share count the merged rows (what the price job's todays_hm_cost_offer_ids() sees). A run that
+reused earlier reads adds the history keys products_read_earlier_today and products_read_this_run
+(products_read = both together); no key renamed or removed.
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -134,7 +160,7 @@ from ozon_offers import is_created
 from refresh_live_stock import push_stock_updates, snapshot_ozon_stock, pick_stock_examples, FAILED_OFFER_IDS
 from warehouse_routing import build_routed_stock_updates
 from archive_helpers import archive_offer_ids, archive_offer_ids_individually
-from margin_pricing import HM_PRICE_HISTORY_FILE
+from margin_pricing import HM_PRICE_HISTORY_FILE, todays_hm_cost_offer_ids
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 PORT = 9333
@@ -145,6 +171,9 @@ MAX_READ_FAIL_SHARE = 0.20
 HISTORY_FILE = "hm_stock_update_history.jsonl"
 DETAIL_FILE = "hm_stock_last_run.json"
 ARCHIVE_LOG = "archived_hm_gone.jsonl"
+# Today's good reads (task #375): a later run the same day reads only the products still missing.
+TODAY_READS_FILE = "hm_stock_reads_today.json"
+TODAY_READS_VERSION = 1
 PAUSE = 0.8
 HM_HOME = "https://www2.hm.com/tr_tr/index.html"
 # Recovery from a temporary H&M block (task #326), applied before MAX_READ_FAIL_SHARE.
@@ -916,7 +945,9 @@ def read_hm(products):
     guard's summary to BLOCK_STATS (task #338), the 403-streak stats to HARD_BLOCK_STATS (task #339,
     read_all() resets the session with reset_hm_session()), the learned per-session allowance to
     SESSION_STATS (task #368). The H&M Chrome lock stays held during a block wait on purpose: the
-    new-products H&M part must not hit the blocked site from the same profile meanwhile."""
+    new-products H&M part must not hit the blocked site from the same profile meanwhile.
+    Task #375: main() passes only the products not read fine earlier today and doesn't call this at
+    all when none is left."""
     READ_STATS.clear()
     from playwright.sync_api import sync_playwright
     import hm_chrome_lock
@@ -1020,10 +1051,155 @@ def write_detail(payload, path=DETAIL_FILE):
     Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+# --- today's reads (task #375) -------------------------------------------------------------------
+
+def _code(value):
+    """A size / availability code as JSON carries it: a str or a plain int (bools are not)."""
+    return isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
+
+
+def _code_list(value):
+    """A list of codes -> that list, else None."""
+    if isinstance(value, list) and all(_code(x) for x in value):
+        return list(value)
+    return None
+
+
+def _res_to_json(res):
+    """A read_product() result without "error" -> its JSON form (the sets as sorted lists)."""
+    out = {"sizes": {a: dict(s) for a, s in (res.get("sizes") or {}).items()},
+           "prices": dict(res.get("prices") or {}),
+           "avail": sorted(res.get("avail") or (), key=str), "few": sorted(res.get("few") or (), key=str)}
+    if res.get("gone"):
+        out["gone"] = True
+    return out
+
+
+def _res_from_json(raw):
+    """_res_to_json()'s form back to a read_product() result (sets again) -> dict, or None when it is
+    malformed or carries an "error"."""
+    if not isinstance(raw, dict) or "error" in raw:
+        return None
+    sizes, prices = raw.get("sizes"), raw.get("prices")
+    avail, few = _code_list(raw.get("avail")), _code_list(raw.get("few"))
+    if not isinstance(sizes, dict) or not isinstance(prices, dict) or avail is None or few is None:
+        return None
+    clean_sizes = {}
+    for art, codes in sizes.items():
+        if not isinstance(codes, dict) or not all(isinstance(k, str) and _code(v) for k, v in codes.items()):
+            return None
+        clean_sizes[art] = dict(codes)
+    if any(p is not None and clean_price(p) is None for p in prices.values()):
+        return None
+    res = {"sizes": clean_sizes, "prices": {a: clean_price(p) for a, p in prices.items()},
+           "avail": set(avail), "few": set(few)}
+    if raw.get("gone") is True:
+        res["gone"] = True
+    return res
+
+
+def load_today_reads(path=None, today=None):
+    """Today's saved good reads -> {pn: {"arts": [sorted articles], "read_at": str|None, "res": result}}.
+    Used only when the file's date is `today` (local YYYY-MM-DD, default now) and its version is
+    TODAY_READS_VERSION; malformed entries are dropped one by one; a missing, unreadable or corrupt file
+    gives {}. Never raises."""
+    try:
+        today = str(today or datetime.now().strftime("%Y-%m-%d"))
+        data = json.loads(Path(path or TODAY_READS_FILE).read_text(encoding="utf-8"))
+        if (not isinstance(data, dict) or data.get("version") != TODAY_READS_VERSION
+                or data.get("date") != today or not isinstance(data.get("products"), dict)):
+            return {}
+        out = {}
+        for pn, entry in data["products"].items():
+            try:
+                if not isinstance(entry, dict):
+                    continue
+                arts = entry.get("arts")
+                if not isinstance(arts, list) or not arts or not all(isinstance(a, str) for a in arts):
+                    continue
+                res = _res_from_json(entry.get("res"))
+                if res is None:
+                    continue
+                read_at = entry.get("read_at")
+                out[pn] = {"arts": sorted(set(arts)), "read_at": read_at if isinstance(read_at, str) else None,
+                           "res": res}
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return {}
+
+
+def reusable_reads(saved, products):
+    """{pn: result} of today's earlier reads (load_today_reads()) for the current products ({pn:
+    [articles]}) whose article list is a subset of the articles read then. A product with a new colour
+    article is left out, so it is read again: decide() would otherwise call that article colour_gone
+    from old data, push 0 and archive it. Never raises (a problem -> {}: everything is read)."""
+    out = {}
+    try:
+        for pn, arts in (products or {}).items():
+            entry = (saved or {}).get(pn)
+            if (isinstance(entry, dict) and isinstance(entry.get("res"), dict) and arts
+                    and set(arts) <= set(entry.get("arts") or ())):
+                out[pn] = entry["res"]
+    except Exception:
+        return {}
+    return out
+
+
+def save_today_reads(fresh, products, earlier, today, path=None, now=None):
+    """Write today's good reads to TODAY_READS_FILE (a .tmp file, then os.replace) -> how many products
+    it holds. earlier: load_today_reads()'s entries, kept as they are (read_at unchanged; {} with
+    --reread); fresh: this run's read_hm() results: only those without "error" are saved (gone
+    included), under the articles requested (products[pn]), replacing an earlier entry. Raises OSError
+    when the file can't be written."""
+    stamp = (now if isinstance(now, datetime) else datetime.now()).isoformat(timespec="seconds")
+    entries = {}
+    for pn, entry in (earlier or {}).items():
+        entries[pn] = {"arts": sorted(entry["arts"]), "read_at": entry.get("read_at"),
+                       "res": _res_to_json(entry["res"])}
+    for pn, res in (fresh or {}).items():
+        arts = sorted((products or {}).get(pn) or ())
+        if not isinstance(res, dict) or "error" in res or not arts:
+            continue
+        entries[pn] = {"arts": arts, "read_at": stamp, "res": _res_to_json(res)}
+    payload = {"version": TODAY_READS_VERSION, "date": str(today), "updated_at": stamp,
+               "products": dict(sorted(entries.items()))}
+    target = Path(path or TODAY_READS_FILE)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, target)
+    return len(entries)
+
+
+def cost_rows_to_write(fresh_rows, earlier_rows, today, path=None):
+    """The hm_price_history.jsonl rows this run appends (task #375). earlier_rows None (the run reused
+    no earlier read: the normal 02:00 run, --reread) -> fresh_rows, as before. Otherwise (a list, the
+    rows of products read earlier today) only the rows, of both lists, whose offer_id has no row dated
+    `today` yet: the earlier run wrote those, so no offer_id gets a second row for the day, and an offer
+    that went live since then gets its row now. The history file can't be read -> fresh_rows only.
+    Never raises."""
+    fresh_rows = list(fresh_rows or ())
+    if earlier_rows is None:
+        return fresh_rows
+    try:
+        have = set(todays_hm_cost_offer_ids(path or HM_PRICE_HISTORY_FILE, today))
+    except Exception:
+        return fresh_rows
+    out = []
+    for r in fresh_rows + list(earlier_rows):
+        if r.get("offer_id") not in have:
+            have.add(r.get("offer_id"))
+            out.append(r)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="push to Ozon (default: dry run)")
     ap.add_argument("--limit", type=int, default=0, help="only read the first N H&M products (testing)")
+    ap.add_argument("--reread", action="store_true",
+                    help=f"read every product again, ignoring today's earlier reads in {TODAY_READS_FILE}")
     args = ap.parse_args()
 
     offers = live_hm_offer_ids()
@@ -1041,22 +1217,47 @@ def main():
     print(f"{len(offers):,} live H&M offer_id(s), {len(products):,} H&M product(s) to read"
           f"{f' (limited to {args.limit})' if args.limit else ''}; {len(no_article)} without a 10-digit article (untouched).")
 
+    # Task #375: products read fine earlier today (an aborted run's progress) are not read again.
+    today = datetime.now().strftime("%Y-%m-%d")
+    reads_name = Path(TODAY_READS_FILE).name
+    saved = {} if args.reread else load_today_reads(TODAY_READS_FILE, today)
+    earlier = reusable_reads(saved, products)
+    to_read = {pn: arts for pn, arts in products.items() if pn not in earlier}
+    if earlier:
+        print(f"{len(earlier):,} H&M product(s) already read earlier today ({reads_name}) - "
+              f"reading the other {len(to_read):,}.")
+
     BLOCK_STATS.clear()
     HARD_BLOCK_STATS.clear()
     SESSION_STATS.clear()
-    info = read_hm(products)
+    READ_STATS.clear()
+    if to_read:
+        fresh = read_hm(to_read)
+    else:
+        fresh = {}           # no Chrome, no H&M lock
+        if products:
+            print(f"Nothing left to read: all {len(products):,} H&M product(s) were read earlier today.")
+    try:                     # before the 20% decision: an aborted run keeps its progress
+        save_today_reads(fresh, products, saved, today)
+    except OSError as e:
+        print(f"WARNING: could not write {reads_name}: {e}")
+    info = {pn: fresh[pn] if pn in fresh else earlier[pn] for pn in products if pn in fresh or pn in earlier}
     failed = [pn for pn, r in info.items() if "error" in r]
     print(f"Read {len(info) - len(failed):,} of {len(info):,} H&M product(s); {len(failed)} failed."
           + (f" (after {READ_STATS.get('rewarms', 0)} re-warm(s) and a retry pass:"
              f" {READ_STATS.get('recovered', 0)} of {READ_STATS.get('retried', 0)} re-read ok)"
-             if READ_STATS.get("retried") else ""))
+             if READ_STATS.get("retried") else "")
+          + (f" ({len(earlier):,} read earlier today)" if earlier else ""))
     sessions = session_line(SESSION_STATS)   # task #368: only when H&M's per-session allowance was learned
     if sessions:
         print(sessions)
 
-    cost_rows = hm_cost_rows(parsed, info, datetime.now().strftime("%Y-%m-%d"))
+    cost_today = datetime.now().strftime("%Y-%m-%d")
+    fresh_rows = hm_cost_rows(parsed, fresh, cost_today)
+    earlier_rows = hm_cost_rows(parsed, earlier, cost_today)
+    cost_rows = fresh_rows + earlier_rows    # task #375: what todays_hm_cost_offer_ids() will see
     try:
-        append_cost_rows(cost_rows)
+        append_cost_rows(cost_rows_to_write(fresh_rows, earlier_rows if earlier else None, cost_today))
     except OSError as e:
         print(f"WARNING: could not write {HM_PRICE_HISTORY_FILE}: {e}")
     cost_share = round(100 * len(cost_rows) / len(offers), 1) if offers else 0.0
@@ -1129,6 +1330,9 @@ def main():
     summary.update(block_retry_counts(READ_STATS))  # task #327, additive
     summary.update(hard_block_counts(HARD_BLOCK_STATS))  # task #339, additive
     summary.update(session_counts(SESSION_STATS))  # task #368, additive
+    if earlier:   # task #375, additive: this run reused reads from earlier today
+        summary.update({"products_read_earlier_today": len(earlier),
+                        "products_read_this_run": sum(1 for r in fresh.values() if "error" not in r)})
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(summary) + "\n")
     print("Done.", json.dumps(summary))

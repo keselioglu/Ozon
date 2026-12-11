@@ -32,7 +32,7 @@ start-when-available, no parallel instance):
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 150`: content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, only where Ozon's 100-500 condition is unmet (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). Exits 2 and pushes nothing if yesterday's batch lowered the rating |
-| at sign-in + every 30 min 01:15-22:15 | `OzonSales_ResumeCutOffJobs` | `run_resume_cut_off_jobs.bat` | `resume_cut_off_jobs.py`: starts a job above again (`schtasks /run`) when a restart or sign-out cut off its log today, one at a time, only 01:00-21:59 (see "A job cut off by a restart or sign-out is started again" below). Log `resume_cut_off_jobs_YYYY-MM-DD.log` ends with `Done. N cut-off job(s) resumed, M skipped (date).` |
+| at sign-in + every 30 min 01:15-22:15 | `OzonSales_ResumeCutOffJobs` | `run_resume_cut_off_jobs.bat` | `resume_cut_off_jobs.py`: starts a job above again (`schtasks /run`) when a restart or sign-out cut off its log today, one at a time, only 01:00-21:59; also starts an H&M stock run again that H&M blocked (ABORT, exit code 2), 15 min after it ended (task #375; see "A job cut off by a restart or sign-out is started again" below). Log `resume_cut_off_jobs_YYYY-MM-DD.log` ends with `Done. N cut-off job(s) resumed, M skipped (date).` (`..., K blocked H&M run(s) started again, ...` when one was) |
 
 `daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
 quota top-up/fill, today's stock check) are **retired**: not scheduled on this PC and not wanted.
@@ -206,6 +206,34 @@ Rules shared by the jobs (2026-11-30):
   (`SESSION_STATS`, `session_counts()`); no key renamed or removed. The ABORT / 20% rule, the #326 /
   #339 constants and the `log-hm-stock` / `job-hm-stock` / `overview` checks are unchanged. The
   new-products H&M part (`hm_site.py`, `run_new_products.py`) is not changed by this task.
+  Task #375 (health check `overview` 2026-12-11: H&M stock and price up to date 0): on 2026-12-10 and 12-11
+  H&M blocked the 02:00 run after 299 / 392 of ~980 products → ABORT (exit 2), nothing pushed, H&M cost for
+  39% / 46% → the price job skipped H&M (80% rule). At 04:09 on 12-11 H&M was readable again, but nothing
+  tried again and every run started from zero. Now `refresh_hm_stock.py` keeps today's good reads in
+  `hm_stock_reads_today.json` (`TODAY_READS_FILE`, gitignored; `{version 1, date (local), updated_at,
+  products: {pn: {arts, read_at, res}}}`, `res` = `read_product()`'s result with its sets as sorted lists,
+  `"gone": true` only when gone; an `"error"` result is never saved). It is written right after reading,
+  before the 20% decision, so an aborted run keeps its progress (a .tmp file then `os.replace`; a failed
+  write is a `WARNING: could not write hm_stock_reads_today.json: ...` line; a manual dry run saves its reads
+  too, like its cost rows). A later run the same local day
+  reuses a product's read only when its current article list is a subset of the articles read then
+  (`reusable_reads()`: a new colour article is re-read, never `colour_gone` from old data), prints "N H&M
+  product(s) already read earlier today (hm_stock_reads_today.json) - reading the other M." and reads only
+  the rest (none left: "Nothing left to read: ...", no Chrome, no H&M lock). Another day's, a corrupt or a
+  malformed file/entry is ignored. `--reread` ignores today's reads (the file is still rewritten). The
+  decisions, the detail file, the 20% abort, the push and the archive of gone offers use the merged results;
+  the "Read X of Y H&M product(s); F failed." line adds " (E read earlier today)". A run that reused earlier
+  reads appends to `hm_price_history.jsonl` only rows whose offer_id has no row dated today yet (no second
+  row for the day; `cost_rows_to_write()`), a run that reused nothing appends as before; "H&M cost captured"
+  / `hm_cost_captured` / `hm_cost_share` count the merged rows (what the price job's
+  `todays_hm_cost_offer_ids()` sees). History keys (additive, only on a run that reused reads):
+  `products_read_earlier_today`, `products_read_this_run` (`products_read` = both). The resume helper
+  starts such a blocked run again (see "A job cut off by a restart or sign-out is started again"), so a block
+  morning gets the 02:00 run plus up to 2 retries (about 03:45 and 05:15) before the price job's H&M cost
+  check at about 06:35. `MAX_READ_FAIL_SHARE` (0.20), the price job's `MIN_FRESH_SHARE` (0.80), the
+  #326/#338/#339/#368 constants and every health check are unchanged. If H&M blocks all morning (12-08),
+  the retries abort too and `overview` / `log-hm-stock` still fail: then only a new public IP or a proxy
+  helps (the owner's decision).
 - **Card errors are fixed daily** (`fix_product_errors.py`, owner rules 2026-12-01, Dev Manager #190).
   Only offers Ozon shows as "Не продаётся" with an ERROR_LEVEL_ERROR code; "Убран из продажи"
   (taken off sale on purpose) is never touched. **First rule** (owner task #236, task #240): an
@@ -351,6 +379,24 @@ Rules shared by the jobs (2026-11-30):
   `--date`) starts nothing and writes nothing. Exit 1 if the scheduler query or a start failed. Output:
   one line per job, then `Done. N cut-off job(s) resumed, M skipped (YYYY-MM-DD).` (`Done (dry run).
   ...` with `--dry-run`).
+  **A blocked H&M stock run** (task #375): `job_log_state()` (used by `read_states()` and the look before a
+  later start; plain `log_state()` and `wait_for_finish()` are unchanged) gives a job in
+  `RETRY_WHEN_BLOCKED` (`OzonSales_DailyHMStockUpdate` only) the state `blocked` when its last non-blank
+  line is the .bat's `Finished with exit code 2` and a line starting `ABORT:` comes after the last .bat
+  start line (`[...] Starting ...`; the whole tail when there is none), with `ended_at` = that end line's
+  `HH:MM:SS` (None if unreadable: no gap). Exit code 2 without an ABORT line, or any other job, stays
+  `finished`. A blocked job goes through the same skips as a cut-off one (missing, disabled, running,
+  0x41306, outside 01:00-21:59, and the cap: cut-off resumes and blocked retries share
+  `MAX_RESUMES_PER_DAY` (2) through the history's `resumed` list), plus a gap: it is skipped until
+  `BLOCKED_RETRY_GAP_MIN` (15) min after `ended_at` ("H&M blocked it at 03:28; trying again from 03:43").
+  Then `schtasks /run` (still the only scheduler write), reason "H&M blocked the reads (ABORT, exit code
+  2): reading the rest again", output line `H&M stock (OzonSales_DailyHMStockUpdate): blocked by H&M, last
+  log line "..." -> started again` (dry run: `would start again`). refresh_hm_stock.py then reads only the
+  products not read fine earlier today (see the H&M bullet). The Done line is unchanged when no blocked run
+  was started; with K > 0: `Done. N cut-off job(s) resumed, K blocked H&M run(s) started again, M skipped
+  (date).` (N = cut-off resumes only; dry run `... would be resumed, K blocked H&M run(s) would be started
+  again, ...`), which still matches `^Done\. \d+ cut-off job`. The history line adds `retried_blocked`
+  (tasks; they are also in `resumed`); job entries keep their keys, with state `blocked`.
   **The scheduled task** (task #351, Dev Manager #348):
   `OzonSales_ResumeCutOffJobs`, registered or refreshed (no administrator) by `python
   install_resume_task.py` (`--repo PATH`, default the live `C:\Git\mands-product-crawl`; `--dry-run`
@@ -396,7 +442,9 @@ What the Ozon checks cover:
   02:00 H&M job (`log-hm-stock`, and H&M price up to date above).
 - Per daily job: `job-*` (scheduled task ran in the last 26 h with result 0) and `log-*` (today's log has the
   job's `Done.` summary and `Finished with exit code 0`, no traceback). The two stock .bat files always exit
-  0, so only their logs tell the truth.
+  0, so only their logs tell the truth. An H&M stock run that H&M blocked (ABORT, exit code 2) and that the
+  resume helper started again the same morning (task #375) appends to the same day's log, so
+  `log-hm-stock` passes on the retry's own `Done.` and `Finished with exit code 0` lines.
 - `log-content` also fails when the content job stopped itself because yesterday's batch lowered the rating.
 - `log-fix-errors` needs the fixer's `Done. N with Ozon errors` line and fails on a traceback.
 - `ms-identity` (task #346, not pre_merge: it checks live data): `health_ms_identity_check.py` reads the
