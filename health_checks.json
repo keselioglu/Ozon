@@ -14,7 +14,9 @@
    "name": "Overview tab shows current, non-zero numbers",
    "why": "Rebuilds the Overview data like the app's Refresh, then fails on stale sources, zero offers/for-sale/stock/price up-to-date for a brand, the lowest-margin product missing from the catalog (Lowest margin card) or the campaigns (Campaigns card): no lowest_margin, no M&S offer while M&S has offers, no M&S campaign offer while campaign ratios exist; or an error in the tab's own helpers (2026-12-02: it silently showed week-old numbers).",
    "run": "python health_overview_check.py",
-   "timeout_s": 3000
+   "timeout_s": 3000,
+   "enabled": false,
+   "disabled_reason": "Owner, 2026-12-11: stop it, it keeps opening tasks in the owner's UAT (#234, #326, #338, #367, #375, all for H&M stock/price not pushed). H&M is still covered by job-hm-stock and log-hm-stock."
   },
   {
    "id": "job-ms-stock",
