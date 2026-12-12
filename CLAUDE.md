@@ -429,7 +429,8 @@ something but in the near future it gets broken".)
 What the Ozon checks cover:
 - `unit-tests` (pre_merge): `pytest tests`.
 - `overview` (**disabled** 2026-12-11 by the owner: it opened a UAT task almost daily for H&M stock/price not
-  pushed, which `job-hm-stock` / `log-hm-stock` already cover; re-enable only if the owner asks): `health_overview_check.py` rebuilds the Overview data like the app's Refresh, then fails on a
+  pushed, which `job-hm-stock` / `log-hm-stock` already cover; re-enable only if the owner asks; `test_health_ms_identity_check.py` expects it disabled with
+  its `disabled_reason`, so re-enabling it needs that test changed too): `health_overview_check.py` rebuilds the Overview data like the app's Refresh, then fails on a
   stale source (> 30 h), zero offers / for sale, a brand with zero stock- or price-up-to-date, a missing
   lowest-margin product, or an error in the Overview tab's own helpers (`catalog_margin_card` included, called
   as `fn(snap)` without `now`). (2026-12-02: the Overview silently showed week-old numbers and "price up to

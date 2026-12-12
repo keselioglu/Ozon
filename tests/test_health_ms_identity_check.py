@@ -183,11 +183,19 @@ def test_health_check_entry():
 
 def test_other_checks_unchanged():
     by_id = {c["id"]: c for c in _checks()}
-    for cid in ("unit-tests", "overview", "job-ms-stock", "log-ms-stock", "job-hm-stock", "log-hm-stock",
+    for cid in ("unit-tests", "job-ms-stock", "log-ms-stock", "job-hm-stock", "log-hm-stock",
                 "job-new-products", "log-new-products", "job-price", "log-price", "job-fix-errors",
                 "log-fix-errors", "job-content", "log-content"):
         assert cid in by_id, cid
         assert by_id[cid].get("enabled", True) is not False, cid
+    # overview: disabled by the owner 2026-12-11 (opened a UAT task almost daily); re-enable only if the owner asks
+    assert "overview" in by_id
+    overview = by_id["overview"]
+    assert overview.get("enabled") is False
+    reason = overview.get("disabled_reason")
+    assert isinstance(reason, str) and reason.strip() and "2026-12-11" in reason
+    assert overview["run"] == "python health_overview_check.py"
+    assert (ROOT / "health_overview_check.py").is_file()
     assert by_id["log-ms-stock"]["must_match"] == ["^Done\\. \\d+ updated", "Finished with exit code 0\\s*$"]
     assert by_id["log-price"]["must_match"] == ["^Done\\. [\\d,]+ products updated",
                                                "Finished with exit code 0\\s*$"]
