@@ -27,11 +27,11 @@ start-when-available, no parallel instance):
 | Time | Task | Launcher | What |
 |---|---|---|---|
 | 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock; then writes `ms_stock_last_run.json` and rebuilds the products list (task #400, see "Product list") |
-| 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture; then `product_register.py` rebuilds the products list (task #400; the end line keeps refresh_hm_stock.py's exit code) |
+| 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture, and (task #397) the H&M page facts for the content job's descriptions in `hm_product_facts.json`, from the pages it already reads (no extra H&M request; log line `H&M product facts saved for N article(s) (M with attributes) -> hm_product_facts.json`); then `product_register.py` rebuilds the products list (task #400; the end line keeps refresh_hm_stock.py's exit code) |
 | 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Log ends with `Done. New products <date>: ...` (task #370) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
-| 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 150`: content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the M&S page has real facts, written from the full page (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the M&S label where they differ; the log ends with `Descriptions (M&S): candidates N offer(s), rewritten M offer(s), ...` then `Done.` (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). Exits 2 and pushes nothing if yesterday's batch lowered the rating |
+| 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 100 --max-minutes 100`, then (task #397) `improve_content_hm.py --only annotation --limit-offers 50 --max-minutes 50` (150 offers a day in all, inside the task's PT3H limit; both parts always run, same log): content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the source page has real facts, written from them (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the source label where they differ. M&S facts: the M&S page; H&M facts: `hm_product_facts.json` from the 02:00 job (the H&M part never opens H&M). Each part's log ends with `Descriptions (M&S): ...` / `Descriptions (H&M): candidates N offer(s), rewritten M offer(s), ...` then its `Done.` line (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). A part whose brand's batch lowered the rating yesterday pushes nothing (`STOP:`, exit 2); the .bat exits with the first non-zero code of the two and writes one `Finished with exit code N` line |
 | at sign-in + every 30 min 01:15-22:15 | `OzonSales_ResumeCutOffJobs` | `run_resume_cut_off_jobs.bat` | `resume_cut_off_jobs.py`: starts a job above again (`schtasks /run`) when a restart or sign-out cut off its log today, one at a time, only 01:00-21:59; also starts an H&M stock run again that H&M blocked (ABORT, exit code 2), 15 min after it ended (task #375; see "A job cut off by a restart or sign-out is started again" below). Log `resume_cut_off_jobs_YYYY-MM-DD.log` ends with `Done. N cut-off job(s) resumed, M skipped (date).` (`..., K blocked H&M run(s) started again, ...` when one was) |
 
 `daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
@@ -262,6 +262,30 @@ Rules shared by the jobs (2026-11-30):
   #326/#338/#339/#368 constants and every health check are unchanged. If H&M blocks all morning (12-08),
   the retries abort too and `overview` / `log-hm-stock` still fail: then only a new public IP or a proxy
   helps (the owner's decision).
+  Task #397 (the H&M facts for the 07:30 content job, see Content rating): `JS_PAGE` parses `__NEXT_DATA__`
+  once, as before, and also returns `facts` per colour article of the page: the variation's `description`,
+  `compositions`, `careInstructions`, `name` (colour) and only the whitelisted `productAttributes` values
+  (`content_facts.HM_ATTR_KEYS`: fits, garmentLength, sleeveLength, neckLineStyle, waistRise, clothingStyle,
+  weight, materials; never `HM_ATTR_SKIP`: detailedDescriptions, modelHeightGarmentSize, measurement), from
+  the variation, else from productArticleDetails, plus the attribute names at the top (diagnosis). That code
+  sits in its own try/catch: a facts problem gives `facts` {} and never changes status, variations, prices or
+  errors. No new fetch: the same requests per product (JS_PAGE once, the 404 colour fallbacks, JS_AVAIL).
+  `read_product()` copies a dict `facts` into `res["facts"]`; `_res_to_json()` keeps it out of
+  `hm_stock_reads_today.json` (format unchanged). `main()` saves the facts of this run's good reads (fresh
+  only, only the articles requested) right after `hm_stock_reads_today.json`, before the 20% decision (an
+  aborted run keeps what it read), with `content_facts.save_hm_facts` into `hm_product_facts.json`
+  (`HM_FACTS_FILE`, gitignored; `{version 1, updated_at, articles: {<10-digit article>: {read_at, facts,
+  attributes_raw, attribute_keys}}}`; merged, entries not refreshed for `FACTS_KEEP_DAYS` (30) dropped, .tmp
+  then `os.replace`). `facts` = `{description, composition[], care[], colour, attributes{}}`;
+  `attributes_raw` = the whitelisted raw values, so a parser fix needs no new H&M read (`load_hm_facts()`
+  parses them again). Log: `H&M product facts saved for N article(s) (M with attributes) ->
+  hm_product_facts.json`, or `WARNING: could not write hm_product_facts.json: ...`. Decisions, push, ABORT /
+  20% rule, the Done line, history keys and the detail file are unchanged; `log-hm-stock` / `job-hm-stock`
+  too. The real `productAttributes` shape was not seen during development (nobody read H&M for it): the
+  parser takes the keys at the top, nested up to 3 levels, or a list of {key|id|name|code, values|value}.
+  Live check after the first 02:00 run: most articles read have an entry and most entries have attributes;
+  if attributes are empty everywhere, fix `content_facts.hm_attribute_facts` from `attributes_raw` /
+  `attribute_keys`.
 - **Card errors are fixed daily** (`fix_product_errors.py`, owner rules 2026-12-01, Dev Manager #190).
   Only offers Ozon shows as "Не продаётся" with an ERROR_LEVEL_ERROR code; "Убран из продажи"
   (taken off sale on purpose) is never touched. **First rule** (owner task #236, task #240): an
@@ -1357,7 +1381,7 @@ re-confirming which behavior is wanted.
     no more description attempts that run.
   - **Cooldown**: `cooldown_groups(..., min_rule=CONTENT_RULE)`: a `nothing_to_do` only counts when tagged
     rule >= 2 and its page wasn't 'unreadable' (the old untagged entries, every group on 2026-12-14, don't
-    block the first run); `verified` always counts. Without `min_rule` the behaviour is unchanged (H&M job).
+    block the first run); `verified` always counts. Without `min_rule` the behaviour is unchanged.
   - **Test groups**: every group holding an offer_id from `description_test_push_log.jsonl` (the owner's
     2026-12-14 test pushes: jacket T59003241J grey, jumper T38007089 aubergine and 2 H&M articles) is skipped
     and counted ("N group(s) with offers from description_test_push_log.jsonl ... skipped").
@@ -1365,9 +1389,35 @@ re-confirming which behavior is wanted.
     offer(s), composition corrected C, care corrected R, groups without page facts G.` (`Descriptions (M&S,
     dry run): ...` in a dry run). `--preview-texts N` (dry run only) prints the real text and label of the
     first N groups with their length and check result (model calls, nothing pushed or logged).
+- **H&M descriptions from the H&M page facts** (task #397, `improve_content_hm.py`, run by `run_content.bat`
+  after the M&S part: `--only annotation --limit-offers 50 --max-minutes 50`; M&S 100 + H&M 50 = 150 offers a
+  day). The same rule, one text per 10-digit H&M article (= product + colour), from `hm_product_facts.json`
+  (`content_facts.load_hm_facts`, written by the 02:00 H&M stock job, see the H&M bullet). With `--only
+  annotation` the job never imports `hm_site` / opens `HMBrowser` and sends no H&M request; other `--only`
+  modes (photos, rich, attrs: manual use only) keep the H&M browser path and take the facts from the page.
+  - **Pick**: `plan_offer(..., facts_ok)` → `ic.select_actions(facts_ok=)`: under 300 characters with H&M facts
+    (`has_source_facts`: a description or attributes), or the old rule (outside 100-500 / condition unmet).
+    An article without an entry is `source_facts` "not_read_yet" (no log line, no cooldown); an entry without
+    usable facts is "missing" (`nothing_to_do`, cooldown).
+  - **Text and label**: `HMText` (an `improve_content.GroupMedia` with the H&M translation, the name without
+    "H&M " and the colour = H&M colour + 10096/10097) → `content_text.build_annotation` with the facts
+    (`annotation_material` adds "source attributes"), checked again by `improve_content.add_annotation`
+    (nothing over 500 is sent); Состав / Уход from `build_label` (H&M's composition list is joined with "; "),
+    only where they differ. Dry run: the `'Проверка ' * 40` placeholder (was 630 characters), no model call
+    unless `--preview-texts N`.
+  - Same log keys (`annotation_chars`, `before` / `after`, `"rule": 2`, `source_facts`, `text_failed`), the
+    same cooldown (`min_rule=CONTENT_RULE`), `--limit-offers`, the test-group skip (HM-1351001001-*,
+    HM-1350704002-*), `MAX_TEXT_FAILURES`.
+  - **Brake**: `ic.yesterday_batch_change(log, H&M snapshot)` over `BATCH_DROP_STOP` and not a dry run →
+    `STOP: yesterday's H&M batch got WORSE ...` plus the Descriptions and Done lines, `main()` returns 2.
+  - **Summary**: `Descriptions (H&M): candidates N offer(s), rewritten M offer(s), composition corrected C, care
+    corrected R, articles without H&M facts G.` before the unchanged Done line (`content-descriptions` reads
+    it; no new health check). Until the first 02:00 run with this code there is no `hm_product_facts.json`
+    and the H&M part picks nothing.
 - **Safety brake**: if yesterday's verified batch lost more than `BATCH_DROP_STOP` (2.0) rating points on
   average, the run pushes nothing and exits 2 (the health check reports it). `--only-offers FILE` (a
-  deliberate, listed repair) is exempt and ignores the cooldown.
+  deliberate, listed repair) is exempt and ignores the cooldown. The H&M part has its own brake over its own
+  offers (above); `run_content.bat` still runs the other part and exits with the first non-zero code.
 - **R2 cleanup**: once every offer_id of a group is verified, the group's
   generated files are deleted locally AND on R2 (business instruction
   2026-08-27). A group with a failed offer keeps its files for the retry.

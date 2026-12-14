@@ -1,0 +1,50 @@
+{
+ "_comment": "SYNTHETIC (task #397), not read from H&M: the real shape of productAttributes has not been seen yet. Article 1351001001 nests the attributes one level down (productAttributes.values.<key>, each a {title, values} dict) and carries the keys that must be left out (measurement, modelHeightGarmentSize, detailedDescriptions); 1351001002 has no productAttributes of its own, so the product's list form ({key|name|code, values|value} items) is used, and a composition given as parts with materials.",
+ "productArticleDetails": {
+  "productName": "Pamuklu tişört",
+  "description": "Yumuşak pamuklu jarseden tişört.",
+  "productAttributes": [
+   {"key": "fits", "title": "Kalıp", "values": ["Regular fit"]},
+   {"name": "measurement", "values": ["Uzunluk: 64 cm (Beden M)"]},
+   {"code": "sleeveLength", "value": "Kısa kol"},
+   {"id": "neckLineStyle", "values": [{"value": "Bisiklet yaka"}]},
+   {"key": "weight", "value": {"text": "Orta kalınlıkta"}}
+  ],
+  "variations": {
+   "1351001001": {
+    "name": "Siyah",
+    "description": "Yumuşak pamuklu jarseden, <b>bisiklet yakalı</b> ve kısa kollu tişört. Normal kesim, düz kalıp.",
+    "compositions": ["Pamuk %100"],
+    "careInstructions": ["Makinede 40°C'de yıkayın", "Ters çevirerek ütüleyin", "Kuru temizleme yapılabilir"],
+    "sizes": [{"sizeCode": "1351001001002", "name": "XS"}, {"sizeCode": "1351001001003", "name": "S"},
+              {"sizeCode": "1351001001004", "name": "M"}],
+    "whitePriceValue": "299.99",
+    "priceCurrency": "TRY",
+    "productAttributes": {
+     "values": {
+      "fits": {"title": "Kalıp", "values": ["Regular fit"]},
+      "garmentLength": {"title": "Giysi uzunluğu", "values": ["Normal uzunluk"]},
+      "sleeveLength": {"title": "Kol uzunluğu", "values": ["Kısa kol"]},
+      "neckLineStyle": {"title": "Yaka", "values": ["Bisiklet yaka"]},
+      "weight": {"title": "Ağırlık", "values": ["Orta kalınlıkta kumaş"]},
+      "clothingStyle": ["Basic", "Casual"],
+      "measurement": {"title": "Ölçüler", "values": ["Uzunluk: 62 cm (Beden M)", "Göğüs: 50 cm"]},
+      "modelHeightGarmentSize": {"title": "Manken", "values": ["Mankenin boyu 175 cm, S beden giyiyor"]},
+      "detailedDescriptions": {"values": ["<ul><li>Kalıp: Regular fit</li><li>fits: Oversize</li></ul>"]},
+      "group": {"fits": {"values": ["Oversize (deeper: must not win)"]}}
+     }
+    }
+   },
+   "1351001002": {
+    "name": "Beyaz",
+    "description": "",
+    "compositions": [{"compositionType": "Kumaş", "materials": [{"name": "Pamuk", "percentage": 95},
+                                                               {"name": "Elastan", "percentage": "5"}]}],
+    "careInstructions": ["Makinede 40°C'de yıkayın"],
+    "sizes": [{"sizeCode": "1351001002002", "name": "XS"}],
+    "whitePriceValue": "299.99",
+    "redPriceValue": "199.99"
+   }
+  }
+ }
+}

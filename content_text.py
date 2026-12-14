@@ -13,8 +13,10 @@ So a description of 100-500 characters alone gives the full 100, and a LONGER on
 build_annotation() writes a 300-480 character description (safely inside 100-500), same house rules as
 auto_translate.py: Cyrillic only, no brand names, no links / calls to action / other marketplaces, and NO
 invented facts. Since task #396 it is given the full source facts (content_facts: the M&S page's
-description paragraph, detail lines, composition and care lines, colour, other properties) and states
-them: exact fabric mix, fit, length, sleeve, neckline, details, care, the colour in Russian.
+description paragraph, detail lines, composition and care lines, colour, other properties; since task #397
+also the H&M page's description, composition / care lines, colour and product attributes such as fit,
+length, sleeve and neckline) and states them: exact fabric mix, fit, length, sleeve, neckline, details,
+care, the colour in Russian.
 validate(text, source_text) then rejects any percentage the material didn't give, and always rejects
 measurements, sizes and the model's height. One retry with the validation error fed back (a too-long text
 gets told how many characters to cut); if both tries are only too long, the text is cut back to its whole
@@ -30,7 +32,7 @@ import json
 import re
 
 from auto_translate import MODEL  # same model as the listing translations
-from content_facts import percentages
+from content_facts import has_source_facts, percentages
 
 MIN_CHARS, MAX_CHARS = 300, 480  # Ozon scores 100-500 characters highest (see above)
 
@@ -154,6 +156,7 @@ def annotation_material(name, translation, source_facts, colour=None):
             "source composition": sf.get("composition"),
             "source care": _clean_list(sf.get("care")),
             "other source properties": sf.get("other") or None,
+            "source attributes": sf.get("attributes") or None,      # H&M product attributes (task #397)
             "current description": tr.get("description"),
         }
         if not sf.get("composition"):
@@ -175,10 +178,10 @@ def annotation_material(name, translation, source_facts, colour=None):
 def build_annotation(name, translation, source_facts, client=None, colour=None):
     """-> (text, None) or (None, reason).
     translation: the on-file auto_translate entry (may be None when source facts exist);
-    source_facts: content_facts.ms_facts_from_specs() output (task #396), or the older dict/str of the
-    source page's specs (H&M); colour: the item's colour as we know it (source / Ozon values)."""
-    if not translation and not (_is_structured(source_facts) and (
-            source_facts.get("description") or source_facts.get("details"))):
+    source_facts: content_facts.ms_facts_from_specs() output (task #396) or hm_facts_from_variation() output
+    (H&M, task #397: description, composition / care lists, attributes), or an older dict/str of the source
+    page's specs; colour: the item's colour as we know it (source / Ozon values)."""
+    if not translation and not (_is_structured(source_facts) and has_source_facts(source_facts)):
         return None, "no translation and no source facts"
     import anthropic
     client = client or anthropic.Anthropic()
@@ -306,11 +309,13 @@ def validate_care(text, source_care):
 
 def build_label(source_composition, source_care, client=None):
     """({"composition": str|None, "care": str|None}, notes) for the Ozon Состав / Уход attributes from the
-    source label. composition only when the source composition has a percentage; care only when source
-    care lines exist. One model call (JSON schema), one retry with the errors fed back; a part that fails
+    source label (composition: a text, or H&M's list of composition lines, joined with '; '). composition
+    only when the source composition has a percentage; care only when source care lines exist. One model call (JSON schema), one retry with the errors fed back; a part that fails
     both tries is None (the caller keeps the live value)."""
     result = {"composition": None, "care": None}
     notes = []
+    if isinstance(source_composition, (list, tuple)):     # H&M: one line per part (task #397)
+        source_composition = "; ".join(_clean_list(source_composition))
     comp_src = source_composition.strip() if isinstance(source_composition, str) else ""
     want_comp = bool(percentages(comp_src))
     care_lines = _clean_list(source_care)

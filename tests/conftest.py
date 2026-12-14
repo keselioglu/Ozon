@@ -92,11 +92,14 @@ def _no_real_unverifiable_files(monkeypatch, tmp_path):
 @pytest.fixture(autouse=True)
 def _no_real_hm_reads_file(monkeypatch, tmp_path):
     """Task #375: refresh_hm_stock.main() reuses and rewrites hm_stock_reads_today.json; a test must
-    never read or write the live folder's file (the live job would reuse a test's fake reads)."""
+    never read or write the live folder's file (the live job would reuse a test's fake reads).
+    Task #397: the same for hm_product_facts.json (the content job would write from a test's fake facts)."""
     mod = sys.modules.get("refresh_hm_stock")
     if mod is not None and hasattr(mod, "TODAY_READS_FILE"):
         monkeypatch.setattr(mod, "TODAY_READS_FILE",
                             str(tmp_path / os.path.basename(str(mod.TODAY_READS_FILE))))
+    if mod is not None and hasattr(mod, "HM_FACTS_FILE"):
+        monkeypatch.setattr(mod, "HM_FACTS_FILE", str(tmp_path / os.path.basename(str(mod.HM_FACTS_FILE))))
 
 
 @pytest.fixture(autouse=True)

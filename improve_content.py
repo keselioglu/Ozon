@@ -70,6 +70,8 @@ care_changed and before/after of the changed attributes (undo); group entries
 add "rule" and "source_facts". A group whose description could not be built is
 "text_failed" (no cooldown); after MAX_TEXT_FAILURES no more are tried this run.
 --preview-texts N (dry run only) prints the real texts of the first N groups.
+improve_content_hm.py (task #397: H&M descriptions from hm_product_facts.json) reuses add_annotation,
+annotation_log_fields and GroupMedia's text part (its translation / product_name / colour overridden).
 
 Idempotent: actions are always derived from the LIVE record, so a re-run
 after a crash only redoes what is still missing.
@@ -518,15 +520,16 @@ def new_stats():
             "composition": 0, "care": 0, "desc_candidates": 0, "groups_no_facts": 0}
 
 
-def format_descriptions_line(stats, dry_run=False, brand="M&S"):
+def format_descriptions_line(stats, dry_run=False, brand="M&S", no_facts_label="groups without page facts"):
     """Task #396: the description summary printed before the Done line (read by health_content_check.py).
     candidates = offers planned for a description rewrite in the groups looked at; rewritten = verified
-    (planned, in a dry run) description pushes."""
+    (planned, in a dry run) description pushes. H&M (task #397): brand "H&M", no_facts_label "articles
+    without H&M facts"."""
     tag = f"{brand}, dry run" if dry_run else brand
     return (f"Descriptions ({tag}): candidates {stats.get('desc_candidates', 0)} offer(s), "
             f"rewritten {stats.get('annotation', 0)} offer(s), "
             f"composition corrected {stats.get('composition', 0)}, care corrected {stats.get('care', 0)}, "
-            f"groups without page facts {stats.get('groups_no_facts', 0)}.")
+            f"{no_facts_label} {stats.get('groups_no_facts', 0)}.")
 
 
 def _fmt_avg(v):
@@ -759,6 +762,14 @@ class GroupMedia:
                     self._rich = None
         return self._rich
 
+    def translation(self, record):
+        """The on-file translation the description writer is given (improve_content_hm overrides it)."""
+        return _load_translation(self.group["article"])
+
+    def product_name(self, record):
+        """The product name the description writer is given (improve_content_hm overrides it)."""
+        return (record or {}).get("name") or self.group.get("name")
+
     def _facts(self):
         if self.facts is None:
             from content_facts import ms_facts_from_specs
@@ -782,7 +793,7 @@ class GroupMedia:
                 self._annotation = "Проверка " * 40
             else:
                 from content_facts import has_source_facts
-                translation = _load_translation(self.group["article"])
+                translation = self.translation(record)
                 facts = self._facts()
                 if not translation and not has_source_facts(facts):
                     self.notes.append("annotation: no translation on file and no page facts")
@@ -790,8 +801,8 @@ class GroupMedia:
                 else:
                     try:
                         from content_text import build_annotation
-                        text, err = build_annotation(record.get("name") or self.group.get("name"),
-                                                     translation, facts, colour=self.colour(record))
+                        text, err = build_annotation(self.product_name(record), translation, facts,
+                                                     colour=self.colour(record))
                         if err:
                             self.notes.append(f"annotation: {err}")
                         self._annotation = text
@@ -870,6 +881,55 @@ def checked_annotation(text, notes=None):
     return text if 0 < len(text) <= ANNOTATION_OK_MAX else None
 
 
+def add_annotation(record, media, overrides, applied):
+    """The description for one offer (media.long_annotation, checked again: 300-480, never over 500) into
+    overrides[4191] / applied["annotation"], plus Состав (4604) / Уход (4655) from the source label
+    (media.label) in the same push, only where the live value differs; applied["changes"] = {before, after}
+    of the changed attributes (undo). Returns True when a description was added. Shared with
+    improve_content_hm.py (task #397): media needs long_annotation(record), label(), notes, dry_run,
+    preview and text_failed."""
+    text = media.long_annotation(record)
+    if text:
+        text = checked_annotation(text, media.notes)   # last guard: 300-480, never > 500
+        if not text:
+            media.text_failed = True
+    if not text:
+        return False
+    before, after = {}, {}
+    overrides[ATTR_ANNOTATION] = text
+    applied["annotation"] = True if media.dry_run and not media.preview else len(text)
+    before[str(ATTR_ANNOTATION)] = cm.attr_value(record, ATTR_ANNOTATION)
+    after[str(ATTR_ANNOTATION)] = text
+    # Состав / Уход from the source label, in the same push, only where the live value differs
+    import content_text
+    label = media.label() or {}
+    for key, attr_id, differs in (("composition", ATTR_COMPOSITION, content_text.composition_differs),
+                                  ("care", ATTR_CARE, content_text.care_differs)):
+        new = label.get(key)
+        if not new:
+            continue
+        live = cm.attr_value(record, attr_id)
+        if differs(live, new):
+            overrides[attr_id] = new
+            applied[key] = new
+            before[str(attr_id)] = live
+            after[str(attr_id)] = new
+    applied["changes"] = {"before": before, "after": after}
+    return True
+
+
+def annotation_log_fields(applied):
+    """The offer log entry's description keys (task #396) for an applied description, else {}:
+    annotation_chars, composition_changed, care_changed, before, after."""
+    if "annotation" not in (applied or {}):
+        return {}
+    changes = applied.get("changes") or {}
+    text = (changes.get("after") or {}).get(str(ATTR_ANNOTATION)) or ""
+    return {"annotation_chars": len(text), "composition_changed": bool(applied.get("composition")),
+            "care_changed": bool(applied.get("care")), "before": changes.get("before") or {},
+            "after": changes.get("after") or {}}
+
+
 def build_offer_item(oid, actions, record, price_info, media, group, api_call):
     """(item, applied_actions) for one offer_id; applied omits actions whose
     content couldn't be built. item is None when nothing is left."""
@@ -912,32 +972,7 @@ def build_offer_item(oid, actions, record, price_info, media, group, api_call):
                 overrides.setdefault(k, v)
             applied["attrs"] = suggested
     if actions.get("annotation"):
-        text = media.long_annotation(record)
-        if text:
-            text = checked_annotation(text, media.notes)   # last guard: 300-480, never > 500
-            if not text:
-                media.text_failed = True
-        if text:
-            before, after = {}, {}
-            overrides[ATTR_ANNOTATION] = text
-            applied["annotation"] = True if media.dry_run and not media.preview else len(text)
-            before[str(ATTR_ANNOTATION)] = cm.attr_value(record, ATTR_ANNOTATION)
-            after[str(ATTR_ANNOTATION)] = text
-            # Состав / Уход from the source label, in the same push, only where the live value differs
-            import content_text
-            label = media.label() or {}
-            for key, attr_id, differs in (("composition", ATTR_COMPOSITION, content_text.composition_differs),
-                                          ("care", ATTR_CARE, content_text.care_differs)):
-                new = label.get(key)
-                if not new:
-                    continue
-                live = cm.attr_value(record, attr_id)
-                if differs(live, new):
-                    overrides[attr_id] = new
-                    applied[key] = new
-                    before[str(attr_id)] = live
-                    after[str(attr_id)] = new
-            applied["changes"] = {"before": before, "after": after}
+        add_annotation(record, media, overrides, applied)
     if not any(k in applied for k in ACTION_KEYS):
         return None, {}
     if ATTR_ANNOTATION in overrides and len(str(overrides[ATTR_ANNOTATION])) > ANNOTATION_OK_MAX:
@@ -1039,14 +1074,7 @@ def process_group(group, ctx):
             item, applied = None, {}
             entry["errors"] = [str(e)]
         entry["actions"] = [k for k in ACTION_KEYS if k in applied]
-        if "annotation" in applied:
-            changes = applied.get("changes") or {}
-            text = (changes.get("after") or {}).get(str(ATTR_ANNOTATION)) or ""
-            entry["annotation_chars"] = len(text)
-            entry["composition_changed"] = bool(applied.get("composition"))
-            entry["care_changed"] = bool(applied.get("care"))
-            entry["before"] = changes.get("before") or {}
-            entry["after"] = changes.get("after") or {}
+        entry.update(annotation_log_fields(applied))
         if item is None:
             print(f"  {oid}: nothing buildable ({describe_actions(actions, record)})"
                   + (f" -- {entry['errors'][0]}" if entry["errors"] else ""))

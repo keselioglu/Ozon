@@ -147,6 +147,24 @@ rows as before, cost_rows_to_write()); "H&M cost captured" / hm_cost_captured /
 hm_cost_share count the merged rows (what the price job's todays_hm_cost_offer_ids() sees). A run that
 reused earlier reads adds the history keys products_read_earlier_today and products_read_this_run
 (products_read = both together); no key renamed or removed.
+
+Task #397 (owner 2026-12-14: short H&M descriptions rewritten from the H&M page's facts, with Состав / Уход
+from the H&M label, by the 07:30 content job, which never opens H&M). JS_PAGE parses __NEXT_DATA__ once, as
+before, and also returns "facts": per colour article of the page, the variation's description,
+compositions, careInstructions, name (the colour) and only the whitelisted productAttributes values
+(content_facts.HM_ATTR_KEYS, found at the top, nested up to 3 levels or as {key|id|name|code, values|value}
+items; never content_facts.HM_ATTR_SKIP: measurements, the model's height, detailed descriptions), from the
+variation, else from productArticleDetails, plus the top-level attribute names (diagnosis). This sits in its
+own try/catch: a facts problem gives facts {} and never changes status, variations, prices or the errors.
+No new fetch: the same requests per product as before (JS_PAGE once, the 404 colour fallbacks, JS_AVAIL).
+read_product() copies a dict facts into res["facts"]; _res_to_json() leaves it out of TODAY_READS_FILE
+(format unchanged). main() saves the facts of this run's good reads (fresh reads only, only the articles
+requested, products[pn]) into HM_FACTS_FILE (hm_product_facts.json, gitignored) with
+content_facts.save_hm_facts (merged, entries not refreshed for 30 days dropped, .tmp then os.replace),
+right after TODAY_READS_FILE and before the 20% decision, so an aborted run keeps what it read: "H&M product
+facts saved for N article(s) (M with attributes) -> hm_product_facts.json", or a "WARNING: could not write
+hm_product_facts.json: ..." line. Decisions, push, ABORT / 20% rule, the Done line, the history keys and
+the detail file are unchanged.
 """
 import argparse
 import json
@@ -169,6 +187,7 @@ from warehouse_routing import build_routed_stock_updates
 from archive_helpers import archive_offer_ids, archive_offer_ids_individually
 from margin_pricing import HM_PRICE_HISTORY_FILE, todays_hm_cost_offer_ids
 from stock_urgency import STOCK_CAP, level_counts, levels_line, max_stock, urgency_stock
+import content_facts
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 PORT = 9333
@@ -183,6 +202,8 @@ ARCHIVE_LOG = "archived_hm_gone.jsonl"
 # Today's good reads (task #375): a later run the same day reads only the products still missing.
 TODAY_READS_FILE = "hm_stock_reads_today.json"
 TODAY_READS_VERSION = 1
+# The H&M page facts for the 07:30 content job's descriptions (task #397, content_facts.save_hm_facts).
+HM_FACTS_FILE = content_facts.HM_FACTS_FILE
 PAUSE = 0.8
 HM_HOME = "https://www2.hm.com/tr_tr/index.html"
 # Recovery from a temporary H&M block (task #326), applied before MAX_READ_FAIL_SHARE.
@@ -298,7 +319,8 @@ JS_PAGE = """async (article) => {
             size: html.length};
   }
   try {
-    const v = JSON.parse(m[1]).props.pageProps.productPageProps.aemData.productArticleDetails.variations || {};
+    const pad = JSON.parse(m[1]).props.pageProps.productPageProps.aemData.productArticleDetails;
+    const v = pad.variations || {};
     const out = {}, prices = {};
     for (const [art, d] of Object.entries(v)) {
       out[art] = (d.sizes || []).map(s => [s.sizeCode, s.name]);
@@ -306,7 +328,76 @@ JS_PAGE = """async (article) => {
       const ps = [d.redPriceValue, d.whitePriceValue].map(x => parseFloat(x)).filter(x => isFinite(x) && x > 0);
       prices[art] = (ps.length && (!d.priceCurrency || d.priceCurrency === 'TRY')) ? Math.min(...ps) : null;
     }
-    return {status: 200, variations: out, prices: prices};
+    // task #397: the page facts for the content job's descriptions (no extra request). Its own try/catch:
+    // a facts problem gives facts {} and never changes status, variations, prices or errors.
+    let facts = {};
+    try {
+      const KEYS = ['fits', 'garmentLength', 'sleeveLength', 'neckLineStyle', 'waistRise', 'clothingStyle',
+                    'weight', 'materials'];
+      const SKIP = ['detailedDescriptions', 'modelHeightGarmentSize', 'measurement'].map(k => k.toLowerCase());
+      const canon = (k) => typeof k === 'string' ? KEYS.find(x => x.toLowerCase() === k.toLowerCase()) : undefined;
+      const skipped = (k) => typeof k === 'string' && SKIP.includes(k.toLowerCase());
+      const ids = (o) => ['key', 'id', 'name', 'code'].map(f => o[f]);
+      const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+      const small = (x, n) => {
+        if (x === undefined || x === null) return null;
+        const t = JSON.stringify(x);
+        return (t !== undefined && t.length <= n) ? x : (typeof x === 'string' ? x.slice(0, n) : null);
+      };
+      const empty = (x) => x === undefined || x === null || x === '' ||
+                           (Array.isArray(x) && !x.length) || (isObj(x) && !Object.keys(x).length);
+      const itemKey = (o) => (isObj(o) && ('values' in o || 'value' in o)) ? ids(o).map(canon).find(Boolean) : undefined;
+      const pick = (pa) => {      // whitelisted raw values: top-level keys, nested <= 3, or {key, values} items
+        const got = {};
+        const put = (k, x) => { if (!(k in got) && !empty(x)) { const y = small(x, 4000); if (y !== null) got[k] = y; } };
+        const walk = (node, depth) => {
+          if (!node || typeof node !== 'object' || depth > 3) return;
+          if (Array.isArray(node)) {
+            for (const it of node.slice(0, 200)) {
+              if (!isObj(it) || ids(it).some(skipped)) continue;
+              const k = itemKey(it);
+              if (k) put(k, 'values' in it ? it.values : it.value); else walk(it, depth + 1);
+            }
+            return;
+          }
+          if (ids(node).some(skipped)) return;
+          const k0 = itemKey(node);
+          if (k0) { put(k0, 'values' in node ? node.values : node.value); return; }
+          const rest = [];
+          for (const [k, x] of Object.entries(node)) {
+            if (skipped(k)) continue;
+            const ck = canon(k);
+            if (ck) put(ck, x); else rest.push(x);
+          }
+          for (const x of rest) walk(x, depth + 1);
+        };
+        walk(pa, 0);
+        return got;
+      };
+      const keysOf = (pa) => {    // diagnosis: the names at productAttributes' top level
+        const names = [];
+        if (Array.isArray(pa)) {
+          for (const it of pa.slice(0, 40)) {
+            const id = isObj(it) ? ids(it).find(x => typeof x === 'string') : undefined;
+            if (id) names.push(id.slice(0, 60));
+          }
+        } else if (isObj(pa)) {
+          for (const k of Object.keys(pa).slice(0, 40)) names.push(k.slice(0, 60));
+        }
+        return names;
+      };
+      for (const [art, d] of Object.entries(v)) {
+        try {
+          if (!isObj(d)) continue;
+          let pa = pick(d.productAttributes), src = d.productAttributes;
+          if (!Object.keys(pa).length) { pa = pick(pad.productAttributes); src = pad.productAttributes; }
+          facts[art] = {description: small(d.description || pad.description, 3000),
+                        compositions: small(d.compositions, 4000), careInstructions: small(d.careInstructions, 4000),
+                        name: small(d.name, 200), productAttributes: pa, productAttributeKeys: keysOf(src)};
+        } catch (e) { /* this colour without facts */ }
+      }
+    } catch (e) { facts = {}; }
+    return {status: 200, variations: out, prices: prices, facts: facts};
   } catch (e) { return {status: 200, error: 'parse: ' + e}; }
 }"""
 
@@ -349,7 +440,9 @@ def page_error_text(pg):
 def read_product(page, pn, arts, sleep=time.sleep):
     """Read one H&M product (7-digit pn, its 10-digit colour articles) in the warmed-up page ->
     {"sizes": {article: {name: code}}, "prices": {article: TRY|None}, "avail": set, "few": set}
-    (+ "gone": True when H&M removed it) or {"error": ...}. Never raises."""
+    (+ "gone": True when H&M removed it) or {"error": ...}. Never raises.
+    Task #397: a page read fine also gives "facts" ({article: the page script's facts entry}) when the
+    script returned them as a dict; the same evaluate() calls as before, and facts never change the rest."""
     res = {"sizes": {}, "prices": {}, "avail": set(), "few": set()}
     try:
         for art in arts:  # a delisted colour redirects; another colour may still have the page
@@ -364,6 +457,11 @@ def read_product(page, pn, arts, sleep=time.sleep):
         else:
             res["sizes"] = {a: {norm_size(n): c for c, n in s} for a, s in pg["variations"].items()}
             res["prices"] = {a: clean_price(v) for a, v in (pg.get("prices") or {}).items()}
+            try:   # task #397: the page facts for the content job; never part of the stock result
+                if isinstance(pg.get("facts"), dict):
+                    res["facts"] = pg["facts"]
+            except Exception:
+                pass
         if "error" not in res:
             av = page.evaluate(JS_AVAIL, pn)
             if av["status"] == 404 and res.get("gone"):
@@ -1075,7 +1173,8 @@ def _code_list(value):
 
 
 def _res_to_json(res):
-    """A read_product() result without "error" -> its JSON form (the sets as sorted lists)."""
+    """A read_product() result without "error" -> its JSON form (the sets as sorted lists). The page facts
+    (task #397) stay out: they go to HM_FACTS_FILE (content_facts.save_hm_facts)."""
     out = {"sizes": {a: dict(s) for a, s in (res.get("sizes") or {}).items()},
            "prices": dict(res.get("prices") or {}),
            "avail": sorted(res.get("avail") or (), key=str), "few": sorted(res.get("few") or (), key=str)}
@@ -1181,6 +1280,38 @@ def save_today_reads(fresh, products, earlier, today, path=None, now=None):
     return len(entries)
 
 
+# --- page facts for the content job (task #397) ---------------------------------------------------------
+
+def facts_to_save(fresh, products):
+    """{10-digit article: page facts entry} of this run's good reads (fresh results without "error"),
+    only for the articles requested (products[pn]). Never raises."""
+    out = {}
+    try:
+        for pn, res in (fresh or {}).items():
+            if not isinstance(res, dict) or "error" in res or not isinstance(res.get("facts"), dict):
+                continue
+            for art in (products or {}).get(pn) or ():
+                entry = res["facts"].get(art)
+                if isinstance(entry, dict):
+                    out[art] = entry
+    except Exception:
+        return {}
+    return out
+
+
+def save_page_facts(fresh, products, path=None, now=None, log=print):
+    """Merges this run's page facts into HM_FACTS_FILE (content_facts.save_hm_facts) and prints "H&M product
+    facts saved for N article(s) (M with attributes) -> hm_product_facts.json"; any problem is a WARNING
+    line. Never raises."""
+    target = path or HM_FACTS_FILE
+    name = Path(target).name
+    try:
+        saved, with_attributes = content_facts.save_hm_facts(facts_to_save(fresh, products), target, now)
+        log(f"H&M product facts saved for {saved:,} article(s) ({with_attributes:,} with attributes) -> {name}")
+    except Exception as e:
+        log(f"WARNING: could not write {name}: {type(e).__name__}: {one_line(e)}")
+
+
 def cost_rows_to_write(fresh_rows, earlier_rows, today, path=None):
     """The hm_price_history.jsonl rows this run appends (task #375). earlier_rows None (the run reused
     no earlier read: the normal 02:00 run, --reread) -> fresh_rows, as before. Otherwise (a list, the
@@ -1250,6 +1381,7 @@ def main():
         save_today_reads(fresh, products, saved, today)
     except OSError as e:
         print(f"WARNING: could not write {reads_name}: {e}")
+    save_page_facts(fresh, products)   # task #397: the content job's H&M facts, also before the 20% decision
     info = {pn: fresh[pn] if pn in fresh else earlier[pn] for pn in products if pn in fresh or pn in earlier}
     failed = [pn for pn, r in info.items() if "error" in r]
     print(f"Read {len(info) - len(failed):,} of {len(info):,} H&M product(s); {len(failed)} failed."

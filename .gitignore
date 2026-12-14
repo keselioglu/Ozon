@@ -74,6 +74,8 @@ content_rating_snapshot_hm.json
 hm_chrome.lock
 # refresh_hm_stock.py (task #375): today's good H&M reads, reused by a later run the same day
 hm_stock_reads_today.json
+# refresh_hm_stock.py (task #397): H&M page facts for the content job's descriptions (improve_content_hm.py)
+hm_product_facts.json
 
 # fix_product_errors.py (daily 06:30) state, report and logs
 product_error_fixes.json
