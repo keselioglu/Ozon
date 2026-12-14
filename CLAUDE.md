@@ -510,6 +510,13 @@ What the Ozon checks cover:
   not checked", so the merge day raises no false alarm. A file with no valid line fails ("no line in
   <file>"). Output: one line per brand (date, stock_levels, max_stock_pushed), the notes, one `PROBLEM:`
   line per problem, then `Stock levels OK` or `Stock levels: N problem(s)`; exit 1 on a problem.
+- `price-ladder` (owner 2026-12-14, not pre_merge: it reads live data): `health_price_ladder_check.py`
+  (stdlib, read-only, no Ozon call, no writes; `--ladder PATH`) reads `price_ladder_state.json`. Per brand
+  it takes the newest `checked_on`; an entry checked that day with `was_in_stock` true, `stage` < 3 and
+  `in_stock_days` >= 14 is overdue (the run should have lowered it): one `PROBLEM:` line per brand with
+  the first 5 offer_ids. No `checked_on` anywhere (before the calendar-day rule) passes with a note; a
+  missing or unreadable file fails. Ends with `Price ladder OK` or `Price ladder: N problem(s)`; exit 1 on
+  a problem. See "The 14 days are calendar days" under "Daily price job".
 - `windows-update-restart` (task #352, not pre_merge: it reads this PC's registry): `python
   windows_update_policy.py --check`, see "Windows Update restarts" below. It fails until the owner has run
   `apply_windows_update_policy.bat` as administrator once: that is expected, never weaken or disable it.
@@ -1250,6 +1257,25 @@ the $60 rule: the 02:00 H&M stock job re-routes them on its next run.
 `run_price_update.bat` is untracked on the live PC; `python
 update_price_bat_comments.py` rewrites only its REM header to describe this
 (the commands must stay identical, or it writes nothing).
+
+**The 14 days are calendar days** (owner 2026-12-14: "of course calendar days,
+don't be late reducing prices, it is important"). Until then the ladder counted
+runs, so a day the job didn't price a brand was lost (H&M skipped 12-05, 12-08,
+12-10, 12-11; M&S's 2.7× step came on 12-14 instead of 12-10). Now every run
+writes `checked_on` (the run's day) and `was_in_stock` on each entry it looks at,
+and `in_stock_days_to_add()` adds: the days between the previous run and today
+when the offer was in stock at that run (taken to have stayed in stock until a
+run sees it sold out), plus today when it's in stock today. An entry no run has
+looked at yet (new upload, H&M start) counts from its `counted_on` day as in
+stock. Out-of-stock stretches a run saw still don't count. A step still drops
+one stage per run and restarts the clock at 0. One-time catch-up on 2026-12-14
+(by hand, `price_ladder_catchup.jsonl`, backup
+`price_ladder_state.before_calendar_catchup_2026-12-14.json`): offers in stock at
+every run since their last step got the missed days back (H&M 4,213, M&S 518),
+every entry got `checked_on` 2026-12-14, and a re-run of
+`daily_price_update.py --apply` at 13:00 the same day pushed the 2,567 overdue
+drops (H&M 2,322 to 3×, M&S 57 to 3× and 188 to 2.7×). Health check
+`price-ladder` guards it.
 
 ## Warehouse routing (`warehouse_routing.py`)
 

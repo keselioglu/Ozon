@@ -109,6 +109,13 @@
    "timeout_s": 120
   },
   {
+   "id": "price-ladder",
+   "name": "Prices are lowered on time (14 calendar days)",
+   "why": "Owner 2026-12-14: \"don't be late reducing prices, it is important\". An offer in stock 14 calendar days without a sale must drop to the next step at that day's price run; fails when the latest run left in-stock offers with 14+ days unlowered.",
+   "run": "python health_price_ladder_check.py",
+   "timeout_s": 60
+  },
+  {
    "id": "job-fix-errors",
    "name": "Product error fixer (06:30) ran",
    "why": "Offers blocked by Ozon card errors get fixed or archived daily; error offers created more than 3 months ago are archived.",

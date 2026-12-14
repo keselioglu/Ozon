@@ -14,10 +14,13 @@ PRICE POLICY (business instruction, 2026-11-23; worked example cost 100):
     old_price (crossed-out) = first price, so a markdown shows 400 -> 300.
     min_price (campaign limit) = current cost / 0.48, refreshed daily.
 
-"Not sold for 2 weeks" = 14 days IN STOCK on Ozon without a single non-
-cancelled FBS/FBO order of that offer_id since the product reached its current
-step. Out-of-stock days don't count (a product that can't be bought isn't
-"not selling"). Any sale restarts the 14-day clock at the same price.
+"Not sold for 2 weeks" = 14 CALENDAR days IN STOCK on Ozon without a single
+non-cancelled FBS/FBO order of that offer_id since the product reached its
+current step. Out-of-stock days don't count (a product that can't be bought
+isn't "not selling"). Any sale restarts the 14-day clock at the same price.
+Calendar days, not runs (owner 2026-12-14: "don't be late reducing prices"): a
+day the job didn't price the brand (skipped, PC off) still counts when the offer
+was in stock at the run before it (see in_stock_days_to_add).
 
 The price NEVER goes below the campaign limit (business rule, 2026-11-23): if
 cost rises so far that cost / 0.48 > the ladder price, the price is held at
@@ -121,16 +124,46 @@ def ladder_price(first_price, stage):
     return round(first_price * LADDER[stage], 2)
 
 
+def in_stock_days_to_add(entry, today, in_stock):
+    """Calendar days in stock to add to entry["in_stock_days"] on today's run (owner 2026-12-14:
+    "of course calendar days, don't be late reducing prices, it is important"). Before that the
+    ladder counted RUNS: a day the job didn't price a brand (H&M skipped 4 of 10 days, PC off,
+    restart) was lost, so M&S's 2.7x step came on 12-14 instead of 12-10.
+
+    entry["checked_on"] / entry["was_in_stock"] record the last run that looked at the offer.
+      * Days between that run and today (no run looked at them) count as in stock when the
+        offer was in stock at that run: it is taken to have stayed in stock until a run sees
+        it sold out. Sold out at that run -> those days don't count.
+      * Today counts when the offer is in stock today.
+    An entry no run has looked at yet (a new upload, or the H&M start) counts from its
+    counted_on day, in stock: new uploads go live with stock. Entries from before 2026-12-14
+    got checked_on / was_in_stock once by hand from that day's run (price_ladder_catchup log).
+    Pure — unit-tested."""
+    last = entry.get("checked_on") or entry.get("counted_on")
+    if not last:
+        return 1 if in_stock else 0
+    was_in_stock = entry.get("was_in_stock", True) if entry.get("checked_on") else True
+    gap = (date.fromisoformat(today) - date.fromisoformat(last)).days
+    if gap <= 0:
+        return 0  # already looked at today (a second run the same day)
+    between = gap - 1 if was_in_stock else 0
+    return between + (1 if in_stock else 0)
+
+
 def step(entry, today, in_stock, last_sale):
-    """Advance one product's ladder entry by one day. Returns (new_entry, event)
-    where event is None, "sold", or "drop". Pure — unit-tested."""
+    """Advance one product's ladder entry to today (calendar days, see in_stock_days_to_add).
+    Returns (new_entry, event) where event is None, "sold", or "drop". Pure — unit-tested."""
     e = dict(entry)
     if last_sale and last_sale >= e["stage_since"] and last_sale != e.get("last_sale_seen"):
-        e.update(stage_since=today, in_stock_days=0, counted_on=today, last_sale_seen=last_sale)
+        e.update(stage_since=today, in_stock_days=0, counted_on=today, last_sale_seen=last_sale,
+                 checked_on=today, was_in_stock=bool(in_stock))
         return e, "sold"
-    if in_stock and e.get("counted_on") != today:
-        e["in_stock_days"] = e.get("in_stock_days", 0) + 1
+    added = in_stock_days_to_add(e, today, in_stock)
+    if added:
+        e["in_stock_days"] = e.get("in_stock_days", 0) + added
+    if in_stock:
         e["counted_on"] = today
+    e["checked_on"], e["was_in_stock"] = today, bool(in_stock)
     if e["stage"] < len(LADDER) - 1 and e["in_stock_days"] >= STEP_DAYS:
         e.update(stage=e["stage"] + 1, stage_since=today, in_stock_days=0)
         return e, "drop"
