@@ -15,6 +15,9 @@ crawler.extract_product stores; H&M: hm_catalog.specs_for_translation's descript
 colour and product attributes), and must pass content_text.validate with those specs as the source (no
 percentage the specs don't give, no measurements / sizes / model height, Cyrillic only). The few-shot
 examples' descriptions are shorter than that; the prompt says so. Every other field keeps its rules.
+Colour: an M&S translation is stored per article code and reused for every colour page of that article, so the
+M&S description never names the colour; an H&M 10-digit article is one colour, so its description names it
+(system_prompt_for).
 """
 import json
 import re
@@ -114,8 +117,9 @@ in the dedicated "hashtags" field. Keep "description" as pure descriptive prose 
 the facts given in the name and the scraped specs: the description paragraph ("Ürün Açıklaması" / "Açıklama"), \
 the detail bullets ("Ürün Detayı"), the fabric composition ("Kumaş İçeriği" / "Materyal"), the care lines \
 ("Bakım Talimatları" / "Bakım") and the H&M product attributes ("Özellikler": fit, length, sleeve, neckline, \
-weight, ...). State the real facts given: fabric mix, fit, length, sleeve, neckline, details, care. Name the \
-item's colour ("Renk") in Russian. Fibre percentages only exactly as given in the specs (never rounded, never \
+weight, ...). State the real facts given: fabric mix, fit, length, sleeve, neckline, details, care. \
+Do not name the colour: one M&S description is used for every colour of the article. \
+Fibre percentages only exactly as given in the specs (never rounded, never \
 added; none when the specs give none). Write temperatures in words ("стирка при 40 градусах"), never "°C" (the C \
 is a Latin letter); no ™ or ® signs. Never give measurements (centimetres, millimetres), sizes or the model's \
 height. Do not name construction details the specs don't mention; if a fact isn't given, don't state it — \
@@ -322,15 +326,24 @@ def _trimmed_entry(entries, is_underwear, source_text):
     return None
 
 
+MS_COLOUR_RULE = "Do not name the colour: one M&S description is used for every colour of the article."
+HM_COLOUR_RULE = ('Name the item\'s colour ("Renk") in Russian: one H&M article (10 digits) is one colour, so its '
+                  'description is used for that colour only.')
+
+
 def system_prompt_for(brand):
     """SYSTEM_PROMPT is written for M&S; for H&M (2026-11-25) the brand/storefront words are
-    swapped, every rule stays the same."""
+    swapped, every other rule stays the same.
+    Colour (task #398 review): an M&S translation is stored per article code and reused for every colour page
+    of that article, so the M&S prompt forbids naming the colour (MS_COLOUR_RULE); an H&M translation is
+    stored per 10-digit article, which is one colour, so the H&M prompt asks for it (HM_COLOUR_RULE)."""
     if brand == "H&M":
         return (SYSTEM_PROMPT
                 .replace("Marks & Spencer \\\nwomen's underwear and loungewear", "H&M women's clothing")
                 .replace("Marks & Spencer women's underwear and loungewear", "H&M women's clothing")
                 .replace("a Turkish M&S storefront", "the Turkish H&M storefront")
-                .replace('no "MarksSpencer", no "marks", no "spencer" in any form', 'no "H&M", no "HM", no "эйчэндэм" in any form'))
+                .replace('no "MarksSpencer", no "marks", no "spencer" in any form', 'no "H&M", no "HM", no "эйчэндэм" in any form')
+                .replace(MS_COLOUR_RULE, HM_COLOUR_RULE))
     return SYSTEM_PROMPT
 
 

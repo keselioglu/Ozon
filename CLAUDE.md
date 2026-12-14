@@ -437,10 +437,15 @@ Rules shared by the jobs (2026-11-30):
     `content_facts.hm_attribute_facts()` of the variation's `productAttributes`, else the product's
     (fits, garmentLength, sleeveLength, neckLineStyle, waistRise, clothingStyle, weight, materials; never
     measurement / modelHeightGarmentSize / detailedDescriptions). Its other keys are unchanged.
-  - **Prompt** (`SYSTEM_PROMPT`): 300-480 characters (aim ~400) only from those facts; name the colour; fibre
-    percentages only exactly as given; temperatures in words; no measurements, sizes or the model's height; no
-    construction details the specs don't mention. It says the few-shot examples' descriptions are shorter
-    than required ("match the tone and sentence structure", no longer "length"). `max_tokens` 1500.
+  - **Prompt** (`SYSTEM_PROMPT`): 300-480 characters (aim ~400) only from those facts; fibre percentages only
+    exactly as given; temperatures in words; no measurements, sizes or the model's height; no construction
+    details the specs don't mention. It says the few-shot examples' descriptions are shorter than required
+    ("match the tone and sentence structure", no longer "length"). `max_tokens` 1500. **Colour, by brand**
+    (`system_prompt_for`): the M&S prompt says "Do not name the colour: one M&S description is used for every
+    colour of the article" (`MS_COLOUR_RULE`): an M&S translation is stored per article code and reused for
+    every colour page of that T-code, and two new colour pages of one T-code can be built in the same run, so a
+    named colour would be wrong on the other colour's offers; the H&M prompt asks to name the colour ("Renk")
+    in Russian (`HM_COLOUR_RULE`), since one 10-digit H&M article is one colour.
   - **Check**: `_validate_translation(entry, is_underwear, source_text=None)` keeps every old check and adds
     `content_text.validate(description, source_text=<the specs text the model was given>)` (lazy import:
     content_text imports `MODEL` from auto_translate): 300-480 characters, Cyrillic only, no measurements /

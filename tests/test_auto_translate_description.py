@@ -24,9 +24,10 @@ SPECS = json.dumps({
     cf.MS_CARE_KEY: ["30°C'de yıkayınız", "Düşük sıcaklıkta ütüleyiniz"],
 }, ensure_ascii=False)
 
-SHORT = ("Женское платье чёрного цвета из мягкого трикотажа в рубчик. Облегающий силуэт и эластичная ткань дарят "
-         "комфорт весь день, на работе, в поездке и дома.")
-GOOD = ("Женское платье чёрного цвета из мягкого трикотажа в рубчик. Состав: хлопок 95%, эластан 5%. "
+SHORT = ("Женское платье из мягкого трикотажа в рубчик. Облегающий силуэт и эластичная ткань дарят "
+         "комфорт весь день, на работе, в поездке, дома и в гостях.")
+# M&S: no colour named (one M&S description serves every colour of the article; review of task #398)
+GOOD = ("Женское платье из мягкого трикотажа в рубчик. Состав: хлопок 95%, эластан 5%. "
         "Облегающий крой, длина миди, длинные рукава и круглый вырез подчёркивают силуэт. Эластичная ткань "
         "приятна к телу и сохраняет форму, платье легко сочетать с кедами или ботинками на каждый день. "
         "Машинная стирка при 30 градусах, гладить при низкой температуре.")
@@ -194,6 +195,28 @@ def test_system_prompt_states_the_description_rules():
     hm = at.system_prompt_for("H&M")
     assert "H&M women's clothing" in hm and "Marks & Spencer" not in hm and "MarksSpencer" not in hm
     assert "300-480 characters" in hm and "shorter than required" in hm
+
+
+def test_only_the_hm_prompt_asks_for_the_colour():
+    """An M&S translation is stored per article code and reused for every colour page of the article (two new
+    colours of one T-code can be built in the same run), so the M&S prompt forbids naming the colour; an H&M
+    10-digit article is one colour, so the H&M prompt asks for it."""
+    ms, hm = at.system_prompt_for("M&S"), at.system_prompt_for("H&M")
+    assert ms == at.SYSTEM_PROMPT
+    assert "Do not name the colour: one M&S description is used for every colour of the article." in ms
+    assert "Name the item's colour" not in ms and '("Renk")' not in ms
+    assert 'Name the item\'s colour ("Renk") in Russian' in hm
+    assert "Do not name the colour" not in hm and "one M&S description" not in hm
+    # the rest of the H&M prompt is the M&S prompt with only the brand words and the colour rule swapped
+    for rule in ("300-480 characters", "Fibre percentages only exactly as given", "temperatures in words",
+                 "sizes or the model's height", "shorter than required"):
+        assert rule in hm and rule in ms, rule
+    # the colour rule is used in the H&M generation call, the M&S one in the M&S call
+    for brand, want, not_want in (("H&M", at.HM_COLOUR_RULE, at.MS_COLOUR_RULE),
+                                  ("M&S", at.MS_COLOUR_RULE, at.HM_COLOUR_RULE)):
+        client = FakeClient([_entry(GOOD)])
+        at.generate_translation("T12345678", NAME, SPECS, client=client, brand=brand)
+        assert want in client.calls[0]["system"] and not_want not in client.calls[0]["system"]
 
 
 def test_append_translation_to_file_output_is_unchanged(tmp_path):
