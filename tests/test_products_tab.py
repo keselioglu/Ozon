@@ -198,3 +198,163 @@ def test_products_tab_has_one_button_refresh_and_starts_no_process():
     src = ast.get_source_segment(SOURCE, cls)
     assert "product_register.refresh_from_local(" in src and "threading.Thread(" in src and "self.app.post(" in src
     assert "<Double-1>" in src and "overdue" in src
+
+
+# --- rebuild on open / every 15 min when a job file is newer (review of attempt 1) -------------------------
+
+def test_products_tab_checks_on_open_and_every_15_minutes():
+    assert ui.PRODUCTS_AUTO_FIRST_MS == 100 and ui.PRODUCTS_AUTO_EVERY_MS == 15 * 60_000
+    src = ast.get_source_segment(SOURCE, _cls())
+    assert "self.app.root.after(PRODUCTS_AUTO_FIRST_MS, self._auto_check)" in src
+    assert "self.app.root.after(PRODUCTS_AUTO_EVERY_MS, self._auto_check)" in src
+    assert "products_load(str(HERE), auto=True" in src
+
+
+def _fake_pr(monkeypatch, needs, refresh_res=None, disk=(REG, "ok")):
+    calls = []
+    monkeypatch.setattr(pr, "load_with_status", lambda repo: (calls.append(("load", repo)) or disk))
+    monkeypatch.setattr(pr, "settings", lambda repo: {"cfg": True})
+    monkeypatch.setattr(pr, "needs_rebuild", lambda reg, repo: (calls.append(("needs", reg is disk[0])) or needs))
+    monkeypatch.setattr(pr, "refresh_from_local", lambda repo: (calls.append(("refresh", repo)) or refresh_res))
+    return calls
+
+
+def test_products_load_rebuilds_only_when_needed(monkeypatch):
+    new = dict(REG, built_at="2026-12-14T09:55:00")
+    seen = []
+    calls = _fake_pr(monkeypatch, needs=False)
+    assert ui.products_load("R", auto=True, on_rebuild=lambda *a: seen.append(a)) == (REG, "ok", {"cfg": True}, None)
+    assert calls == [("load", "R"), ("needs", True)] and seen == []
+    calls = _fake_pr(monkeypatch, needs=True)
+    assert ui.products_load("R") == (REG, "ok", {"cfg": True}, None)     # a plain load never rebuilds
+    assert calls == [("load", "R")]
+    ok = {"ok": True, "register": new, "brands": {}, "notes": [], "saved": True}
+    calls = _fake_pr(monkeypatch, needs=True, refresh_res=ok)
+    assert ui.products_load("R", auto=True, on_rebuild=lambda *a: seen.append(a)) == (new, "ok", {"cfg": True}, ok)
+    assert calls == [("load", "R"), ("needs", True), ("refresh", "R")]
+    assert seen == [(REG, "ok", {"cfg": True})]                            # the list on disk, before the rebuild
+    bad = {"ok": False, "error": "product_register.lock is held by another job (waited 60 s)", "register": None}
+    _fake_pr(monkeypatch, needs=True, refresh_res=bad, disk=(None, "missing"))
+    assert ui.products_load("R", auto=True, on_rebuild="not callable") == (None, "missing", {"cfg": True}, bad)
+
+
+def test_products_load_never_raises(monkeypatch):
+    def boom(*a, **k):
+        raise OSError("disk gone")
+    monkeypatch.setattr(pr, "load_with_status", boom)
+    monkeypatch.setattr(pr, "settings", boom)
+    reg, status, cfg, res = ui.products_load("R", auto=True)
+    assert (reg, status, cfg) == (None, "corrupt", None) and res == {"ok": False, "error": "OSError: disk gone"}
+    _fake_pr(monkeypatch, needs=True, refresh_res={"ok": True, "register": REG})
+    assert ui.products_load("R", auto=True, on_rebuild=boom)[3] == {"ok": True, "register": REG}
+
+
+def test_products_message():
+    at = datetime(2026, 12, 15, 9, 55)
+    ok = {"ok": True, "saved": True, "notes": ["n1"], "brands": {
+        "M&S": {"products": 2419, "joined": 1, "left": 0}, "H&M": {"products": 1792, "joined": 0, "left": 2}}}
+    line = "Products list: M&S 2,419 products (+1, -0), H&M 1,792 products (+0, -2); saved product_register.json"
+    assert ui.products_message(None, True, at) is None and ui.products_message(None, False, at) is None
+    assert ui.products_message(ok, False, at) == (f"Refreshed 09:55: {line} · n1", "good")
+    assert ui.products_message(ok, True, at) == (
+        f"Rebuilt automatically 09:55 (a job file changed since the last build): {line} · n1", "good")
+    bad = {"ok": False, "error": "product_register.lock is held by another job (waited 60 s)"}
+    assert ui.products_message(bad, False, at) == (
+        "Refresh failed 09:55: Products list not updated: product_register.lock is held by another job (waited 60 s)",
+        "critical")
+    assert ui.products_message(bad, True, at) == (
+        "Automatic rebuild failed 09:55: Products list not updated: product_register.lock is held by another job "
+        "(waited 60 s) (tries again in 15 min)", "warning")
+    assert ui.products_message("garbage", True, at)[1] == "warning"
+
+
+def test_products_tab_rebuilds_on_open_when_a_job_file_is_newer_in_real_tk(tmp_path, monkeypatch):
+    """The 02:00 H&M job's files are newer than the list: opening the tab rebuilds it (local files only),
+    so the H&M rows carry that check without a manual Refresh; the next tick finds nothing newer."""
+    import json
+    import threading
+    import pytest
+    tkinter = pytest.importorskip("tkinter")
+    from tkinter import ttk
+    try:
+        root = tkinter.Tk()
+    except tkinter.TclError:
+        pytest.skip("no display")
+
+    class SyncThread:  # runs the worker inline; its posts are drained on this (the UI) thread below
+        def __init__(self, target=None, daemon=None):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    class App:
+        def __init__(self):
+            self.root, self.tk, self.ttk, self.dpi = root, tkinter, ttk, 1.0
+            self.posted = []
+
+        def post(self, fn, *args):
+            self.posted.append((fn, args))
+
+        def drain(self):
+            names = []
+            while self.posted:
+                fn, args = self.posted.pop(0)
+                names.append(fn.__name__)
+                fn(*args)
+            return names
+
+    monkeypatch.setattr(pr, "category_for_name", lambda name: None)
+    monkeypatch.setattr(ui, "HERE", tmp_path)
+    monkeypatch.setattr(ui.threading, "Thread", SyncThread)
+    assert threading.Thread is SyncThread
+    now = datetime.now().replace(microsecond=0)
+    built = now - timedelta(hours=8)
+    live = ["HM-1234567001-M", "HM-1234567001-S", "MS-T07000105-RED-40"]
+    (tmp_path / pr.LIVE_IDS_FILE).write_text(json.dumps({"built": pr.iso(now - timedelta(hours=9)),
+                                                         "offer_ids": live}), encoding="utf-8")
+    assert pr.refresh_from_local(now=built, repo=str(tmp_path))["ok"]     # the 01:00 rebuild
+    old = (built - timedelta(hours=1)).timestamp()
+    os.utime(tmp_path / pr.LIVE_IDS_FILE, (old, old))
+    run_day = now - timedelta(hours=6)                                     # then the 02:00 H&M job
+    (tmp_path / pr.HM_LAST_RUN_FILE).write_text(json.dumps(
+        {"date": pr.iso(run_day), "decisions": {"HM-1234567001-M": {"stock": 2, "why": "in_stock"},
+                                                "HM-1234567001-S": {"stock": 1, "why": "few_left"}},
+         "read_failed_products": [], "apply": True, "pushed": True}), encoding="utf-8")
+    (tmp_path / pr.HM_READS_FILE).write_text(json.dumps(
+        {"version": 1, "date": run_day.date().isoformat(), "products": {
+            "1234567": {"arts": ["1234567001"], "read_at": pr.iso(now - timedelta(hours=7)), "res": {}}}}),
+        encoding="utf-8")
+    mid = (built + timedelta(hours=1)).timestamp()
+    for name in (pr.HM_LAST_RUN_FILE, pr.HM_READS_FILE):
+        os.utime(tmp_path / name, (mid, mid))
+    try:
+        root.withdraw()
+        app = App()
+        frame = tkinter.Frame(root, bg=ui.BG)
+        tab = ui.ProductsTab(app, frame)
+        assert tab.reg is None and not app.posted
+        tab._auto_check()                                                  # what the after(100) runs on open
+        assert app.drain() == ["_rebuilding", "_loaded"]
+        assert tab.busy is False and str(tab.refresh_btn.cget("state")) == "normal"
+        assert tab.msg.cget("text").startswith("Rebuilt automatically ")
+        chk = tab.reg["products"]["H&M:1234567001"]["checks"]["stock"]
+        assert chk["result"] == "in_stock" and chk["job"] == "hm_nightly" and chk["pushed"] is True
+        disk = pr.load(str(tmp_path))
+        assert disk["built_at"] == tab.reg["built_at"] and pr.parse_time(disk["built_at"]) >= now
+        assert "checked in the last 24 h 1" in tab.summary_labels["H&M"].cget("text")
+        assert tab.asof_label.cget("text").startswith("list as of ")
+        assert len(tab.tree.get_children()) == 2
+        first = tab.tree.get_children()[0]
+        tab.tree.selection_set(first)
+        selected_key = tab._keys[first]
+        msg = tab.msg.cget("text")
+        tab._auto_check()                                                  # 15 min later: nothing newer
+        assert app.drain() == ["_loaded"]
+        assert tab.msg.cget("text") == msg and pr.load(str(tmp_path))["built_at"] == disk["built_at"]
+        assert [tab._keys[i] for i in tab.tree.selection()] == [selected_key]   # the view is kept
+        tab.busy = True                                                    # a Refresh is running: skipped
+        tab._auto_check()
+        assert app.posted == []
+    finally:
+        root.destroy()

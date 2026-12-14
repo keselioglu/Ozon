@@ -41,6 +41,9 @@ refresh_from_local() rebuilds the rows:
   - costs: the newest row per offer in the last 8 MB of price_history.jsonl / hm_price_history.jsonl.
   - names: M&S from products.csv by URL (csv module; a locked or missing file keeps the old names), H&M from
     hm_inventory.json titles.
+Who rebuilds it: the 01:00 M&S job (refresh_live_stock.py), run_hm_stock_update.bat after the 02:00 H&M job
+(`python product_register.py`), the app's Products tab (Refresh, and on open / every 15 min when
+needs_rebuild() sees an input file modified after built_at) and the CLI.
 
 Settings: DEFAULT_SETTINGS deep-merged with the optional product_register_settings.json (gitignored; an
 invalid file gives the defaults). Per brand: stock = {mode, cycle_hours, overdue_grace_hours, nightly_at}.
@@ -78,6 +81,10 @@ HM_COST_FILE = "hm_price_history.jsonl"         # refresh_hm_stock.py
 PRODUCTS_CSV = "products.csv"                   # crawler.py
 HM_INVENTORY_FILE = "hm_inventory.json"         # hm_inventory.py (H&M walk)
 LEGACY_URL_FILES = ("legacy_product_urls.csv", "found_product_urls.csv")   # offer_id -> URL (ID, URL)
+# The files refresh_from_local() reads: one modified after the list's built_at means the list is behind
+# (needs_rebuild; the app's Products tab rebuilds it on open and every 15 min).
+REBUILD_INPUT_FILES = (MS_LAST_RUN_FILE, HM_LAST_RUN_FILE, HM_READS_FILE, LIVE_IDS_FILE, MS_COST_FILE,
+                       HM_COST_FILE, PRODUCTS_CSV, HM_INVENTORY_FILE) + LEGACY_URL_FILES
 COST_TAIL_BYTES = 8 * 1024 * 1024
 STALE_HOURS = 26                                # the list is old after this (app colour, health check)
 
@@ -440,6 +447,31 @@ def due_rows(reg, job, now=None, cfg=None):
         return [k for _, _, k in sorted(out)]
     except Exception:
         return []
+
+
+def needs_rebuild(reg, repo=HERE, inputs=None):
+    """True when the products list should be rebuilt from the local job files: reg is None (the list is
+    missing or corrupt), it has no readable built_at, or one of the input files (REBUILD_INPUT_FILES,
+    names in `repo`; missing ones are ignored) was modified after built_at. The 02:00 H&M job writes
+    hm_stock_last_run.json / hm_stock_reads_today.json after the 01:00 rebuild, so without this its checks
+    would reach the list only at the next 01:00 run. Only os.stat calls; never raises (an unexpected error
+    -> True: a rebuild is local and harmless)."""
+    try:
+        if not is_register(reg):
+            return True
+        built = parse_time(reg.get("built_at"))
+        if built is None:
+            return True
+        for name in REBUILD_INPUT_FILES if inputs is None else inputs:
+            try:
+                mtime = datetime.fromtimestamp(os.path.getmtime(_path(repo, name)))
+            except (OSError, TypeError, ValueError, OverflowError):
+                continue
+            if mtime > built:
+                return True
+        return False
+    except Exception:
+        return True
 
 
 def built_age_hours(reg, now=None):

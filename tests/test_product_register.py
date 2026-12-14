@@ -280,6 +280,87 @@ def test_an_older_02_00_import_never_overwrites_a_newer_check(tmp_path):
         "2026-12-14T03:42:33"                                           # re-importing the same run is a no-op
 
 
+# --- rebuild when a job file is newer than the list (review of attempt 1) ---------------------------------
+
+def _set_mtime(repo, when, names=None):
+    ts = when.timestamp()
+    for name in names if names is not None else os.listdir(repo):
+        if (repo / name).exists():
+            os.utime(repo / name, (ts, ts))
+
+
+def test_needs_rebuild_basics(tmp_path):
+    for name in (pr.HM_LAST_RUN_FILE, pr.HM_READS_FILE, pr.MS_LAST_RUN_FILE, pr.LIVE_IDS_FILE):
+        assert name in pr.REBUILD_INPUT_FILES
+    assert pr.REGISTER_FILE not in pr.REBUILD_INPUT_FILES and pr.LOCK_FILE not in pr.REBUILD_INPUT_FILES
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for bad in (None, {}, "x", {"version": 1, "products": {}}, {"version": 1, "products": {}, "built_at": "?"},
+                {"version": 2, "products": {}, "built_at": "2026-12-14T09:00:00"}):
+        assert pr.needs_rebuild(bad, str(repo)) is True                   # missing / corrupt / no built_at
+    reg = pr.empty_register(NOW)
+    assert pr.needs_rebuild(reg, str(repo)) is False                      # no inputs at all: nothing newer
+    for name in pr.REBUILD_INPUT_FILES:                                   # each input counts on its own
+        (repo / name).write_text("x", encoding="utf-8")
+        _set_mtime(repo, NOW - timedelta(minutes=1), [name])
+        assert pr.needs_rebuild(reg, str(repo)) is False, name
+        _set_mtime(repo, NOW + timedelta(seconds=1), [name])
+        assert pr.needs_rebuild(reg, str(repo)) is True, name
+        _set_mtime(repo, NOW - timedelta(minutes=1), [name])
+    (repo / "unrelated.json").write_text("x", encoding="utf-8")
+    _set_mtime(repo, NOW + timedelta(hours=1), ["unrelated.json", pr.REGISTER_FILE])
+    assert pr.needs_rebuild(reg, str(repo)) is False                      # only the job files count
+    assert pr.needs_rebuild(reg, str(repo), inputs=["unrelated.json"]) is True
+    assert pr.needs_rebuild(reg, str(tmp_path / "no such folder")) is False
+
+
+def test_the_02_00_checks_reach_the_list_through_needs_rebuild(tmp_path):
+    """Review of attempt 1: the 01:00 job rebuilds the list before the 02:00 H&M job writes its files, so
+    without a later rebuild the H&M rows kept the day before's checks and were all overdue from 08:00."""
+    repo = make_repo(tmp_path / "repo")
+    hm_run(repo, HM_DECISIONS, reads=HM_READS)                            # day 1: read 03:42 / 03:50
+    _set_mtime(repo, datetime(2026, 12, 14, 5, 12))
+    refresh(repo, now=datetime(2026, 12, 14, 9))
+    reg = refresh(repo, now=datetime(2026, 12, 15, 1, 40))["register"]   # day 2: the 01:00 M&S job's rebuild
+    assert not pr.needs_rebuild(reg, str(repo))
+    view = datetime(2026, 12, 15, 10)
+    assert pr.products_summary(reg, "H&M", view)["overdue"] == 4          # day 1 checks: due 02:00 + 6 h grace
+    reads = {"1234567": (["1234567001", "1234567002"], "2026-12-15T02:10:00"),
+             "7654321": (["7654321001", "7654321005"], "2026-12-15T02:20:00")}
+    hm_run(repo, HM_DECISIONS, reads=reads, date="2026-12-15T03:42:00")   # day 2: the 02:00 H&M job
+    _set_mtime(repo, datetime(2026, 12, 15, 3, 42), [pr.HM_LAST_RUN_FILE, pr.HM_READS_FILE])
+    assert pr.needs_rebuild(reg, str(repo)) is True
+    reg = refresh(repo, now=datetime(2026, 12, 15, 9, 55))["register"]
+    s = pr.products_summary(reg, "H&M", view)
+    assert (s["overdue"], s["checked_24h"], s["products"]) == (0, 4, 4)
+    assert reg["products"]["H&M:1234567001"]["checks"]["stock"]["next_due"] == "2026-12-16T02:00:00"
+    assert not pr.needs_rebuild(reg, str(repo))
+
+
+def test_the_hm_bat_rebuilds_the_list_and_keeps_the_jobs_exit_code():
+    lines = [ln.strip() for ln in (ROOT / "run_hm_stock_update.bat").read_text(encoding="utf-8").splitlines()]
+    cmds = [ln for ln in lines if ln and not ln.upper().startswith("REM")]
+    i = cmds.index("%PY% -u refresh_hm_stock.py --apply >> %LOG% 2>&1")
+    assert cmds[i + 1:] == ["set RC=%errorlevel%", "%PY% -u product_register.py >> %LOG% 2>&1",
+                            "echo [%date% %time%] Finished with exit code %RC% >> %LOG%"]
+
+
+def test_resume_helper_still_sees_a_blocked_hm_run_with_the_products_list_line():
+    import resume_cut_off_jobs as rc
+    log = ("[14/12/2026  2:00:01,96] Starting H&M stock refresh \n"
+           "Read 300 of 980 H&M product(s); 680 failed.\n"
+           "ABORT: 69% of H&M products could not be read - nothing pushed\n"
+           "M&S: 2,419 products (2,299 groups, 12,958 offers); live list x (y); stock checks imported 0\n"
+           "Products list: M&S 2,419 products (+0, -0), H&M 1,792 products (+0, -0); saved product_register.json\n"
+           "[14/12/2026  3:28:11,40] Finished with exit code 2 \n")
+    state = rc.job_log_state("OzonSales_DailyHMStockUpdate", log)
+    assert state["state"] == "blocked" and state["ended_at"] == "03:28:11"
+    ok = log.replace("ABORT: 69% of H&M products could not be read - nothing pushed\n", "Done. 900 offers\n") \
+            .replace("exit code 2", "exit code 0")
+    assert rc.job_log_state("OzonSales_DailyHMStockUpdate", ok)["state"] == "finished"
+    assert re.search(r"Finished with exit code 0\s*$", ok.strip().splitlines()[-1])
+
+
 # --- next due / overdue / settings ----------------------------------------------------------------------
 
 def test_nightly_next_due_and_is_overdue():

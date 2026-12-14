@@ -325,7 +325,10 @@ def test_h_bat_start_line_escapes_the_ampersand():
         "set LOG=hm_stock_daily_%D%.log",
         "echo [%date% %time%] Starting H^&M stock refresh >> %LOG%",
         "%PY% -u refresh_hm_stock.py --apply >> %LOG% 2>&1",
-        "echo [%date% %time%] Finished with exit code %errorlevel% >> %LOG%",
+        # task #400: the products list is rebuilt after the job; the end line keeps the job's exit code
+        "set RC=%errorlevel%",
+        "%PY% -u product_register.py >> %LOG% 2>&1",
+        "echo [%date% %time%] Finished with exit code %RC% >> %LOG%",
     ]
 
 

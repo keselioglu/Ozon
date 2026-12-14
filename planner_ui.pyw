@@ -50,7 +50,9 @@ Tabs, in order:
     products_summary from product_register.py), overdue rows highlighted,
     double-click opens the product page. Refresh (its only button) rebuilds
     the list from the local job files on a worker thread
-    (product_register.refresh_from_local: no Ozon, M&S or H&M call).
+    (product_register.refresh_from_local: no Ozon, M&S or H&M call); on
+    open and every 15 min it rebuilds it the same way when
+    product_register.needs_rebuild sees a job file newer than the list.
 
 Later tasks add or replace tabs through the module-level hook
 register_tab(name, builder), usable as a plain call or as a decorator;
@@ -1853,6 +1855,11 @@ PRODUCTS_STALE_HOURS = product_register.STALE_HOURS
 PRODUCTS_NO_LIST_TEXT = "No products list yet: click Refresh (or wait for tonight's stock jobs)"
 PRODUCTS_CORRUPT_TEXT = "product_register.json is unreadable: click Refresh"
 PRODUCTS_SEARCH_DELAY_MS = 250
+# On open and every 15 min the tab reloads the list and first rebuilds it from the local job files when
+# product_register.needs_rebuild sees one modified after its built_at (the 02:00 H&M job writes its files
+# after the 01:00 rebuild; like the Overview's offline snapshot rebuild).
+PRODUCTS_AUTO_FIRST_MS = 100
+PRODUCTS_AUTO_EVERY_MS = 15 * 60_000
 
 products_summary = product_register.products_summary   # (reg, brand, now, cfg) -> counts for one brand
 products_rows = product_register.products_rows         # (reg, brand, search, overdue_only, sort, now, cfg)
@@ -1881,6 +1888,55 @@ def products_list_asof(reg, status="ok", now=None):
         return (text + f" (older than {PRODUCTS_STALE_HOURS}h)" if stale else text), stale
     except Exception:
         return "list as of ?", True
+
+
+def products_load(repo, auto=False, on_rebuild=None):
+    """The Products tab's worker-thread work (Tk-free, never raises): reads product_register.json; with
+    auto (on open / every 15 min) it then rebuilds the list from the local job files
+    (product_register.refresh_from_local: no Ozon, M&S or H&M call) when product_register.needs_rebuild
+    says the list is missing / corrupt or an input file changed after its built_at. on_rebuild(reg,
+    status, cfg) gets the list on disk just before such a rebuild (the tab draws it and shows
+    'rebuilding…'). -> (reg, status, cfg, res): res is refresh_from_local's result when it rebuilt, else
+    None; a failed rebuild keeps the list on disk."""
+    reg, status, cfg, res = None, "corrupt", None, None
+    try:
+        reg, status = product_register.load_with_status(repo)
+        cfg = product_register.settings(repo)
+        if auto and product_register.needs_rebuild(reg, repo):
+            if callable(on_rebuild):
+                try:
+                    on_rebuild(reg, status, cfg)
+                except Exception:
+                    pass
+            res = product_register.refresh_from_local(repo=repo)
+            if res.get("ok") and product_register.is_register(res.get("register")):
+                reg, status = res["register"], "ok"
+    except Exception as e:
+        res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    return reg, status, cfg, res
+
+
+def products_message(res, auto, now=None):
+    """(text, level) for the line under the table after a load: None when there is nothing to say (a plain
+    load). level is a STATUS key. Manual Refresh: 'Refreshed HH:MM: <result line>' / 'Refresh failed HH:MM:
+    ...'; automatic rebuild: 'Rebuilt automatically HH:MM (a job file changed): ...' / 'Automatic rebuild
+    failed HH:MM: ... (tries again in 15 min)'. Pure, never raises."""
+    try:
+        if res is None:
+            return None
+        now = now if isinstance(now, datetime) else datetime.now()
+        line = product_register.result_line(res)
+        if res.get("ok"):
+            notes = "; ".join(res.get("notes") or [])
+            head = (f"Rebuilt automatically {now:%H:%M} (a job file changed since the last build)" if auto
+                    else f"Refreshed {now:%H:%M}")
+            return f"{head}: {line}" + (f" · {notes}" if notes else ""), "good"
+        if auto:
+            return (f"Automatic rebuild failed {now:%H:%M}: {line} "
+                    f"(tries again in {PRODUCTS_AUTO_EVERY_MS // 60_000} min)"), "warning"
+        return f"Refresh failed {now:%H:%M}: {line}", "critical"
+    except Exception as e:
+        return f"Products list: {e}", "warning"
 
 
 def products_count_text(shown, total):
@@ -3865,8 +3921,11 @@ class ProductsTab(_WidgetHelpers):
     stock check, one summary line per brand, filters (brand, search, overdue only, sort) and a table.
     View only: Refresh (the tab's only button) rebuilds the list from the local job files
     (product_register.refresh_from_local: no Ozon, M&S or H&M call) on a worker thread and hands the
-    result back through app.post; loads and refreshes never overlap (self.busy). Filtering and sorting
-    are the pure helpers products_rows / products_summary. Double-click opens the product's page."""
+    result back through app.post; loads and refreshes never overlap (self.busy). On open and every 15 min
+    (_auto_check) it reloads the list, first rebuilding it when product_register.needs_rebuild sees a job
+    file modified after its built_at (so the 02:00 H&M checks show without a manual Refresh); a
+    background reload keeps the scroll position and selection. Filtering and sorting are the pure helpers
+    products_rows / products_summary. Double-click opens the product's page."""
 
     def __init__(self, app, parent):
         self.app = app
@@ -3877,6 +3936,7 @@ class ProductsTab(_WidgetHelpers):
         self.status = None
         self.cfg = None
         self._urls = {}
+        self._keys = {}
         self._search_after = None
         tk, ttk = self.tk, self.ttk
 
@@ -3944,7 +4004,7 @@ class ProductsTab(_WidgetHelpers):
         self.label(outer, f"{PRODUCTS_FOOTNOTE} {PRODUCTS_HINT}", 8, MUTED,
                    wraplength=self.px(1100)).pack(anchor="w", pady=(2, 0))
 
-        self.app.root.after(100, self._load)
+        self.app.root.after(PRODUCTS_AUTO_FIRST_MS, self._auto_check)
 
     # ---------- data (worker thread -> app.post -> UI thread) ----------
     def _start(self, work):
@@ -3956,12 +4016,31 @@ class ProductsTab(_WidgetHelpers):
         threading.Thread(target=work, daemon=True).start()
         return True
 
-    def _load(self):
-        def work():  # worker thread: no Tk calls here
-            reg, status = product_register.load_with_status(str(HERE))
-            cfg = product_register.settings(str(HERE))
-            self.app.post(self._loaded, reg, status, cfg, None)
-        self._start(work)
+    def _auto_check(self):
+        """On open and every 15 min (UI thread; local reads only, on a worker thread): reloads the list and
+        first rebuilds it from the local job files when needs_rebuild says one changed after its built_at.
+        Skipped while a load / Refresh is running (the next tick tries again)."""
+        try:
+            first = self.reg is None and self.status is None
+            def work():  # worker thread: no Tk calls here
+                def on_rebuild(reg, status, cfg):
+                    self.app.post(self._rebuilding, reg, status, cfg, first)
+                reg, status, cfg, res = products_load(str(HERE), auto=True, on_rebuild=on_rebuild)
+                self.app.post(self._loaded, reg, status, cfg, res, True, True)  # auto, keep the view
+            self._start(work)
+        finally:
+            self.app.root.after(PRODUCTS_AUTO_EVERY_MS, self._auto_check)
+
+    def _rebuilding(self, reg, status, cfg, first):
+        """UI thread, while an automatic rebuild runs: on open the list on disk is drawn first."""
+        try:
+            if first and reg is not None:
+                self.reg, self.status, self.cfg = reg, status, cfg
+                self.render()
+            self.asof_label.configure(text=f"a job file changed: rebuilding the list since "
+                                           f"{datetime.now():%H:%M}…", fg=STATUS["running"])
+        except Exception as e:
+            print(f"Products render failed: {e}")
 
     def refresh(self):
         """Refresh button: rebuild the list from the local job files, then show it."""
@@ -3977,19 +4056,16 @@ class ProductsTab(_WidgetHelpers):
             self.asof_label.configure(text=f"refreshing from the local job files since {datetime.now():%H:%M}…",
                                       fg=STATUS["running"])
 
-    def _loaded(self, reg, status, cfg, res):
+    def _loaded(self, reg, status, cfg, res, auto=False, keep_view=False):
         try:
             self.reg, self.status, self.cfg = reg, status, cfg
-            if res is None:
+            message = products_message(res, auto, datetime.now())
+            if message is not None:
+                text, level = message
+                self.msg.configure(text=text, fg=STATUS.get(level, MUTED))
+            elif not auto:
                 self.msg.configure(text="", fg=MUTED)
-            elif res.get("ok"):
-                notes = "; ".join(res.get("notes") or [])
-                self.msg.configure(text=f"Refreshed {datetime.now():%H:%M}: {product_register.result_line(res)}"
-                                        + (f" · {notes}" if notes else ""), fg=STATUS["good"])
-            else:
-                self.msg.configure(text=f"Refresh failed {datetime.now():%H:%M}: "
-                                        f"{product_register.result_line(res)}", fg=STATUS["critical"])
-            self.render()
+            self.render(keep_view=keep_view)
         except Exception as e:
             print(f"Products render failed: {e}")
         finally:
@@ -3997,7 +4073,7 @@ class ProductsTab(_WidgetHelpers):
             self.refresh_btn.configure(state="normal")
 
     # ---------- drawing (UI thread only) ----------
-    def render(self):
+    def render(self, keep_view=False):
         now = datetime.now()
         text, stale = products_list_asof(self.reg, self.status, now)
         self.asof_label.configure(text=text, fg=STATUS["warning"] if stale else MUTED)
@@ -4007,7 +4083,7 @@ class ProductsTab(_WidgetHelpers):
                 continue
             s = products_summary(self.reg, brand, now, self.cfg)
             lbl.configure(text=summary_text(s), fg=STATUS["warning"] if s.get("overdue") else FG)
-        self._render_table()
+        self._render_table(keep_view=keep_view)
 
     def _search_changed(self):
         if self._search_after is not None:
@@ -4017,10 +4093,18 @@ class ProductsTab(_WidgetHelpers):
                 pass
         self._search_after = self.app.root.after(PRODUCTS_SEARCH_DELAY_MS, self._render_table)
 
-    def _render_table(self):
+    def _render_table(self, keep_view=False):
         self._search_after = None
+        top, selected = 0.0, None
+        if keep_view:  # a background reload: keep where the owner was looking
+            try:
+                top = self.tree.yview()[0]
+                sel = self.tree.selection()
+                selected = self._keys.get(sel[0]) if sel else None
+            except Exception:
+                top, selected = 0.0, None
         self.tree.delete(*self.tree.get_children())
-        self._urls = {}
+        self._urls, self._keys = {}, {}
         if self.reg is None:
             self.count_label.configure(text="")
             return
@@ -4032,6 +4116,11 @@ class ProductsTab(_WidgetHelpers):
             iid = self.tree.insert("", "end", values=tuple(r.get(k, "") for k in keys),
                                    tags=("overdue",) if r.get("overdue") else ())
             self._urls[iid] = r.get("url")
+            self._keys[iid] = r.get("key")
+            if selected is not None and r.get("key") == selected:
+                self.tree.selection_set(iid)
+        if keep_view and top:
+            self.tree.yview_moveto(top)
         total = sum(1 for row in (self.reg.get("products") or {}).values()
                     if isinstance(row, dict) and brand in ("All", row.get("brand")))
         self.count_label.configure(text=products_count_text(len(rows), total))

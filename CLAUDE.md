@@ -27,7 +27,7 @@ start-when-available, no parallel instance):
 | Time | Task | Launcher | What |
 |---|---|---|---|
 | 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock; then writes `ms_stock_last_run.json` and rebuilds the products list (task #400, see "Product list") |
-| 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture |
+| 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture; then `product_register.py` rebuilds the products list (task #400; the end line keeps refresh_hm_stock.py's exit code) |
 | 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Log ends with `Done. New products <date>: ...` (task #370) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
@@ -1157,6 +1157,17 @@ helpers never raise) never calls Ozon, M&S or H&M, and neither does the tab.
   `checks.stock.last_at`**, so a later H&M job's check is never overwritten (re-importing a run is a no-op).
 - **next_due**: nightly mode = the next `nightly_at` after `last_at`; any other mode (`rolling`, for a later
   job) = `last_at + cycle_hours`. A row never checked is due one cycle after `first_seen`.
+- **Who rebuilds it** (the 01:00 rebuild runs before the 02:00 H&M job writes its files; without a later
+  rebuild the H&M rows kept the day before's check and were all overdue from 08:00): the 01:00 M&S job
+  (above); `run_hm_stock_update.bat` after `refresh_hm_stock.py` (`set RC=%errorlevel%`, `%PY% -u
+  product_register.py >> %LOG% 2>&1`, then `Finished with exit code %RC%`, so `log-hm-stock` and the resume
+  helper's exit-2 ABORT detection see the H&M job's own code; the products-list lines land between the
+  job's output and the end line); the app's Products tab (Refresh, and on open / every 15 min, see below);
+  the CLI. `needs_rebuild(reg, repo)` (pure apart from `os.stat`, never raises) = the list is missing /
+  corrupt / has no readable `built_at`, or a file in `REBUILD_INPUT_FILES` (`ms_stock_last_run.json`,
+  `hm_stock_last_run.json`, `hm_stock_reads_today.json`, `catalog_live_offer_ids.json`, the two cost
+  files, `products.csv`, `hm_inventory.json`, the two legacy URL csv files; missing ones ignored) was
+  modified after `built_at`.
 - **Settings**: `DEFAULT_SETTINGS` deep-merged with the optional gitignored `product_register_settings.json`
   (unreadable / not an object / an invalid value -> the defaults). Per brand `stock = {mode "nightly",
   cycle_hours 24, overdue_grace_hours 6, nightly_at "01:00" (M&S) / "02:00" (H&M)}`. Helpers `settings()`,
@@ -1174,7 +1185,13 @@ helpers never raise) never calls Ozon, M&S or H&M, and neither does the tab.
 - **Products tab** (`planner_ui.ProductsTab`, `TAB_NAMES` = Overview, Daily tasks, New Product Adding,
   Products; `DEFAULT_TAB` unchanged): header (title, "list as of <built_at>" in the warning colour past
   26 h or when missing, one **Refresh** button: `refresh_from_local` + reload on a worker thread through
-  `app.post`, never two at once), one summary line per brand (`summary_text(products_summary(...))`, e.g.
+  `app.post`, never two at once; on open (100 ms) and every 15 min (`PRODUCTS_AUTO_*_MS`) `_auto_check`
+  runs `products_load(repo, auto=True)` on the same worker-thread path: it reloads the list and first
+  rebuilds it with `refresh_from_local` when `needs_rebuild` says so, drawing the list on disk while that
+  runs; "Rebuilt automatically HH:MM (a job file changed since the last build): ..." under the table, a
+  failure there is a warning that "tries again in 15 min"; a background reload keeps the scroll position and
+  selection; skipped while a load / Refresh runs), one summary line per brand
+  (`summary_text(products_summary(...))`, e.g.
   "H&M: 1,792 products (1,105 H&M products) · checked in the last 24 h N · within the cycle (24 h) N ·
   overdue 0 · nightly 02:00"), filters (Brand All / M&S / H&M, Search over code / name / offer_id, Overdue
   only, Sort Next due / Last check / Code), a Treeview Brand | Code | Name | Category | Sizes | Stock on
