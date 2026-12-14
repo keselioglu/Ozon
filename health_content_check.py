@@ -4,8 +4,9 @@ Ozon descriptions the 07:30 content job writes carry real facts from the M&S / H
 scores fully?
 
 Owner 2026-12-14 (task #395): a description under 300 characters is rewritten (300-480 characters) from the
-product page's facts. Ozon scores a description of 100-500 characters 100 and a longer one only 50
-(2026-12-02: the job wrote 600-1500 characters and lowered 151 offers' rating).
+product page's facts; task #398: new products get a 300-480 character description from the page facts too.
+Ozon scores a description of 100-500 characters 100 and a longer one only 50 (2026-12-02: the job wrote
+600-1500 characters and lowered 151 offers' rating).
 
 Read-only: no Ozon, M&S or H&M call, no writes.
   (a) Today's content_daily_<date>.log (run_content.bat, local date): per brand, the LAST line
@@ -17,6 +18,11 @@ Read-only: no Ozon, M&S or H&M call, no writes.
   (b) content_improvement_log.jsonl: verified, non-dry-run offer entries of the last --days (7) days with an
       int annotation_chars: over 500 or under 100 -> PROBLEM (the first 5 offer_ids named). Entries without
       the key (other actions, entries from before task #396) are ignored; a missing file -> note.
+  (c) new_products_history.jsonl (task #398, the 03:00 new-products job): the LAST line dated today or yesterday
+      (its "date") that has a new_descriptions dict ({generated, min_chars, max_chars}: the descriptions
+      auto_translate wrote for new products in that run): max_chars over 500 or min_chars under 300 -> PROBLEM.
+      No such line (no run generated a translation those days, or a run from before task #398) or a missing
+      file -> note.
 
 Prints one line per part, the notes, one PROBLEM: line per problem, then "Content descriptions OK" or
 "Content descriptions: N problem(s)"; exit 1 if there is any problem, 0 otherwise.
@@ -37,6 +43,8 @@ DAYS = 7
 OK_MIN, OK_MAX = 100, 500                          # Ozon: 100-500 characters = 100 points, over 500 = 50
 MAX_NAMED = 5
 BRANDS = ("M&S", "H&M")
+NEW_PRODUCTS_HISTORY = "new_products_history.jsonl"  # run_new_products.py (task #398: new_descriptions)
+NEW_MIN, NEW_MAX = 300, 500                       # auto_translate writes 300-480; over 500 Ozon scores 50
 DESCRIPTIONS_RE = re.compile(r"^Descriptions \((M&S|H&M)\): candidates (\d+) offer\(s\), rewritten (\d+) offer\(s\)")
 STOP_RE = re.compile(r"^STOP: ")
 
@@ -121,6 +129,38 @@ def check_content_log(entries, today, days=DAYS, name=CONTENT_LOG):
     return line, problems, []
 
 
+def _int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def check_new_products(entries, today, name=NEW_PRODUCTS_HISTORY):
+    """(summary line, problems, notes) for part (c); entries None = no file. Pure; never raises."""
+    if entries is None:
+        return f"(c) {name}: no file", [], [f"no {name} (log-new-products reports a missing run)"]
+    days = {today, today - timedelta(days=1)}
+    last = None
+    for e in entries:
+        if isinstance(e, dict) and isinstance(e.get("new_descriptions"), dict) and _day_of(e) in days:
+            last = e
+    if last is None:
+        return (f"(c) {name}: no run with new_descriptions today or yesterday", [],
+                [f"new-product descriptions: no run in {name} generated a translation on "
+                 f"{today - timedelta(days=1)} or {today} (or it ran before task #398) - not checked"])
+    nd = last["new_descriptions"]
+    run_day = _day_of(last)
+    gen, lo, hi = _int(nd.get("generated")), _int(nd.get("min_chars")), _int(nd.get("max_chars"))
+    line = (f"(c) {name}: the {run_day} run generated {gen if gen is not None else '?'} description(s), "
+            f"{lo if lo is not None else '?'}-{hi if hi is not None else '?'} characters")
+    problems, notes = [], []
+    if lo is None or hi is None:
+        notes.append(f"new-product descriptions {run_day}: new_descriptions has no min_chars / max_chars - not checked")
+    elif hi > NEW_MAX or lo < NEW_MIN:
+        problems.append(f"new products {run_day}: descriptions of {lo}-{hi} characters, outside {NEW_MIN}-{NEW_MAX} "
+                        f"(auto_translate must write 300-480 from the page facts; over 500 Ozon scores the text "
+                        f"50 instead of 100)")
+    return line, problems, notes
+
+
 def read_lines(path):
     """The file's lines, or None when it doesn't exist."""
     try:
@@ -168,6 +208,15 @@ def check(day, log_dir=HERE, days=DAYS):
     lines_out.append(summary)
     problems += p
     notes += n
+    try:
+        summary, p, n = check_new_products(read_entries(os.path.join(log_dir, NEW_PRODUCTS_HISTORY)),
+                                           date.fromisoformat(day))
+    except OSError as e:
+        summary, p, n = (f"(c) {NEW_PRODUCTS_HISTORY}: unreadable",
+                         [f"could not read {NEW_PRODUCTS_HISTORY}: {type(e).__name__}: {e}"], [])
+    lines_out.append(summary)
+    problems += p
+    notes += n
     lines_out += notes
     lines_out += [f"PROBLEM: {p}" for p in problems]
     lines_out.append("Content descriptions OK" if not problems else f"Content descriptions: {len(problems)} problem(s)")
@@ -184,10 +233,12 @@ def _day(text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Health check: the 07:30 content job's descriptions carry page facts "
-                                             "and stay within 100-500 characters (task #396).")
+                                             "and stay within 100-500 characters (task #396); the 03:00 "
+                                             "new-products job's new descriptions are 300-500 (task #398).")
     ap.add_argument("--date", type=_day, help="log date YYYY-MM-DD (default: today, local)")
     ap.add_argument("--log-dir", default=HERE, metavar="PATH",
-                    help=f"folder of content_daily_<date>.log and {CONTENT_LOG} (default: next to this script)")
+                    help=f"folder of content_daily_<date>.log, {CONTENT_LOG} and {NEW_PRODUCTS_HISTORY} "
+                         f"(default: next to this script)")
     ap.add_argument("--days", type=int, default=DAYS, help=f"days of {CONTENT_LOG} to check (default {DAYS})")
     args = ap.parse_args(argv)
     day = args.date or datetime.now().strftime("%Y-%m-%d")

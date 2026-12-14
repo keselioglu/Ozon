@@ -148,6 +148,79 @@ def test_real_job_entries_pass(tmp_path, monkeypatch):
     assert hc.check_content_log(entries, date(2026, 12, 15))[1] == []
 
 
+# --- (c) new_descriptions in new_products_history.jsonl (task #398) -------------------------------------------
+
+def _np(day, nd=None, **kw):
+    e = {"date": day, "dry_run": False, "state": "completed", "created": {"M&S/Sweater": 4}}
+    if nd is not None:
+        e["new_descriptions"] = nd
+    e.update(kw)
+    return e
+
+
+def _write_history(tmp_path, entries):
+    (tmp_path / hc.NEW_PRODUCTS_HISTORY).write_text(
+        "".join((e if isinstance(e, str) else json.dumps(e, ensure_ascii=False)) + "\n" for e in entries),
+        encoding="utf-8")
+
+
+def test_new_descriptions_in_range_pass(tmp_path, capsys):
+    _write(tmp_path, _log((4, 4)), [])
+    _write_history(tmp_path, [_np(DAY, {"generated": 12, "min_chars": 302, "max_chars": 480})])
+    rc, out = _run(tmp_path, capsys)
+    assert rc == 0
+    assert out[2] == f"(c) {hc.NEW_PRODUCTS_HISTORY}: the {DAY} run generated 12 description(s), 302-480 characters"
+    assert out[-1] == "Content descriptions OK"
+
+
+@pytest.mark.parametrize("nd", [{"generated": 3, "min_chars": 320, "max_chars": 501},
+                                {"generated": 3, "min_chars": 299, "max_chars": 450},
+                                {"generated": 1, "min_chars": 150, "max_chars": 150}])
+def test_new_descriptions_outside_300_500_are_a_problem(tmp_path, capsys, nd):
+    _write(tmp_path, _log((4, 4)), [])
+    _write_history(tmp_path, [_np("2026-12-14", nd)])               # yesterday counts too
+    rc, out = _run(tmp_path, capsys)
+    assert rc == 1
+    problem = next(ln for ln in out if ln.startswith("PROBLEM: new products 2026-12-14"))
+    assert f"{nd['min_chars']}-{nd['max_chars']} characters, outside 300-500" in problem
+    assert out[-1] == "Content descriptions: 1 problem(s)"
+
+
+def test_the_last_line_with_the_key_of_today_or_yesterday_counts():
+    today = date(2026, 12, 15)
+    bad = {"generated": 1, "min_chars": 120, "max_chars": 120}
+    good = {"generated": 2, "min_chars": 350, "max_chars": 470}
+    # a later good run (e.g. a --test-offers run) wins over an earlier bad one
+    assert hc.check_new_products([_np("2026-12-14", bad), _np(DAY, good)], today)[1] == []
+    assert hc.check_new_products([_np("2026-12-14", good), _np(DAY, bad)], today)[1]
+    # a later line without the key (interrupted, nothing created) doesn't hide the one before
+    lines = [_np(DAY, bad), {"date": DAY, "state": "interrupted"}, _np(DAY, state="nothing_planned")]
+    assert hc.check_new_products(lines, today)[1]
+    # a bad run older than yesterday is not checked
+    line, problems, notes = hc.check_new_products([_np("2026-12-13", bad)], today)
+    assert problems == [] and "no run with new_descriptions today or yesterday" in line
+    assert "not checked" in notes[0]
+
+
+def test_no_history_or_no_key_is_a_note(tmp_path, capsys):
+    _write(tmp_path, _log((4, 4)), [])
+    rc, out = _run(tmp_path, capsys)
+    assert rc == 0 and f"no {hc.NEW_PRODUCTS_HISTORY} (log-new-products reports a missing run)" in out
+    _write_history(tmp_path, [_np(DAY), "not json", "", _np(DAY, "corrupt"), [1, 2]])
+    rc, out = _run(tmp_path, capsys)
+    assert rc == 0 and any("(or it ran before task #398) - not checked" in ln for ln in out)
+    _write_history(tmp_path, [_np(DAY, {"generated": 2})])
+    rc, out = _run(tmp_path, capsys)
+    assert rc == 0 and any("has no min_chars / max_chars - not checked" in ln for ln in out)
+
+
+def test_the_history_name_matches_the_job():
+    import os
+
+    import run_new_products as rnp
+    assert hc.NEW_PRODUCTS_HISTORY == os.path.basename(rnp.HISTORY_FILE)   # conftest points it at tmp_path
+
+
 # --- the module and its health_checks.json entry --------------------------------------------------------------
 
 def test_no_network_imports():
@@ -175,6 +248,7 @@ def test_health_check_entry():
     assert not check.get("pre_merge") and check.get("enabled", True) is not False
     assert check.get("kind", "command") == "command"
     assert "2026-12-14" in check["why"] and "500" in check["why"]
+    assert "new products" in check["why"] and "new_descriptions" in check["why"]       # task #398
     assert ids[-1] == "stock-levels"
 
 

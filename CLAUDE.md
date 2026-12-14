@@ -28,7 +28,7 @@ start-when-available, no parallel instance):
 |---|---|---|---|
 | 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock; then writes `ms_stock_last_run.json` and rebuilds the products list (task #400, see "Product list") |
 | 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture, and (task #397) the H&M page facts for the content job's descriptions in `hm_product_facts.json`, from the pages it already reads (no extra H&M request; log line `H&M product facts saved for N article(s) (M with attributes) -> hm_product_facts.json`); then `product_register.py` rebuilds the products list (task #400; the end line keeps refresh_hm_stock.py's exit code) |
-| 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Log ends with `Done. New products <date>: ...` (task #370) |
+| 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Each new product's description is 300-480 characters, written from the full source page facts (M&S: description paragraph, detail bullets, composition, care; H&M: description, composition, care, colour, product attributes; task #398, see "New products' descriptions"). Log ends with `Done. New products <date>: ...` (task #370) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 100 --max-minutes 100`, then (task #397) `improve_content_hm.py --only annotation --limit-offers 50 --max-minutes 50` (150 offers a day in all, inside the task's PT3H limit; both parts always run, same log): content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the source page has real facts, written from them (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the source label where they differ. M&S facts: the M&S page; H&M facts: `hm_product_facts.json` from the 02:00 job (the H&M part never opens H&M). Each part's log ends with `Descriptions (M&S): ...` / `Descriptions (H&M): candidates N offer(s), rewritten M offer(s), ...` then its `Done.` line (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). A part whose brand's batch lowered the rating yesterday pushes nothing (`STOP:`, exit 2); the .bat exits with the first non-zero code of the two and writes one `Finished with exit code N` line |
@@ -425,6 +425,40 @@ Rules shared by the jobs (2026-11-30):
   - **Unchanged:** the stop rules, `health_checks.json` (`log-new-products`, `job-new-products`,
     `new-products-hm-flood`; the new line matches `^Done\.`), `run_new_products.bat`, the scheduled task
     and its PT4H limit.
+- **New products' descriptions** (task #398, owner 2026-12-14). The 03:00 job's translation step
+  (`run_new_products.translate` → `auto_translate.generate_translation`, only for products with no translation
+  on file) writes the description at **300-480 characters from the full source page facts**, not two short
+  generic sentences. Every other field of the entry (name, material_id, material_text, material_composition,
+  care_text, hashtags, planting_type_id) keeps its rules, and so do the schema and
+  `append_translation_to_file`'s output.
+  - **Facts**: M&S = `rows[0]["specs_json"]` from `crawler.extract_product`, passed through unchanged (since
+    task #396 it carries `Ürün Açıklaması`, `Ürün Detayı`, `Kumaş İçeriği`, `Bakım Talimatları` next to the
+    JSON-LD properties); H&M = `hm_catalog.specs_for_translation(detail)`, which adds `"Özellikler"`:
+    `content_facts.hm_attribute_facts()` of the variation's `productAttributes`, else the product's
+    (fits, garmentLength, sleeveLength, neckLineStyle, waistRise, clothingStyle, weight, materials; never
+    measurement / modelHeightGarmentSize / detailedDescriptions). Its other keys are unchanged.
+  - **Prompt** (`SYSTEM_PROMPT`): 300-480 characters (aim ~400) only from those facts; name the colour; fibre
+    percentages only exactly as given; temperatures in words; no measurements, sizes or the model's height; no
+    construction details the specs don't mention. It says the few-shot examples' descriptions are shorter
+    than required ("match the tone and sentence structure", no longer "length"). `max_tokens` 1500.
+  - **Check**: `_validate_translation(entry, is_underwear, source_text=None)` keeps every old check and adds
+    `content_text.validate(description, source_text=<the specs text the model was given>)` (lazy import:
+    content_text imports `MODEL` from auto_translate): 300-480 characters, Cyrillic only, no measurements /
+    sizes / model height, and no percentage the specs don't give (no specs: none at all). One retry with the
+    error and how far the length is off; if both answers are only too long, the description is cut back to
+    its whole leading sentences (`content_text.trim_to_sentences`, nothing added, the whole entry checked
+    again). Otherwise the product is skipped ("translation: ...", never guessed), as before.
+  - **Report / history** (additive): `new_descriptions` = `{generated, min_chars, max_chars}` over the
+    translations generated in the run (`note_new_description()`, never raises), only when at least one was;
+    log line "New descriptions (task #398): N generated, a-b characters". The Done line, the Telegram text and
+    the exit codes are unchanged. `content_text` and `content_facts` are in `PRELOAD`.
+  - **Health check**: `content-descriptions` part (c) reads it (see Health checks). Live check after the next
+    03:00 run that creates offers: its history line has `new_descriptions` with min_chars >= 300 and
+    max_chars <= 480.
+  - New products' Состав / Уход still follow today's house rules (e.g. 30°C); their descriptions are 300+
+    characters, so the content job never rewrites them later.
+  - Tests: `tests/test_auto_translate_description.py`, `tests/test_run_new_products_descriptions.py`,
+    `tests/test_hm_catalog.py`, `tests/test_health_content_check.py`.
 - **Variant aspects on every new upload** (task #223, after the #197 report: offers sharing one
   8292 page must differ in an aspect). H&M (`hm_catalog.build_items`) and M&S
   (`upload_to_ozon.build_ozon_item`) items now also carry colour name **10097** (source colour text
@@ -548,8 +582,12 @@ What the Ozon checks cover:
   log, a log from before the change ("run from before task #395 - not checked") or a `STOP:` line are notes.
   (b) `content_improvement_log.jsonl`: verified, non-dry-run offer entries of the last 7 days with an int
   `annotation_chars` over 500 or under 100 are a PROBLEM (first 5 offer_ids named); entries without the key are
-  ignored. Prints one line per part, the notes, the PROBLEM lines, then `Content descriptions OK` or `Content
-  descriptions: N problem(s)`; exit 1 on a problem.
+  ignored. (c) (task #398) `new_products_history.jsonl`: the last line dated today or yesterday (its `date`)
+  that has a `new_descriptions` dict: `max_chars` over 500 or `min_chars` under 300 is a PROBLEM ("new products
+  <date>: descriptions of a-b characters, outside 300-500 ..."); no such line (no translation generated those
+  days, or a run from before task #398), no min/max or no file are notes. Prints one line per part, the notes,
+  the PROBLEM lines, then `Content descriptions OK` or `Content descriptions: N problem(s)`; exit 1 on a
+  problem.
 - `log-fix-errors` needs the fixer's `Done. N with Ozon errors` line and fails on a traceback.
 - `ms-identity` (task #346, not pre_merge: it checks live data): `health_ms_identity_check.py` reads the
   last valid line of `stock_update_history.jsonl` and `price_refresh_history.jsonl` (no Ozon or M&S call,

@@ -35,7 +35,9 @@ Steps (each logged; any failure stops before the upload and is reported):
   4. pick whole products per category until the plan is covered; build a separate reserve of
      +15% (daily_plan.reserve_for) from products past their category's allocation -- used only
      to complete the day's total (short categories now, failed imports after step 8)
-  5. translate only the picked products that have no translation yet (auto_translate)
+  5. translate only the picked products that have no translation yet (auto_translate; task #398: the
+     description is 300-480 characters from the source page's facts, M&S specs_json / H&M
+     hm_catalog.specs_for_translation; report new_descriptions = {generated, min_chars, max_chars})
   6. build Ozon items (same builders/rules as the existing uploads), drop offer_ids that
      already exist on Ozon and any offer_id that appears twice (ambiguous -> skip)
   7. upload (/v3/product/import), log to new_items_submitted.json / upload_tasks.jsonl
@@ -834,7 +836,11 @@ def ms_items_for(product, translations, dry_run, dup_checks):
     return items, None if items else "no size/colour could be mapped"
 
 
-def translate(brand, article, name, specs_json, dry_run, client_box):
+def translate(brand, article, name, specs_json, dry_run, client_box, report=None):
+    """The article's translation entry: the one on file, a placeholder in a dry run, else a new one from
+    auto_translate (specs_json = the source page's facts, passed through unchanged; task #398: the
+    description is 300-480 characters from them), appended to ozon_translations.py and counted in
+    report["new_descriptions"]. -> (entry, None) or (None, reason)."""
     from ozon_translations import PRODUCT_TRANSLATIONS
     if article in PRODUCT_TRANSLATIONS:
         return PRODUCT_TRANSLATIONS[article], None
@@ -848,7 +854,30 @@ def translate(brand, article, name, specs_json, dry_run, client_box):
         return None, err
     at.append_translation_to_file(article, entry)
     PRODUCT_TRANSLATIONS[article] = entry
+    note_new_description(report, entry)
     return entry, None
+
+
+def note_new_description(report, entry):
+    """Task #398: report["new_descriptions"] = {generated, min_chars, max_chars} over the translations
+    generated in this run (description length, stripped). Set only once one was generated (additive
+    report / history key; the content-descriptions health check reads it). Never raises."""
+    try:
+        if not isinstance(report, dict) or not isinstance(entry, dict):
+            return
+        desc = entry.get("description")
+        if not isinstance(desc, str):
+            return
+        n = len(desc.strip())
+        nd = report.get("new_descriptions")
+        if not isinstance(nd, dict) or not isinstance(nd.get("generated"), int):
+            report["new_descriptions"] = {"generated": 1, "min_chars": n, "max_chars": n}
+            return
+        nd["generated"] += 1
+        nd["min_chars"] = min(n, nd.get("min_chars", n)) if isinstance(nd.get("min_chars"), int) else n
+        nd["max_chars"] = max(n, nd.get("max_chars", n)) if isinstance(nd.get("max_chars"), int) else n
+    except Exception:
+        pass
 
 
 def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, report):
@@ -887,13 +916,15 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
         if brand == "M&S":
             art = p["rows"][0].get("ms_article_code")
             specs = p["rows"][0].get("specs_json")
-            tr, err = translate("M&S", art, p["name"], specs, dry_run, client_box) if art else (None, "no article")
+            tr, err = translate("M&S", art, p["name"], specs, dry_run, client_box, report=report) if art \
+                else (None, "no article")
             if not tr:
                 return None, f"translation: {err}"[:80]
             items, why = ms_items_for(p, {art: tr}, dry_run, dup_checks)
         else:
             rec, det = p["rec"], p["detail"]
-            tr, err = translate("H&M", rec["article"], rec["title"], hc.specs_for_translation(det), dry_run, client_box)
+            tr, err = translate("H&M", rec["article"], rec["title"], hc.specs_for_translation(det), dry_run,
+                                client_box, report=report)
             if not tr:
                 return None, f"translation: {err}"[:80]
             items = hc.build_items(rec, det, tr, u.TRY_TO_USD_RATE, u.package_dimensions(rec["title"]))
@@ -978,6 +1009,10 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
     report["reserve"] = {"planned": daily_plan.reserve_for(remaining.get("plan_total") or remaining["total"]),
                          "built": used + sum(len(e[2]) for e in spares),
                          "used_for_shortfall": used, "used_for_failed_imports": 0}
+    nd = report.get("new_descriptions")
+    if isinstance(nd, dict):
+        log(f"New descriptions (task #398): {nd.get('generated')} generated, "
+            f"{nd.get('min_chars')}-{nd.get('max_chars')} characters")
     return chosen, spares
 
 
@@ -1403,7 +1438,8 @@ def rejected_after_import(offer_ids):
 # already-loaded old margin_pricing.py.
 PRELOAD = ("margin_pricing", "ozon_client", "upload_to_ozon", "catalog_status", "warehouse_routing",
            "ozon_translations", "refresh_hm_stock", "hm_site", "hm_chrome_lock", "auto_translate",
-           "variant_aspects", "ms_listing", "product_rules", "hm_catalog", "hm_inventory")
+           "content_text", "content_facts", "variant_aspects", "ms_listing", "product_rules", "hm_catalog",
+           "hm_inventory")
 
 
 def preload_modules(names=PRELOAD):

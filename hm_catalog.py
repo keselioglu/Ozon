@@ -21,6 +21,7 @@ offer_id: HM-<10-digit article>-<H&M size name>, like the live H&M listings.
 import json
 import re
 
+import content_facts
 from ozon_mapping import (
     ATTR_BRAND, ATTR_COLOR, ATTR_GENDER, ATTR_SIZE, ATTR_TYPE, CATEGORY_ID_CLOTHING, GENDER_FEMALE_ID,
     LETTER_TO_RU_SIZE, RU_SIZE_UNIVERSAL_ID, TYPE_ID_SOCKS, _load_color_dict, _load_size_dict,
@@ -149,11 +150,18 @@ def skip_reason(rec, live_articles):
 
 
 def specs_for_translation(detail):
-    """Facts from the H&M product page for auto_translate (description, composition, care)."""
+    """Facts from the H&M product page for auto_translate (description, composition, care, colour) and, since
+    task #398, "Özellikler": the whitelisted product attributes (content_facts.hm_attribute_facts: fit, length,
+    sleeve, neckline, rise, style, weight, materials) of the variation, else of the product
+    (productArticleDetails). Per-size measurements, the model's height and the detailed descriptions are never
+    included (content_facts.HM_ATTR_SKIP)."""
     v = detail["variation"]
+    details = detail.get("details") if isinstance(detail.get("details"), dict) else {}
+    attributes = (content_facts.hm_attribute_facts(v.get("productAttributes"))
+                  or content_facts.hm_attribute_facts(details.get("productAttributes")))
     return json.dumps({"Açıklama": v.get("description"), "Materyal": ", ".join(v.get("compositions") or []),
                        "Bakım": "; ".join(v.get("careInstructions") or []), "Renk": v.get("name"),
-                       "Marka": "H&M"}, ensure_ascii=False)
+                       "Marka": "H&M", "Özellikler": attributes}, ensure_ascii=False)
 
 
 def images_for(detail, limit=10):

@@ -8,6 +8,13 @@ the translation by hand, as was done for the first 24 products. It targets the e
 same style, structure, and Ozon content-policy constraints as those hand-written
 entries — see ozon_translations.py's module docstring and existing entries, which are
 fed to the model as few-shot examples below.
+
+Task #398 (owner 2026-12-14): the description is 300-480 characters, written only from the source page's
+facts in specs_json (M&S: the description paragraph, detail bullets, composition and care lines that
+crawler.extract_product stores; H&M: hm_catalog.specs_for_translation's description, composition, care,
+colour and product attributes), and must pass content_text.validate with those specs as the source (no
+percentage the specs don't give, no measurements / sizes / model height, Cyrillic only). The few-shot
+examples' descriptions are shorter than that; the prompt says so. Every other field keeps its rules.
 """
 import json
 import re
@@ -103,8 +110,18 @@ never invented.
 - "description" must NOT contain the hashtags or any other keyword list — Ozon's own PDP validation rejects a \
 description containing a "long list" of search keywords (confirmed live, 2026-08-27), since hashtags belong only \
 in the dedicated "hashtags" field. Keep "description" as pure descriptive prose only.
-- Match the tone, sentence structure, and length of the examples closely — two short sentences: one describing \
-the garment/fit/fabric, one describing the finish or comfort quality.
+- "description" is 300-480 characters (never more than 480; aim for about 400), Russian prose written ONLY from \
+the facts given in the name and the scraped specs: the description paragraph ("Ürün Açıklaması" / "Açıklama"), \
+the detail bullets ("Ürün Detayı"), the fabric composition ("Kumaş İçeriği" / "Materyal"), the care lines \
+("Bakım Talimatları" / "Bakım") and the H&M product attributes ("Özellikler": fit, length, sleeve, neckline, \
+weight, ...). State the real facts given: fabric mix, fit, length, sleeve, neckline, details, care. Name the \
+item's colour ("Renk") in Russian. Fibre percentages only exactly as given in the specs (never rounded, never \
+added; none when the specs give none). Write temperatures in words ("стирка при 40 градусах"), never "°C" (the C \
+is a Latin letter); no ™ or ® signs. Never give measurements (centimetres, millimetres), sizes or the model's \
+height. Do not name construction details the specs don't mention; if a fact isn't given, don't state it — \
+describe style and use instead.
+- Match the tone and sentence structure of the examples. The examples' descriptions are shorter than required: \
+yours must be 300-480 characters.
 
 Respond with ONLY the JSON object, no other text."""
 
@@ -207,9 +224,20 @@ def _validate_hashtags(hashtags):
             raise ValueError(f"hashtag {tag!r} has characters Ozon does not allow")
 
 
-def _validate_translation(entry, is_underwear):
+def _source_text(specs_json):
+    """The specs as the text the model was given (what the description's percentages are checked against):
+    a str as is, None -> '', anything else (a dict, pandas NaN) as str()."""
+    if specs_json is None:
+        return ""
+    return specs_json if isinstance(specs_json, str) else str(specs_json)
+
+
+def _validate_translation(entry, is_underwear, source_text=None):
     """Raises ValueError with a clear reason if the entry violates a hard policy rule.
-    Returns nothing on success — caller treats a clean return as pass."""
+    Returns nothing on success — caller treats a clean return as pass.
+    Task #398: the description must also pass content_text.validate (300-480 characters, Cyrillic only, no
+    measurements / sizes / model height, and with source_text, the specs the model was given, only their
+    percentages)."""
     if _has_disallowed_latin(entry["name"]):
         raise ValueError(f"name contains Latin characters: {entry['name']!r}")
     if _has_disallowed_latin(entry["description"]):
@@ -247,6 +275,51 @@ def _validate_translation(entry, is_underwear):
         )
     if len(entry["description"]) > 500:
         raise ValueError(f"description is {len(entry['description'])} chars, over the 500 cap")
+    # Task #398: the same description rules as the content job (content_text imports MODEL from here,
+    # so it is imported lazily).
+    import content_text
+    try:
+        content_text.validate(entry["description"], source_text=source_text)
+    except ValueError as e:
+        raise ValueError(f"description {e}") from None
+
+
+def _length_hint(entry):
+    """For the retry message: how far the description is off 300-480 characters ('' when it isn't). Never
+    raises."""
+    try:
+        n = len(entry["description"].strip())
+    except Exception:
+        return ""
+    if n > 480:
+        return (f"The description is {n} characters: shorten it by at least {n - 420} characters (aim for about "
+                f"400), keep the fabric mix, fit and care. ")
+    if n < 300:
+        return (f"The description is {n} characters: lengthen it by at least {330 - n} characters with facts from "
+                f"the specs only. ")
+    return ""
+
+
+def _trimmed_entry(entries, is_underwear, source_text):
+    """Last resort after both tries (same as content_text.build_annotation): an answer whose description is
+    only too long, with the description cut back to its whole leading sentences (300-480 characters, nothing
+    added; content_text.trim_to_sentences); the whole entry must then pass _validate_translation. The latest
+    answer first; None when none qualifies. Never raises."""
+    try:
+        import content_text
+        for entry in reversed(entries):
+            trimmed = content_text.trim_to_sentences(entry.get("description"), source_text=source_text)
+            if not trimmed:
+                continue
+            candidate = dict(entry, description=trimmed)
+            try:
+                _validate_translation(candidate, is_underwear, source_text=source_text)
+            except ValueError:
+                continue
+            return candidate
+    except Exception:
+        return None
+    return None
 
 
 def system_prompt_for(brand):
@@ -264,7 +337,11 @@ def system_prompt_for(brand):
 def generate_translation(article_code, name, specs_json, client=None, brand="M&S"):
     """Calls the Anthropic API to generate one translation entry for a product.
     Returns (entry_dict, None) on success, or (None, error_reason) on failure —
-    caller should skip (never guess) on failure, same policy as the rest of the pipeline."""
+    caller should skip (never guess) on failure, same policy as the rest of the pipeline.
+    Task #398: specs_json (the source page's facts: M&S crawler.extract_product's specs_json with the page
+    texts, H&M hm_catalog.specs_for_translation) is passed through to the validation, so the description is
+    300-480 characters and has only the specs' percentages (content_text.validate); one retry with the error
+    (and how far the length is off) fed back, then a too-long description cut back to whole sentences."""
     client = client or anthropic.Anthropic()
 
     category_id, type_id = resolve_category_and_type(name, False)
@@ -285,13 +362,16 @@ def generate_translation(article_code, name, specs_json, client=None, brand="M&S
     )
 
     # One retry with the validation error fed back (2026-11-25: "V-образный" -- a Latin V --
-    # failed the Cyrillic-only check; the model fixes it when told why).
+    # failed the Cyrillic-only check; the model fixes it when told why). Task #398: the description is
+    # checked against the specs the model was given (300-480 characters, only their percentages).
+    source_text = _source_text(specs_json)
     messages = [{"role": "user", "content": user_prompt}]
+    entries = []
     for attempt in range(2):
         try:
             response = client.messages.create(
                 model=MODEL,
-                max_tokens=1024,
+                max_tokens=1500,
                 system=system_prompt_for(brand),
                 output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
                 messages=messages,
@@ -311,16 +391,21 @@ def generate_translation(article_code, name, specs_json, client=None, brand="M&S
         except json.JSONDecodeError as e:
             return None, f"Model output was not valid JSON: {e}"
 
+        entries.append(entry)
         try:
-            _validate_translation(entry, is_underwear)
+            _validate_translation(entry, is_underwear, source_text=source_text)
             break
         except ValueError as e:
             if attempt == 1:
+                trimmed = _trimmed_entry(entries, is_underwear, source_text)
+                if trimmed is not None:
+                    entry = trimmed
+                    break
                 return None, f"Generated translation failed policy validation: {e}"
             messages = messages + [
                 {"role": "assistant", "content": text_block.text},
-                {"role": "user", "content": f"That entry was rejected: {e}. Fix only that problem and "
-                                            "respond with the corrected JSON object."}]
+                {"role": "user", "content": f"That entry was rejected: {e}. {_length_hint(entry)}Fix only that "
+                                            "problem and respond with the corrected JSON object."}]
 
     if not is_underwear:
         entry.pop("planting_type_id", None)

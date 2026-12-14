@@ -170,7 +170,7 @@
   {
    "id": "content-descriptions",
    "name": "Content job rewrites short descriptions from the product page, within 100-500 characters",
-   "why": "Owner 2026-12-14 (task #395): Ozon descriptions must carry real facts from the M&S/H&M page. Fails when the 07:30 content job found short descriptions with page facts but rewrote none, or wrote a description over 500 characters (Ozon then scores the text 50 instead of 100, the 2026-12-02 incident).",
+   "why": "Owner 2026-12-14 (tasks #395, #398): Ozon descriptions must carry real facts from the M&S/H&M page, for live products and for the new products the 03:00 job adds. Fails when the 07:30 content job found short descriptions with page facts but rewrote none, or wrote a description over 500 characters (Ozon then scores the text 50 instead of 100, the 2026-12-02 incident), or when the latest new-products run of today or yesterday wrote new descriptions outside 300-500 characters (new_descriptions in new_products_history.jsonl).",
    "run": "python health_content_check.py",
    "timeout_s": 60
   },

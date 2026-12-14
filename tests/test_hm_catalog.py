@@ -115,3 +115,47 @@ def test_build_items_colour_name_and_maker_size(monkeypatch):
     assert attrs[10097] == {"id": 10097, "complex_id": 0, "values": [{"value": "Koyu kırmızı/Puantiyeli"}]}
     assert attrs[9533]["values"] == [{"value": "L"}]
     assert attrs[8292]["values"] == [{"value": "HM-1346497"}]
+
+
+# --- task #398: the H&M product attributes reach auto_translate ------------------------------------------------
+
+def _stored_detail(article="1351001001"):
+    """The stored H&M fixture as hm_site.HMBrowser.product() returns it: {details, variation}."""
+    import json
+    from pathlib import Path
+    path = Path(__file__).resolve().parent / "fixtures" / "hm_variation_1351001001.json"
+    d = json.loads(path.read_text(encoding="utf-8"))["productArticleDetails"]
+    return {"details": d, "variation": d["variations"][article]}
+
+
+def test_specs_for_translation_adds_the_attributes_never_the_measurements():
+    import json
+    specs = json.loads(hc.specs_for_translation(_stored_detail()))
+    attrs = specs["Özellikler"]
+    assert attrs["fits"] == "Regular fit" and attrs["garmentLength"] == "Normal uzunluk"
+    assert attrs["sleeveLength"] == "Kısa kol" and attrs["neckLineStyle"] == "Bisiklet yaka"
+    assert attrs["weight"] == "Orta kalınlıkta kumaş"
+    for key in ("measurement", "modelHeightGarmentSize", "detailedDescriptions"):
+        assert key not in attrs
+    text = hc.specs_for_translation(_stored_detail())
+    for left_out in ("62 cm", "Göğüs", "175 cm", "Mankenin", "Oversize"):
+        assert left_out not in text
+    # the other keys are unchanged
+    v = _stored_detail()["variation"]
+    assert {k: specs[k] for k in ("Açıklama", "Materyal", "Bakım", "Renk", "Marka")} == {
+        "Açıklama": v["description"], "Materyal": "Pamuk %100",
+        "Bakım": "Makinede 40°C'de yıkayın; Ters çevirerek ütüleyin; Kuru temizleme yapılabilir",
+        "Renk": "Siyah", "Marka": "H&M"}
+
+
+def test_specs_for_translation_falls_back_to_the_product_attributes():
+    import json
+    detail = _stored_detail("1351001002")          # no productAttributes of its own: the product's list form
+    detail["variation"] = dict(detail["variation"], compositions=["Pamuk %95", "Elastan %5"])
+    attrs = json.loads(hc.specs_for_translation(detail))["Özellikler"]
+    assert attrs == {"fits": "Regular fit", "sleeveLength": "Kısa kol", "neckLineStyle": "Bisiklet yaka",
+                     "weight": "Orta kalınlıkta"}
+    assert "measurement" not in attrs
+    # no attributes anywhere (or no details at all): an empty dict, the rest as before
+    specs = json.loads(hc.specs_for_translation({"variation": {"name": "Siyah"}}))
+    assert specs["Özellikler"] == {} and specs["Renk"] == "Siyah" and specs["Materyal"] == ""
