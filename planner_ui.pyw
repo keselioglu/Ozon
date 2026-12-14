@@ -1410,6 +1410,10 @@ def snapshot_needs_rebuild(snapshot_path, input_paths, now=None, max_age_hours=S
         if now - built > timedelta(hours=max_age):
             return True
         for p in input_paths or ():
+            # Only file paths: os.path.getmtime(<int>) would stat an open file
+            # descriptor of this process, not an input file.
+            if not isinstance(p, (str, os.PathLike)):
+                continue
             try:
                 mtime = datetime.fromtimestamp(os.path.getmtime(p))
             except (OSError, TypeError, ValueError, OverflowError):
