@@ -11,6 +11,10 @@ bypasses the rule).
 Reads the last valid line of each run-history file (no Ozon, M&S or H&M call, no file writes):
   - M&S: stock_update_history.jsonl     (--ms-history PATH)
   - H&M: hm_stock_update_history.jsonl  (--hm-history PATH)
+  - H&M rolling (task #401, every 30 min): the last line of hm_rolling_stock_history.jsonl that pushed
+    (apply true, not skipped) (--hm-rolling-history PATH). A missing file, or one without such a line,
+    is a note ("H&M rolling stock: no run recorded - not checked"), not a failure: the job may not be
+    registered or live yet.
 A line WITH stock_cap fails when:
   - max_stock_pushed > STOCK_CAP (2),
   - stock_levels has a key other than "0", "1", "2" with a count above 0,
@@ -32,6 +36,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 MS_HISTORY = os.path.join(HERE, "stock_update_history.jsonl")      # refresh_live_stock.py, 01:00
 HM_HISTORY = os.path.join(HERE, "hm_stock_update_history.jsonl")   # refresh_hm_stock.py, 02:00
+HM_ROLLING_HISTORY_NAME = "hm_rolling_stock_history.jsonl"                  # hm_rolling_stock.py (task #401)
+HM_ROLLING_HISTORY = os.path.join(HERE, HM_ROLLING_HISTORY_NAME)
+ROLLING_BRAND = "H&M rolling"
 STOCK_CAP = 2                    # the owner's rule; equal to stock_urgency.STOCK_CAP (a test keeps them in step)
 LEVEL_KEYS = ("0", "1", "2")
 
@@ -58,6 +65,34 @@ def last_record(path):
         if isinstance(rec, dict):
             return rec
     return None
+
+
+def last_pushed_record(path):
+    """The last line of the rolling job's history that pushed (apply true, not skipped, no error); None when
+    the file is missing / unreadable or has no such line."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("apply") is True and not rec.get("skipped") and not rec.get("error"):
+            return rec
+    return None
+
+
+def check_rolling(rec, name="hm_rolling_stock_history.jsonl"):
+    """(problems, notes) for the rolling job's latest pushing run (task #401); no record -> a note only."""
+    if not isinstance(rec, dict):
+        return [], [f"{ROLLING_BRAND} stock: no run recorded in {name} - not checked"]
+    return check_record(ROLLING_BRAND, rec, name)
 
 
 def _number(value):
@@ -139,13 +174,22 @@ def main(argv=None):
                     help="refresh_live_stock.py's run history (default: stock_update_history.jsonl here)")
     ap.add_argument("--hm-history", default=HM_HISTORY, metavar="PATH",
                     help="refresh_hm_stock.py's run history (default: hm_stock_update_history.jsonl here)")
+    ap.add_argument("--hm-rolling-history", default=None, metavar="PATH",
+                    help="hm_rolling_stock.py's run history (default: hm_rolling_stock_history.jsonl here)")
     args = ap.parse_args(argv)
+    rolling_path = args.hm_rolling_history or HM_ROLLING_HISTORY
     ms_rec = last_record(args.ms_history)
     hm_rec = last_record(args.hm_history)
+    rolling_rec = last_pushed_record(rolling_path)
     print(_describe("M&S", ms_rec))
     print(_describe("H&M", hm_rec))
+    if rolling_rec is not None:
+        print(_describe(ROLLING_BRAND, rolling_rec))
     problems, notes = check_records(ms_rec, hm_rec, ms_name=os.path.basename(args.ms_history),
                                     hm_name=os.path.basename(args.hm_history))
+    p, n = check_rolling(rolling_rec, os.path.basename(rolling_path))
+    problems += p
+    notes += n
     for n in notes:
         print(n)
     for p in problems:

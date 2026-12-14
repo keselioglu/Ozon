@@ -779,6 +779,7 @@ TASK_DISPLAY_NAMES = {
     "OzonSales_DailyFixProductErrors": "Fix product errors",
     "OzonSales_DailyContent": "Content development",
     "OzonSales_ResumeCutOffJobs": "Resume cut-off jobs",
+    "OzonSales_HMRollingStock": "H&M stock (every 30 min)",   # task #401
 }
 _TASK_DISPLAY_FOLDED = {k.casefold(): v for k, v in TASK_DISPLAY_NAMES.items()}
 
@@ -805,6 +806,8 @@ def build_task_rows(status, now=None):
             result = _text(t.get("last_result_text")) or "unknown"
             if task_is_stale(t, now):
                 result += " (stale)"
+            if _task_disabled(t):
+                result += " (disabled)"   # task #401: the retired 02:00 H&M stock job shows as disabled
             raw_name = _text(t.get("name"))
             rows.append({
                 "name": task_display_name(raw_name) or "?",
@@ -838,6 +841,7 @@ TASK_SECTION_METRICS = (
 TASK_METRIC_APPLIES = {
     "ms_stock": ("urls_checked", "sku_stock_checked", "sku_stock_updated"),
     "hm_stock": ("urls_checked", "sku_stock_checked", "sku_stock_updated"),
+    "hm_rolling": ("urls_checked", "sku_stock_checked", "sku_stock_updated"),   # task #401: today's runs summed
     "price": ("urls_checked", "prices_checked", "sku_price_updated", "campaign_limit_updated"),
 }
 # task_metrics key -> the only fields its card shows (in TASK_SECTION_METRICS order);
@@ -845,6 +849,7 @@ TASK_METRIC_APPLIES = {
 TASK_SECTION_FIELDS = {
     "ms_stock": ("urls_checked", "sku_stock_checked", "sku_stock_updated"),
     "hm_stock": ("urls_checked", "sku_stock_checked", "sku_stock_updated"),
+    "hm_rolling": ("urls_checked", "sku_stock_checked", "sku_stock_updated"),
 }
 
 
@@ -989,8 +994,22 @@ def fix_errors_metrics(entry, today):
         return [(label, DASH, "muted") for label, _ in FIX_ERRORS_METRICS], None, None
 
 
+def hm_rolling_note(entry):
+    """The 'H&M stock (every 30 min)' card's note (task #401) -> (text, level): today's runs, skipped
+    ones, and a warning while the job runs as a dry run (nothing pushed). Pure, never raises."""
+    try:
+        e = _as_dict(entry)
+        runs, skipped = e.get("runs"), e.get("runs_skipped")
+        text = f"today: {fmt_num(runs)} run(s), {fmt_num(skipped)} skipped"
+        if e.get("apply") is False:
+            return text + " · dry run (nothing pushed to Ozon)", "warning"
+        return text, "muted"
+    except Exception:
+        return None, None
+
+
 # task_metrics keys whose cards show the "examples" side panel (task #201).
-STOCK_EXAMPLE_KEYS = ("ms_stock", "hm_stock")
+STOCK_EXAMPLE_KEYS = ("ms_stock", "hm_stock", "hm_rolling")
 STOCK_EXAMPLES_TITLE = "3 random stock updates"
 STOCK_EXAMPLES_EMPTY = "no stock changes recorded in the latest run"
 STOCK_EXAMPLE_COLUMNS = ("Offer ID", "Size", "URL", "Last stock in Ozon", "Current stock in Ozon")
@@ -1107,6 +1126,8 @@ def build_task_sections(status, now=None):
             elif key == "fix_errors":  # not in TASK_METRIC_APPLIES: its own six metrics
                 metrics, note, note_level = fix_errors_metrics(
                     _as_dict(all_metrics.get("fix_errors")), today)
+            elif key == "hm_rolling" and entry:   # task #401: today's runs summed
+                note, note_level = hm_rolling_note(entry)
             elif entry:
                 when = _metric_date(key, entry)
                 if when and today and when != today:

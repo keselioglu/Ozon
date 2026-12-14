@@ -16,6 +16,12 @@ Gathers three things:
       no entry and no error; price_history.jsonl is never read):
         'ms_stock'  <- stock_update_history.jsonl (refresh_live_stock.py)
         'hm_stock'  <- hm_stock_update_history.jsonl (H&M stock update)
+        'hm_rolling' <- hm_rolling_stock_history.jsonl (task #401, the H&M stock
+                       check every 30 min): TODAY's lines (local date) summed:
+                       urls_checked = category + product pages read,
+                       sku_stock_checked = offers decided, sku_stock_updated =
+                       stock_changed; runs / skipped / apply of the day; examples
+                       from the newest line that has them.
         'price'     <- price_refresh_history.jsonl (refresh_prices.py) merged
                        with price_update_history.jsonl (daily_price_update.py);
                        each half keeps its own refresh_/update_ date and
@@ -67,6 +73,8 @@ HM_STOCK_HISTORY_NAME = "hm_stock_update_history.jsonl"
 PRICE_REFRESH_HISTORY_NAME = "price_refresh_history.jsonl"
 PRICE_UPDATE_HISTORY_NAME = "price_update_history.jsonl"
 FIX_ERRORS_HISTORY_NAME = "product_error_fixes_history.jsonl"
+HM_ROLLING_HISTORY_NAME = "hm_rolling_stock_history.jsonl"
+HM_ROLLING_TAIL_BYTES = 2 * 1024 * 1024   # ~48 lines a day: today's are in the tail
 
 # The six standard per-task metrics, in display order. Always present on every
 # load_task_metrics() entry; None when not applicable or unknown.
@@ -78,6 +86,7 @@ TASK_METRIC_KEYS = {
     "OzonSales_DailyHMStockUpdate": "hm_stock",
     "OzonSales_DailyPriceUpdate": "price",
     "OzonSales_DailyFixProductErrors": "fix_errors",
+    "OzonSales_HMRollingStock": "hm_rolling",
 }
 # Only the tail of a history file is read first; the whole file only if the
 # tail holds no valid line.
@@ -525,6 +534,68 @@ def _hm_stock_metrics(rec):
     return m
 
 
+def _hm_rolling_metrics(records, today):
+    """Today's hm_rolling_stock_history.jsonl lines -> the 'hm_rolling' entry (task #401): the counts summed
+    over today's runs (skipped runs count only as runs), examples from the newest line that has them. None
+    when there is no line for today. Never raises."""
+    try:
+        recs = [r for r in records if isinstance(r, dict) and r.get("date") == today]
+        if not recs:
+            return None
+        done = [r for r in recs if not r.get("skipped") and not r.get("error")]
+
+        def total(*keys):
+            vals = [_num(r.get(k)) for r in done for k in keys]
+            vals = [v for v in vals if v is not None]
+            return sum(vals) if vals else (0 if done else None)
+        m = _blank_metrics()
+        m.update(source=HM_ROLLING_HISTORY_NAME, date=today,
+                 finished_at=next((r.get("finished_at") for r in reversed(recs) if r.get("finished_at")), None))
+        m["urls_checked"] = total("listing_pages_read", "product_pages_read")
+        decided = [sum(v for v in r["decisions"].values() if _num(v) is not None and not isinstance(v, bool))
+                   for r in done if isinstance(r.get("decisions"), dict)]
+        m["sku_stock_checked"] = sum(decided) if decided else (0 if done else None)
+        m["sku_stock_updated"] = total("stock_changed")
+        m["runs"] = len(recs)
+        m["runs_skipped"] = sum(1 for r in recs if r.get("skipped"))
+        m["apply"] = any(r.get("apply") is True for r in done) if done else None
+        newest = next((r for r in reversed(recs) if isinstance(r.get("examples"), list) and r["examples"]), None)
+        m["examples"] = _clean_examples(newest.get("examples")) if newest else []
+        return m
+    except Exception:
+        return None
+
+
+def _read_tail_records(path, tail_bytes=HM_ROLLING_TAIL_BYTES):
+    """Every JSON-object line of the last tail_bytes of a .jsonl file -> (records, error). Missing -> ([], None)."""
+    path = Path(path)
+    try:
+        if not path.exists():
+            return [], None
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            start = max(0, size - tail_bytes)
+            f.seek(start)
+            data = f.read()
+        if start:
+            data = data.split(b"\n", 1)[1] if b"\n" in data else b""
+        out = []
+        for line in data.decode("utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                out.append(obj)
+        return out, None
+    except Exception as e:
+        return [], f"could not read {path.name}: {type(e).__name__}"
+
+
 def _price_metrics(refresh, update):
     m = _blank_metrics()
     m["source"] = ", ".join(n for n, r in ((PRICE_REFRESH_HISTORY_NAME, refresh),
@@ -617,12 +688,21 @@ def metric_key_for_task(name):
     return None
 
 
-def load_task_metrics(repo_dir=None):
-    """-> (metrics, errors). metrics = {'ms_stock'|'hm_stock'|'price'|'fix_errors':
-    entry}; a key is absent when its history file(s) don't exist. Only reads
-    files; never raises."""
+def load_task_metrics(repo_dir=None, today=None):
+    """-> (metrics, errors). metrics = {'ms_stock'|'hm_stock'|'price'|'fix_errors'|'hm_rolling':
+    entry}; a key is absent when its history file(s) don't exist ('hm_rolling': no line for
+    `today`, local YYYY-MM-DD, default now). Only reads files; never raises."""
     base = Path(repo_dir) if repo_dir else REPO_DIR
     metrics, errors = {}, []
+    try:
+        recs, err = _read_tail_records(base / HM_ROLLING_HISTORY_NAME)
+        if err:
+            errors.append(err)
+        rolling = _hm_rolling_metrics(recs, str(today or datetime.now().strftime("%Y-%m-%d"))[:10])
+        if rolling is not None:
+            metrics["hm_rolling"] = rolling
+    except Exception as e:  # pragma: no cover - defensive
+        errors.append(f"hm_rolling metrics failed: {type(e).__name__}: {e}")
     try:
         for key, name, build in (("ms_stock", MS_STOCK_HISTORY_NAME, _ms_stock_metrics),
                                  ("hm_stock", HM_STOCK_HISTORY_NAME, _hm_stock_metrics),
@@ -671,7 +751,7 @@ def collect_status(now=None, *, repo_dir=None, run_schtasks=True):
         result["last_runs"] = rows
         result["errors"].extend(errs)
 
-        metrics, errs = load_task_metrics(base)
+        metrics, errs = load_task_metrics(base, today=result["today"])
         result["task_metrics"] = metrics
         result["errors"].extend(errs)
     except Exception as e:  # pragma: no cover - defensive

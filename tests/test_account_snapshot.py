@@ -785,3 +785,19 @@ def test_hm_stock_not_pushed_reaches_the_overview_check_and_kpi_note():
     card = [c for c in ui.kpi_cards(_build(hm_last_run=_hm_run(pushed=False)))
             if c["key"] == "stock_up_to_date"][0]
     assert "H&M: H&M stock not pushed in the latest run" in card["note"]
+
+
+# --- task #401: the rolling job's decisions carry their own "at" -------------------------------------------
+
+def test_hm_stock_up_to_date_counts_only_decisions_from_the_last_24h():
+    hm = {"date": _ago(minutes=20), "apply": True, "pushed": True, "job": "hm_rolling",
+          "decisions": {"HM-0821677001": {"stock": 2, "why": "in_stock", "at": _ago(hours=23),
+                                          "via": "category_page"}}}
+    s = _build(hm_last_run=hm)
+    assert s["brands"]["H&M"]["stock_up_to_date"] == 1
+    old = dict(hm, decisions={"HM-0821677001": {"stock": 2, "why": "in_stock", "at": _ago(hours=30)}})
+    s = _build(hm_last_run=old)
+    assert s["brands"]["H&M"]["stock_up_to_date"] == 0             # checked 30 h ago: not in the 24 h
+    assert s["up_to_date"]["runs"]["stock_hm"]["fresh"] is True    # the file itself is fresh
+    # a file without "at" (the 02:00 job) keeps the old rule: every decision of a fresh file counts
+    assert _build()["brands"]["H&M"]["stock_up_to_date"] == 1

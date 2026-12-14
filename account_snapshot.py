@@ -70,6 +70,11 @@ the app.
              H&M offers. Only when that run pushed: "pushed" false (ABORT
              or dry run) -> 0 with a note ("H&M stock not pushed in the
              latest run"); a file without the key keeps the count.
+             Task #401: the H&M rolling job (every 30 min, each product at
+             least once every 72 h) merges its decisions into the file, each
+             with its own "at": when any decision carries "at", only decisions
+             whose "at" is within the 24h count (about a third or more of the
+             H&M offers instead of all); otherwise unchanged.
   M&S price: newest price_update_history line whose finished_at is within 24h
              and that has an M&S count -> min(count, M&S live). The count is
              by_brand["M&S"]["pushed_ok"] when the line has by_brand (a line
@@ -496,9 +501,13 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
             n = 0
         elif live_by_brand is not None:
             n = 0
+            # task #401: the rolling job's decisions carry their own "at": count only the last 24h's
+            per_decision = any(isinstance(d, dict) and d.get("at") for d in decisions.values())
             for oid in live_by_brand["H&M"]:
                 d = decisions.get(oid)
                 if isinstance(d, dict) and _is_number(d.get("stock")):
+                    if per_decision and not is_up_to_date(d.get("at"), now):
+                        continue
                     n += 1
         brands["H&M"]["stock_up_to_date"] = n
         runs["stock_hm"] = {"date": when if isinstance(when, str) else None, "fresh": fresh, "ok": n,

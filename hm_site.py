@@ -40,6 +40,21 @@ browser. A product page answering 403: when the session had read MIN_SESSION_REA
 interval shrinks to max(10, int(good x SESSION_BUDGET_SHARE)); then one new session and one retry of that
 product. Still 403 -> HMBlocked; PRODUCT_403_STOP (3) such products in a row set product_pages_blocked and
 every later product() raises HMBlocked without a request. listing(), open_home() and __enter__ are as before.
+
+The H&M rolling stock job (task #401, hm_rolling_stock.py, every 30 min around the clock) must never pop up
+over the owner's work: HMBrowser(hidden=True) starts Chrome minimized without taking focus (STARTUPINFO
+STARTF_USESHOWWINDOW + SW_SHOWMINNOACTIVE, plus --disable-backgrounding-occluded-windows
+--disable-renderer-backgrounding --disable-background-timer-throttling so a minimized window still reads at
+full speed) and, after the CDP connect, minimizes the window once more (Browser.getWindowForTarget +
+Browser.setWindowBounds windowState "minimized", minimize_window(), never raises). window="offscreen" puts
+it at -32000,-32000 instead (SW_SHOWNOACTIVATE). Nothing here ever calls bring_to_front. hidden=False (the
+03:00 new-products job, improve_content_hm, hm_inventory) keeps its exact Chrome command line
+(chrome_launch()). HMBrowser(fresh_start=True) clears the H&M session (refresh_hm_stock.reset_hm_session:
+cookies and www2.hm.com storage) before the warm-up home page, so every rolling run starts a new H&M
+session. read_stock(pn, arts) reads one product's stock with refresh_hm_stock.read_product() in the current
+session under product()'s rules (renewal every renew_every pages, a "page 403" -> _learn_allowance, one new
+session and one retry, PRODUCT_403_STOP -> product_pages_blocked) and never raises: a blocked browser
+answers {"error": PRODUCT_PAGES_BLOCKED_ERROR} without a request.
 """
 import json
 import subprocess
@@ -47,7 +62,8 @@ import time
 import urllib.request
 
 from refresh_hm_stock import (CHROME, HM_HOME, MIN_SESSION_READS, PORT, PROFILE, SESSION_BUDGET_SHARE,
-                              SESSION_RENEW_WAIT_MS, fresh_session, one_line, reset_hm_session)
+                              SESSION_RENEW_WAIT_MS, fresh_session, is_hard_block, one_line, read_product,
+                              reset_hm_session)
 
 PAUSE = 0.8
 HOME_WAIT_MS = 4000   # wait on the home page after the warm-up load
@@ -55,6 +71,59 @@ HOME_WAIT_MS = 4000   # wait on the home page after the warm-up load
 RENEW_EVERY = 30        # product pages per H&M session, then a new session (shrinks once a 403 shows less)
 MAX_RENEWALS = 20       # new sessions per browser (one run)
 PRODUCT_403_STOP = 3    # products in a row still 403 right after a new session -> no more product pages
+PRODUCT_PAGES_BLOCKED_ERROR = "not read: H&M product pages blocked (403)"   # read_stock() once blocked
+
+# Task #401: a hidden Chrome for the every-30-min rolling stock job.
+WINDOWS = ("minimized", "offscreen")
+SW_SHOWNOACTIVATE = 4      # shown, not activated (offscreen)
+SW_SHOWMINNOACTIVE = 7     # minimized, not activated
+STARTF_USESHOWWINDOW = 0x00000001
+HIDDEN_FLAGS = ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+                "--disable-background-timer-throttling"]
+OFFSCREEN_POSITION = "--window-position=-32000,-32000"
+
+
+def chrome_launch(hidden=False, window="minimized"):
+    """(args, Popen kwargs) of the H&M Chrome. hidden=False: exactly the command line the H&M jobs always
+    used (no kwargs). hidden=True: the same profile and port, HIDDEN_FLAGS, and a STARTUPINFO that shows the
+    window minimized without activating it (window "minimized", SW_SHOWMINNOACTIVE) or off the screen
+    without activating it (window "offscreen", SW_SHOWNOACTIVATE + OFFSCREEN_POSITION)."""
+    base = [CHROME, f"--remote-debugging-port={PORT}", f"--user-data-dir={PROFILE}",
+            "--no-first-run", "--no-default-browser-check"]
+    if not hidden:
+        return base + ["--window-size=1100,800", "--window-position=40,40", "about:blank"], {}
+    offscreen = window == "offscreen"
+    args = base + HIDDEN_FLAGS + ["--window-size=1100,800",
+                                  OFFSCREEN_POSITION if offscreen else "--window-position=40,40", "about:blank"]
+    kwargs = {}
+    info_cls = getattr(subprocess, "STARTUPINFO", None)
+    if info_cls is not None:
+        info = info_cls()
+        info.dwFlags |= STARTF_USESHOWWINDOW
+        info.wShowWindow = SW_SHOWNOACTIVATE if offscreen else SW_SHOWMINNOACTIVE
+        kwargs["startupinfo"] = info
+    return args, kwargs
+
+
+def minimize_window(page, log=print):
+    """Minimizes the Chrome window of `page` over CDP (Browser.getWindowForTarget, then
+    Browser.setWindowBounds windowState "minimized"). -> True when done. Never raises (a failure is one
+    log line)."""
+    cdp = None
+    try:
+        cdp = page.context.new_cdp_session(page)
+        win = cdp.send("Browser.getWindowForTarget")
+        cdp.send("Browser.setWindowBounds", {"windowId": win["windowId"], "bounds": {"windowState": "minimized"}})
+        return True
+    except Exception as e:
+        log(f"  H&M: could not minimize the Chrome window: {type(e).__name__}: {one_line(e)}")
+        return False
+    finally:
+        if cdp is not None:
+            try:
+                cdp.detach()
+            except Exception:
+                pass
 
 JS_FETCH_NEXT = """async (u) => {
   const c = new AbortController(); setTimeout(() => c.abort(), 30000);
@@ -120,10 +189,14 @@ def open_home(page, log=print):
 
 
 class HMBrowser:
-    def __init__(self, pause=PAUSE, lock_wait_s=None, log=print):
+    def __init__(self, pause=PAUSE, lock_wait_s=None, log=print, hidden=False, window="minimized",
+                 fresh_start=False):
         self.pause = pause
         self.lock_wait_s = lock_wait_s   # None = hm_chrome_lock.WAIT_S (task #369: run_new_products bounds it)
         self.log = log                   # product()'s session lines (task #372)
+        self.hidden = bool(hidden)       # task #401: Chrome minimized / off screen, never activated
+        self.window = window if window in WINDOWS else "minimized"
+        self.fresh_start = bool(fresh_start)   # task #401: a new H&M session before the warm-up
         self._proc = self._pw = self._browser = self.page = None
         self.home_state = None   # open_home()'s / fresh_session()'s / renew_session()'s last home-page state
         # task #372: the current H&M session's product pages (requested / read fine) and its allowance
@@ -142,9 +215,7 @@ class HMBrowser:
         # ChromeBusy (waited too long) propagates; run_new_products reports it like any H&M failure.
         hm_chrome_lock.acquire("hm_site.HMBrowser", wait_s=self.lock_wait_s or hm_chrome_lock.WAIT_S)
         self._locked = True
-        self._proc = subprocess.Popen([CHROME, f"--remote-debugging-port={PORT}", f"--user-data-dir={PROFILE}",
-                                       "--no-first-run", "--no-default-browser-check", "--window-size=1100,800",
-                                       "--window-position=40,40", "about:blank"])
+        self._start_chrome()
         for _ in range(60):
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/version", timeout=2).close()
@@ -155,12 +226,22 @@ class HMBrowser:
             self._pw = sync_playwright().start()
             self._browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}")
             self.page = self._browser.contexts[0].pages[0]
+            if self.hidden and self.window == "minimized":
+                minimize_window(self.page, log=self.log)   # task #401: in case Chrome ignored the show state
+            if self.fresh_start:
+                reset_hm_session(self.page, log=self.log)  # task #401: every rolling run a new H&M session
             # one fresh session if the home page is blocked (task #341); kept for the caller (task #367)
             self.home_state = open_home(self.page)
         except BaseException:
             self.__exit__(None, None, None)
             raise
         return self
+
+    def _start_chrome(self, popen=None):
+        """Starts the H&M Chrome (chrome_launch(): hidden=False keeps the jobs' exact command line)."""
+        args, kwargs = chrome_launch(self.hidden, self.window)
+        self._proc = (popen or subprocess.Popen)(args, **kwargs)
+        return self._proc
 
     def __exit__(self, *exc):
         for step in (lambda: self._browser and self._browser.close(), lambda: self._pw and self._pw.stop()):
@@ -302,6 +383,44 @@ class HMBrowser:
         """One product-page read in the current session (counted in session_pages)."""
         self.session_pages += 1
         return self._next(url)
+
+    def read_stock(self, pn, arts, sleep=time.sleep):
+        """One H&M product's stock (task #401: the rolling stock job): refresh_hm_stock.read_product(pn, arts)
+        in the current session -> its result ({"sizes", "prices", "avail", "few"} (+ "gone"), or {"error"}).
+        product()'s rules (task #372): a new H&M session every renew_every product pages (at most
+        MAX_RENEWALS); a "page 403" -> _learn_allowance(), one new session and one retry (no renewal left: no
+        retry); still 403 counts toward PRODUCT_403_STOP, which sets product_pages_blocked; from then on it
+        answers {"error": PRODUCT_PAGES_BLOCKED_ERROR} without a request. A good read (gone included) resets
+        the 403 run. Pauses self.pause after each read. Never raises."""
+        if self.product_pages_blocked:
+            return {"error": PRODUCT_PAGES_BLOCKED_ERROR}
+        try:
+            if self.session_pages >= self.renew_every and self.renewals < MAX_RENEWALS:
+                self.renew_session()
+            res = self._stock_page(pn, arts, sleep)
+            if is_hard_block(res):
+                self._learn_allowance()
+                if self.renewals >= MAX_RENEWALS:      # no new session left: this product counts as blocked
+                    self._product_blocked(renewed=False)
+                    return res
+                self.renew_session()
+                res = self._stock_page(pn, arts, sleep)
+                if is_hard_block(res):
+                    self._product_blocked(renewed=True)
+                    return res
+            if "error" not in res:
+                self.blocked_in_row = 0
+                self.session_good += 1
+            return res
+        except Exception as e:  # read_product never raises; this guards the session steps
+            return {"error": f"{type(e).__name__}: {one_line(e)}"}
+
+    def _stock_page(self, pn, arts, sleep):
+        """One read_product() in the current session (counted in session_pages), then the pause."""
+        self.session_pages += 1
+        res = read_product(self.page, pn, list(arts), sleep=sleep)
+        sleep(self.pause)
+        return res if isinstance(res, dict) else {"error": "no result"}
 
     def _learn_allowance(self):
         """A 403 after MIN_SESSION_READS+ good product pages in this session: H&M's allowance is about

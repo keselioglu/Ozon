@@ -6,6 +6,24 @@ How this works: add new tasks under **Todo**. When we start one, it moves to **I
 
 ## Todo
 
+- **Owner actions (task #401: H&M stock every 30 min, every product within 72 h, nothing on screen).** In
+  C:\Git\mands-product-crawl, from a normal prompt (no administrator):
+  1. `python install_hm_rolling_task.py` (the dry-run day): registers OzonSales_HMRollingStock every 30 min, 24 h,
+     hidden (pythonw.exe -> hidden_launch.pyw -> run_hm_rolling_stock.bat dryrun). It reads and records
+     (`stock_dry_run` in the products list, H&M cost rows) and pushes nothing; the 02:00 job still pushes.
+     Check: `schtasks /query /tn OzonSales_HMRollingStock`.
+  2. Next day, after `python hm_rolling_stock.py --day-summary` shows the coverage (most products checked via
+     category page, few not read) and the cross-check (same stock for most offers):
+     `python install_hm_rolling_task.py --go-live`. It re-registers the task with apply and disables
+     OzonSales_DailyHMStockUpdate (02:00). Undo: `schtasks /change /tn OzonSales_DailyHMStockUpdate /enable` and
+     `python install_hm_rolling_task.py` (back to dry-run mode); `schtasks /delete /tn OzonSales_HMRollingStock /f`.
+  3. Close #371 once live.
+  Until step 1, `job-hm-rolling` / `hm-rolling-stock` fail (expected, as with #351); `job-hm-stock` /
+  `log-hm-stock` are disabled from the merge and the resume helper no longer restarts a blocked 02:00 run.
+  If H&M blocks a minimized Chrome more, set `"chrome_window": "offscreen"` for H&M stock in
+  `product_register_settings.json`. Note: H&M page facts (task #397) are refreshed only by product-page reads; a
+  product always seen on category pages keeps its facts for 30 days, then (facts dropped) it gets a product page at
+  its next due, within 72 h, which saves them again.
 - **Owner action (task #352):** Run apply_windows_update_policy.bat as administrator once (right-click →
   Run as administrator). Windows Update then never restarts the PC while you're logged on (2026-12-09 03:59
   restart killed the 03:00 new-products run). The `windows-update-restart` health check fails until then.

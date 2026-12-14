@@ -46,7 +46,17 @@ Who rebuilds it: the 01:00 M&S job (refresh_live_stock.py), run_hm_stock_update.
 needs_rebuild() sees an input file modified after built_at) and the CLI.
 
 Settings: DEFAULT_SETTINGS deep-merged with the optional product_register_settings.json (gitignored; an
-invalid file gives the defaults). Per brand: stock = {mode, cycle_hours, overdue_grace_hours, nightly_at}.
+invalid file gives the defaults). Per brand: stock = {mode, cycle_hours, overdue_grace_hours, nightly_at}; H&M
+(task #401) is "rolling" every 72 h with the rolling job's run_interval_minutes, listing_pass_hours,
+max_product_pages_per_run, run_max_minutes and chrome_window.
+
+The H&M rolling stock job (task #401, hm_rolling_stock.py, every 30 min) keeps the H&M rows itself, under
+the same lock (update()): sync_hm_offers() sets the rows from its own /v3/product/list read (live_sources
+["H&M"] = hm_rolling_stock.py; build() keeps that list while it is newer than every file, so an older
+catalog_live_offer_ids.json never brings archived offers back) and it writes checks["stock"] (job / scheduled_by
+"hm_rolling", via category_page | product_page, next_due from hm_rolling_schedule.py; a dry run writes
+checks["stock_dry_run"]). Its hm_stock_last_run.json ("job": "hm_rolling", every decision with its own "at")
+is imported per decision time (import_hm_rolling_checks), only where newer than the row's check.
 
     python product_register.py            # rebuild and save; prints "Products list: M&S N products (+a, -b), ..."
     python product_register.py --dry-run  # print only, write nothing
@@ -107,10 +117,25 @@ HM_GONE_WHYS = ("product_gone", "colour_gone")
 DETAIL_MAX = 200
 
 MODES = ("nightly", "rolling")
+CHROME_WINDOWS = ("minimized", "offscreen")
+# Task #401: H&M stock is checked around the clock by hm_rolling_stock.py (OzonSales_HMRollingStock, every
+# run_interval_minutes): each run reads its share of the H&M category pages (all of them every
+# listing_pass_hours) and at most max_product_pages_per_run product pages for products still unseen at their
+# deadline, within run_max_minutes; every product at least once every cycle_hours. nightly_at stays for a
+# switch back to the nightly mode. M&S stays on the 01:00 job.
 DEFAULT_SETTINGS = {
     "M&S": {"stock": {"mode": "nightly", "cycle_hours": 24, "overdue_grace_hours": 6, "nightly_at": "01:00"}},
-    "H&M": {"stock": {"mode": "nightly", "cycle_hours": 24, "overdue_grace_hours": 6, "nightly_at": "02:00"}},
+    "H&M": {"stock": {"mode": "rolling", "cycle_hours": 72, "overdue_grace_hours": 2, "nightly_at": "02:00",
+                      "run_interval_minutes": 30, "listing_pass_hours": 24, "max_product_pages_per_run": 20,
+                      "run_max_minutes": 20, "chrome_window": "minimized"}},
 }
+# Positive numbers a brand's stock settings may carry (the rolling job's); checked only when present.
+ROLLING_NUMBERS = ("run_interval_minutes", "listing_pass_hours", "run_max_minutes")
+# The H&M rolling job (task #401): its checks' job / scheduled_by, and the live-list source it records in
+# live_sources["H&M"] (its own /v3/product/list read, kept by build() while it is the newest list).
+ROLLING_JOB = "hm_rolling"
+ROLLING_LIVE_SOURCE = "hm_rolling_stock.py"
+JOB_LIVE_SOURCES = (ROLLING_LIVE_SOURCE,)
 
 
 # --- small helpers ----------------------------------------------------------------------------------------
@@ -236,6 +261,17 @@ def settings_problems(cfg):
             problems.append(f"{brand}: overdue_grace_hours must be 0 or more")
         if _hhmm(stock.get("nightly_at")) is None:
             problems.append(f"{brand}: nightly_at must be HH:MM")
+        for name in ROLLING_NUMBERS:
+            if name in stock:
+                value = _number(stock.get(name))
+                if value is None or value <= 0:
+                    problems.append(f"{brand}: {name} must be a number above 0")
+        if "max_product_pages_per_run" in stock:
+            pages = stock.get("max_product_pages_per_run")
+            if isinstance(pages, bool) or not isinstance(pages, int) or pages < 0:
+                problems.append(f"{brand}: max_product_pages_per_run must be a whole number, 0 or more")
+        if "chrome_window" in stock and stock.get("chrome_window") not in CHROME_WINDOWS:
+            problems.append(f"{brand}: chrome_window must be one of {', '.join(CHROME_WINDOWS)}")
     return problems
 
 
@@ -278,6 +314,17 @@ def cycle_hours(brand, cfg=None, check="stock"):
         return value if value and value > 0 else 24
     except Exception:
         return 24
+
+
+def stock_setting(brand, name, cfg=None, default=None):
+    """One value of the brand's stock settings (e.g. "run_interval_minutes"), else `default`. cfg None =
+    settings() (reads the settings file). Never raises."""
+    try:
+        cfg = settings() if cfg is None else cfg
+        value = _section(brand_settings(brand, cfg)).get(name)
+        return default if value is None else value
+    except Exception:
+        return default
 
 
 def next_nightly(after, hhmm):
@@ -773,6 +820,8 @@ def import_hm_checks(products, hm, cfg, repo=HERE):
         return 0, None
     if hm.get("pushed") is False:
         return 0, f"{HM_LAST_RUN_FILE}: latest H&M run not pushed (aborted or dry run) - not imported"
+    if is_rolling_detail(hm):
+        return import_hm_rolling_checks(products, hm, cfg), None
     file_dt = parse_time(hm.get("date"))
     if file_dt is None:
         return 0, f"{HM_LAST_RUN_FILE}: no date - not imported"
@@ -827,6 +876,68 @@ def import_hm_checks(products, hm, cfg, repo=HERE):
         _store_stock_check(row, bcfg, HM_JOB, last_at, result, pushed, ozon, detail)
         n += 1
     return n, None
+
+
+def is_rolling_detail(hm):
+    """True for an hm_stock_last_run.json written by the H&M rolling job (task #401): its "job" marker, or
+    decisions that carry their own "at" (the rolling job merges every run's decisions into the file)."""
+    try:
+        if hm.get("job") == ROLLING_JOB:
+            return True
+        return any(isinstance(d, dict) and d.get("at") for d in (hm.get("decisions") or {}).values())
+    except Exception:
+        return False
+
+
+def _hm_result(whys):
+    """An H&M article's check result from its offers' decision reasons (Counter)."""
+    if whys.get("in_stock"):
+        return "in_stock"
+    if whys.get("few_left"):
+        return "few_left"
+    if whys and all(w in HM_GONE_WHYS for w in whys):
+        return "gone"
+    return "sold_out"
+
+
+def import_hm_rolling_checks(products, hm, cfg):
+    """The rolling job's hm_stock_last_run.json (task #401): each decision carries its own "at" / "via", so
+    an article's check is its newest decision time (only when newer than the row's check: the rolling job
+    records its checks in the list itself, this only catches a run whose list update failed). Never marks an
+    article not_readable or size_not_matched (read_failed_products are the products not read in the last
+    run, which stay due); next_due = last_at + cycle. Only the rolling job's own decisions count (a "via" of
+    category_page / product_page): the 02:00 job's decisions the rolling job carries over in the file only got
+    the old file's date as "at" (for the Overview's 24 h count), were already imported by the nightly path,
+    and importing them would replace the run windows the rolling job planned. -> rows imported."""
+    bcfg = brand_settings("H&M", cfg)
+    by_art = {}
+    for oid, d in hm["decisions"].items():
+        if not isinstance(d, dict) or d.get("via") not in VIA:
+            continue
+        art = hm_article(oid)
+        at = parse_time(d.get("at"))
+        if art and at is not None:
+            by_art.setdefault(art, []).append((at, oid, d))
+    n = 0
+    for key, row in products.items():
+        if row.get("brand") != "H&M" or not key.startswith("H&M:") or key.startswith("H&M:offer:"):
+            continue
+        decs = by_art.get(row.get("code")) or []
+        if not decs:
+            continue
+        last_at = max(at for at, _, _ in decs)
+        if not _newer(row, last_at):
+            continue
+        newest = [(oid, d) for at, oid, d in decs if at == last_at]
+        whys = Counter(d.get("why") for _, d in newest)
+        ozon = _row_ozon_stock(row, set(row.get("offers") or ()) | {o for o, _ in newest})
+        ozon.update({o: d.get("stock") for o, d in newest if _number(d.get("stock")) is not None})
+        via = newest[0][1]["via"]
+        _store_stock_check(row, bcfg, ROLLING_JOB, last_at, _hm_result(whys), True, ozon,
+                           ", ".join(f"{k} {v}" for k, v in sorted(whys.items())))
+        row["checks"]["stock"].update(via=via, scheduled_by=ROLLING_JOB)
+        n += 1
+    return n
 
 
 # --- rebuild ------------------------------------------------------------------------------------------------
@@ -892,6 +1003,12 @@ def build(old, now, repo=HERE, cfg=None):
     for brand in BRANDS:
         chosen = _choose_live(lists.get(brand) or [])
         old_keys = {k for k, r in old_products.items() if r.get("brand") == brand}
+        own = live_sources.get(brand) if isinstance(live_sources.get(brand), dict) else {}
+        own_built = parse_time(own.get("built")) if own.get("source") in JOB_LIVE_SOURCES else None
+        if own_built is not None and (chosen is None or own_built > chosen[0]):
+            # task #401: a job's own live list (the H&M rolling job reads /v3/product/list every 30 min) is
+            # newer than every file: keep the rows' offers, so an older file never brings archived offers back
+            chosen = (own_built, own.get("source"), {o for k in old_keys for o in old_products[k].get("offers") or ()})
         if chosen is None:
             offers = set()
             for k in old_keys:
@@ -950,6 +1067,60 @@ def build(old, now, repo=HERE, cfg=None):
     reg = {"version": VERSION, "built_at": iso(now), "live_sources": live_sources,
            "products": dict(sorted(products.items()))}
     return reg, stats
+
+
+def sync_hm_offers(reg, offer_ids, now, source=ROLLING_LIVE_SOURCE, repo=HERE):
+    """The H&M rows from a job's own live list (task #401: the rolling job's created H&M offers from
+    /v3/product/list): rows for new articles join (first_seen = now; name / category from hm_inventory.json
+    when known, the next full rebuild fills the rest), rows with no live offer leave, every row's offers are
+    set; live_sources["H&M"] = {source, built: now} (build() keeps it while it is the newest list).
+    -> (joined, left). Never raises (an error -> (0, 0), the register unchanged)."""
+    try:
+        now = _now(now)
+        products = reg["products"]
+        grouped = {}
+        for oid in sorted(set(offer_ids or ())):
+            if brand_of(oid) == "H&M":
+                grouped.setdefault(_key_for(oid, "H&M", None), []).append(oid)
+        old_keys = {k for k, r in products.items() if isinstance(r, dict) and r.get("brand") == "H&M"}
+        new_keys = set(grouped) - old_keys
+        titles = read_hm_titles(repo) if new_keys else {}
+        for key, oids in grouped.items():
+            row = products.get(key)
+            if not isinstance(row, dict):
+                art = hm_article(oids[0])
+                code = art or offer_stem(oids[0])
+                name, label = titles.get(code, (None, None))
+                row = products[key] = {"brand": "H&M", "code": code, "group": art[:7] if art else code,
+                                       "name": name, "category": label, "url": hm_product_url(art) if art else None,
+                                       "offers": [], "first_seen": iso(now), "cost": None, "checks": {}}
+            row["offers"] = sorted(oids)
+        for key in old_keys - set(grouped):
+            products.pop(key, None)
+        reg["products"] = dict(sorted(products.items()))
+        reg.setdefault("live_sources", {})["H&M"] = {"source": source, "built": iso(now)}
+        return len(new_keys), len(old_keys - set(grouped))
+    except Exception:
+        return 0, 0
+
+
+def update(fn, repo=HERE, wait_s=LOCK_WAIT_S, path=None):
+    """Read-modify-write of the products list under its lock (task #401: the H&M rolling job): loads the
+    list (a missing or corrupt one is first built from the local files), calls fn(register), writes it
+    atomically. -> (fn's result, None) or (None, the error text). Never raises."""
+    target = path or _path(repo, REGISTER_FILE)
+    try:
+        with _Locked(repo, wait_s):
+            reg, status = load_with_status(repo, target)
+            if reg is None:
+                reg, _stats = build(None, datetime.now(), repo, settings(repo))
+            result = fn(reg)
+            _write_atomic(target, reg)
+        return result, None
+    except hm_chrome_lock.ChromeBusy:
+        return None, f"{LOCK_FILE} is held by another job (waited {int(wait_s)} s)"
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
 
 
 def _fill_names(products, products_csv, hm_titles):

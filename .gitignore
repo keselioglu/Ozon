@@ -102,3 +102,9 @@ product_register.lock
 product_register_settings.json
 ms_stock_last_run.json
 ms_stock_last_run.json.tmp
+# hm_rolling_stock.py (task #401): the category-page cursor, the run lock and the daily log
+# (its history hm_rolling_stock_history.jsonl is covered by *.jsonl)
+hm_rolling_state.json
+hm_rolling_state.json.tmp
+hm_rolling.lock
+hm_rolling_stock_*.log

@@ -23,7 +23,7 @@ campaign endpoint's own stock field.
 """
 import json
 import re
-from datetime import date
+from datetime import date, datetime
 
 import requests
 
@@ -95,6 +95,49 @@ def load_hm_costs(path=HM_PRICE_HISTORY_FILE):
     except FileNotFoundError:
         pass
     return costs
+
+
+def hm_cost_time(entry):
+    """When one hm_price_history.jsonl row was captured: its "at" (local ISO time, written by the H&M
+    rolling stock job since task #401), else 00:00 local of its "date"; None when neither parses."""
+    at = entry.get("at")
+    if isinstance(at, str) and at.strip():
+        try:
+            t = datetime.fromisoformat(at.strip().replace("Z", "+00:00"))
+            return t.astimezone().replace(tzinfo=None) if t.tzinfo else t
+        except ValueError:
+            pass
+    day = entry.get("date")
+    if isinstance(day, str):
+        try:
+            return datetime.fromisoformat(day.strip()[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def hm_cost_times(path=HM_PRICE_HISTORY_FILE):
+    """offer_id -> datetime of its newest H&M cost row (hm_cost_time: "at", else 00:00 of "date"), task #401:
+    the 05:00 price job uses a cost no older than the H&M stock cycle + 12 h. Missing file -> {}; a bad line
+    is skipped; never raises."""
+    times = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    oid = entry["offer_id"]
+                    t = hm_cost_time(entry)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                if isinstance(oid, str) and t is not None and (oid not in times or t > times[oid]):
+                    times[oid] = t
+    except OSError:
+        pass
+    return times
 
 
 def todays_hm_cost_offer_ids(path=HM_PRICE_HISTORY_FILE, today=None):

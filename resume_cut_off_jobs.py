@@ -36,7 +36,8 @@ stock run after 300-400 of ~980 products; it printed "ABORT: ..." (more than 20%
 and pushed nothing, so the Overview showed H&M stock and price 0, although H&M was readable again
 about 40 min later. job_log_state() (read_states() and the look before a later start use it; plain
 log_state() and wait_for_finish() are unchanged) gives a job in RETRY_WHEN_BLOCKED
-(OzonSales_DailyHMStockUpdate) the state
+(OzonSales_DailyHMStockUpdate until task #401; empty since then: the 02:00 H&M stock job is retired, H&M
+stock is checked every 30 min by OzonSales_HMRollingStock and it is no longer in JOBS) the state
        blocked   the last non-blank line is the .bat's "Finished with exit code 2" and a line starting
                  "ABORT:" comes after the last .bat start line ("[...] Starting ..."); ended_at is the
                  end line's H:MM:SS ("03:28:35"), None when it can't be read.
@@ -83,9 +84,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # (scheduled task, today's log name) in schedule order; the same task / glob pairs as the `log`
 # checks in health_checks.json (a test keeps them in step).
+# Task #401: OzonSales_DailyHMStockUpdate (02:00) is retired (disabled at go-live): H&M stock is checked every
+# 30 min by OzonSales_HMRollingStock, whose next run simply follows a cut-off one, so it is not resumed here.
 JOBS = (
     ("OzonSales_DailyStockUpdate", "refresh_live_stock_daily_{date}.log"),
-    ("OzonSales_DailyHMStockUpdate", "hm_stock_daily_{date}.log"),
     ("OzonSales_DailyNewProducts", "new_products_daily_{date}.log"),
     ("OzonSales_DailyPriceUpdate", "price_update_daily_{date}.log"),
     ("OzonSales_DailyFixProductErrors", "fix_product_errors_daily_{date}.log"),
@@ -126,7 +128,8 @@ END_LINE_RE = re.compile(
 
 # A blocked H&M stock run (task #375): the .bat's end line with its time and exit code, the .bat's own
 # start line ("[11/12/2026  2:00:01,96] Starting H&M stock refresh") and the Python ABORT line.
-RETRY_WHEN_BLOCKED = frozenset({"OzonSales_DailyHMStockUpdate"})
+# Task #401: empty since the 02:00 H&M stock job is retired (the logic stays; its tests set the task again).
+RETRY_WHEN_BLOCKED = frozenset()
 BLOCKED_EXIT_CODE = 2
 BLOCKED_RETRY_GAP_MIN = 15     # minutes after the blocked run ended before it is started again
 ABORT_PREFIX = "ABORT:"

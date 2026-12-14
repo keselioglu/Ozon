@@ -58,6 +58,11 @@ def keys(rows):
     return [r["key"] for r in rows]
 
 
+# The fixture's H&M rows carry the nightly 02:00 job's checks; H&M is rolling (72 h) by default since task #401.
+NIGHTLY = pr.deep_merge(pr.DEFAULT_SETTINGS, {"H&M": {"stock": {"mode": "nightly", "cycle_hours": 24,
+                                                                "overdue_grace_hours": 6}}})
+
+
 def test_products_tab_is_registered_after_new_product_adding():
     assert ui.TAB_PRODUCTS == "Products"
     assert "Products" in ui.TAB_NAMES
@@ -77,7 +82,7 @@ def test_summary_counts_per_brand():
                                "never_checked", "cycle_hours", "mode", "nightly_at")} == {
         "products": 3, "groups": 3, "offers": 5, "checked_24h": 1, "within_cycle": 1, "overdue": 1,
         "never_checked": 1, "cycle_hours": 24, "mode": "nightly", "nightly_at": "01:00"}
-    hm = ui.products_summary(REG, "H&M", NOW)
+    hm = ui.products_summary(REG, "H&M", NOW, NIGHTLY)
     assert (hm["products"], hm["groups"], hm["checked_24h"], hm["within_cycle"], hm["overdue"]) == (3, 2, 2, 2, 1)
     assert ui.summary_text(hm) == ("H&M: 3 products (2 H&M products) · checked in the last 24 h 2 · "
                                    "within the cycle (24 h) 2 · overdue 1 · nightly 02:00")
@@ -86,6 +91,14 @@ def test_summary_counts_per_brand():
     big = dict(hm, products=1795, groups=1107, checked_24h=1795, within_cycle=1795, overdue=0)
     assert ui.summary_text(big) == ("H&M: 1,795 products (1,107 H&M products) · checked in the last 24 h 1,795 · "
                                     "within the cycle (24 h) 1,795 · overdue 0 · nightly 02:00")
+
+
+def test_summary_with_the_rolling_default():
+    """Task #401: H&M is checked around the clock, every product within 72 h (2 h grace)."""
+    hm = ui.products_summary(REG, "H&M", NOW)
+    assert (hm["cycle_hours"], hm["mode"], hm["checked_24h"], hm["within_cycle"], hm["overdue"]) == (72, "rolling", 2, 2, 1)
+    assert ui.summary_text(hm) == ("H&M: 3 products (2 H&M products) · checked in the last 24 h 2 · "
+                                   "within the cycle (72 h) 2 · overdue 1 · rolling, every 72 h")
 
 
 def test_summary_follows_the_settings():
@@ -114,15 +127,17 @@ def test_search_over_code_name_and_offer_id():
 
 
 def test_overdue_only_and_the_overdue_flag():
-    rows = ui.products_rows(REG, overdue_only=True, now=NOW)
+    rows = ui.products_rows(REG, overdue_only=True, now=NOW, cfg=NIGHTLY)
     assert keys(rows) == ["H&M:7654321001", "M&S:https://ms/u2"]       # never checked since 12-10 / due 12-13
     assert all(r["overdue"] for r in rows)
-    assert not any(r["overdue"] for r in ui.products_rows(REG, now=NOW) if r["key"] not in keys(rows))
+    assert not any(r["overdue"] for r in ui.products_rows(REG, now=NOW, cfg=NIGHTLY) if r["key"] not in keys(rows))
     assert keys(ui.products_rows(REG, "M&S", overdue_only=True, now=NOW)) == ["M&S:https://ms/u2"]
+    # task #401 default (H&M rolling, 72 h): the never-checked H&M row is due 72 h after first_seen, still overdue
+    assert keys(ui.products_rows(REG, overdue_only=True, now=NOW)) == ["M&S:https://ms/u2", "H&M:7654321001"]
 
 
 def test_sorts():
-    assert keys(ui.products_rows(REG, sort="next_due", now=NOW)) == [
+    assert keys(ui.products_rows(REG, sort="next_due", now=NOW, cfg=NIGHTLY)) == [
         "H&M:7654321001", "M&S:https://ms/u2", "M&S:https://ms/u1", "H&M:1234567001", "H&M:1234567002",
         "M&S:offer:MS-T003-RED"]
     assert keys(ui.products_rows(REG, sort="last_check", now=NOW)) == [

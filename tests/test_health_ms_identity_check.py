@@ -183,11 +183,16 @@ def test_health_check_entry():
 
 def test_other_checks_unchanged():
     by_id = {c["id"]: c for c in _checks()}
-    for cid in ("unit-tests", "job-ms-stock", "log-ms-stock", "job-hm-stock", "log-hm-stock",
-                "job-new-products", "log-new-products", "job-price", "log-price", "job-fix-errors",
-                "log-fix-errors", "job-content", "log-content"):
+    for cid in ("unit-tests", "job-ms-stock", "log-ms-stock", "job-new-products", "log-new-products",
+                "job-price", "log-price", "job-fix-errors", "log-fix-errors", "job-content", "log-content",
+                "job-hm-rolling", "hm-rolling-stock"):
         assert cid in by_id, cid
         assert by_id[cid].get("enabled", True) is not False, cid
+    # task #401: the 02:00 H&M stock burst is retired; its checks are disabled with a reason and replaced by
+    # job-hm-rolling / hm-rolling-stock (the every-30-min OzonSales_HMRollingStock)
+    for cid in ("job-hm-stock", "log-hm-stock"):
+        assert by_id[cid].get("enabled") is False, cid
+        assert "OzonSales_HMRollingStock" in by_id[cid]["disabled_reason"], cid
     # overview: disabled by the owner 2026-12-11 (opened a UAT task almost daily); re-enable only if the owner asks
     assert "overview" in by_id
     overview = by_id["overview"]

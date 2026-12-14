@@ -306,9 +306,12 @@ def test_abort_threshold_and_health_checks_unchanged():
     checks = json.loads((ROOT / "health_checks.json").read_text(encoding="utf-8"))
     checks = checks.get("checks", checks) if isinstance(checks, dict) else checks
     by_id = {c["id"]: c for c in checks}
-    assert by_id["log-hm-stock"].get("enabled", True) is not False
     assert by_id["log-hm-stock"]["must_match"] == ["^Done\\.", "Finished with exit code 0\\s*$"]
-    assert by_id["job-hm-stock"].get("enabled", True) is not False
+    # task #401: the 02:00 job is retired (disabled at go-live); its two checks are disabled with a reason,
+    # replaced by job-hm-rolling and hm-rolling-stock (the every-30-min rolling job)
+    for cid in ("log-hm-stock", "job-hm-stock"):
+        assert by_id[cid].get("enabled") is False and "OzonSales_HMRollingStock" in by_id[cid]["disabled_reason"]
+    assert by_id["job-hm-rolling"]["task"] == "OzonSales_HMRollingStock"
 
 
 # (h) the bat's start line reaches the log --------------------------------------------------

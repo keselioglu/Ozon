@@ -556,3 +556,54 @@ def test_fix_errors_missing_file_gives_no_entry(tmp_path):
     _jsonl(tmp_path / "stock_update_history.jsonl", MS_REC)
     m, errors = ts.load_task_metrics(tmp_path)
     assert errors == [] and "fix_errors" not in m and set(m) == {"ms_stock"}
+
+
+# --- task #401: the H&M stock check every 30 min (OzonSales_HMRollingStock) ------------------------------
+
+def _rolling_line(date, at, **kw):
+    rec = {"date": date, "at": at, "finished_at": at[:11] + "23:59:00", "apply": True, "skipped": None,
+           "listing_pages_read": 6, "product_pages_read": 4, "decisions": {"in_stock": 30, "sold_out": 8,
+                                                                         "size_not_matched": 2},
+           "stock_changed": 5, "examples": []}
+    rec.update(kw)
+    return rec
+
+
+def test_hm_rolling_metrics_sum_todays_runs(tmp_path):
+    ex = [{"offer_id": "HM-1234567001-S", "sku": 9, "url": "https://www2.hm.com/x", "stock_before": 0,
+           "stock_after": 2, "size": "S"}]
+    lines = [_rolling_line("2026-12-14", "2026-12-14T23:35:00", listing_pages_read=99),     # yesterday
+             _rolling_line("2026-12-15", "2026-12-15T00:05:00", examples=ex),
+             _rolling_line("2026-12-15", "2026-12-15T00:35:00", skipped="the H&M Chrome is in use by another job",
+                           listing_pages_read=None, product_pages_read=None, decisions=None, stock_changed=None),
+             _rolling_line("2026-12-15", "2026-12-15T01:05:00", product_pages_read=1, stock_changed=2),
+             "{corrupt"]
+    (tmp_path / ts.HM_ROLLING_HISTORY_NAME).write_text(
+        "".join((x if isinstance(x, str) else json.dumps(x)) + "\n" for x in lines), encoding="utf-8")
+    m, errors = ts.load_task_metrics(tmp_path, today="2026-12-15")
+    assert errors == []
+    r = m["hm_rolling"]
+    assert (r["urls_checked"], r["sku_stock_checked"], r["sku_stock_updated"]) == (6 + 4 + 6 + 1, 80, 7)
+    assert (r["runs"], r["runs_skipped"], r["apply"], r["date"]) == (3, 1, True, "2026-12-15")
+    assert r["examples"] == ex and r["source"] == ts.HM_ROLLING_HISTORY_NAME
+    assert r["prices_checked"] is None and r["sku_price_updated"] is None
+    # no line today: no entry (the card shows dashes)
+    m, _ = ts.load_task_metrics(tmp_path, today="2026-12-16")
+    assert "hm_rolling" not in m
+    assert ts.metric_key_for_task(r"\OzonSales_HMRollingStock") == "hm_rolling"
+    assert ts.TASK_METRIC_KEYS["OzonSales_HMRollingStock"] == "hm_rolling"
+
+
+def test_hm_rolling_metrics_only_skipped_runs_and_dry_runs(tmp_path):
+    lines = [_rolling_line("2026-12-15", "2026-12-15T00:05:00", skipped="x", listing_pages_read=None,
+                           product_pages_read=None, decisions=None, stock_changed=None),
+             ]
+    (tmp_path / ts.HM_ROLLING_HISTORY_NAME).write_text("".join(json.dumps(x) + "\n" for x in lines),
+                                                       encoding="utf-8")
+    r = ts.load_task_metrics(tmp_path, today="2026-12-15")[0]["hm_rolling"]
+    assert (r["urls_checked"], r["sku_stock_checked"], r["runs"], r["runs_skipped"], r["apply"]) == \
+        (None, None, 1, 1, None)
+    (tmp_path / ts.HM_ROLLING_HISTORY_NAME).write_text(
+        json.dumps(_rolling_line("2026-12-15", "2026-12-15T00:05:00", apply=False)) + "\n", encoding="utf-8")
+    r = ts.load_task_metrics(tmp_path, today="2026-12-15")[0]["hm_rolling"]
+    assert r["apply"] is False and r["sku_stock_checked"] == 40

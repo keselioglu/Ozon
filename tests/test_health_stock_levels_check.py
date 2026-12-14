@@ -4,6 +4,8 @@ shape of the real 2026-12-13 stock / H&M stock history lines (before task #394: 
 import json
 from pathlib import Path
 
+import pytest
+
 import health_stock_levels_check as hc
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +26,17 @@ MS_NEW = dict(MS_PRE, date="2026-12-15", stock_cap=2, stock_levels={"0": 2000, "
               examples=[{"offer_id": "MS-T61004100-SIYAH-36", "stock_before": 15, "stock_after": 2}])
 HM_NEW = dict(HM_PRE, date="2026-12-15", stock_cap=2, stock_levels={"0": 900, "1": 300, "2": 4000},
               max_stock_pushed=2, examples=[{"offer_id": "HM-1185566013-S", "stock_before": 5, "stock_after": 2}])
+
+
+@pytest.fixture(autouse=True)
+def _no_real_rolling_history(monkeypatch, tmp_path):
+    """Task #401: main() also reads hm_rolling_stock_history.jsonl next to the script; never the live one."""
+    monkeypatch.setattr(hc, "HM_ROLLING_HISTORY", str(tmp_path / "no_rolling_history.jsonl"))
+
+
+ROLLING = dict(HM_NEW, date="2026-12-15", apply=True, skipped=None, at="2026-12-15T10:05:00",
+               finished_at="2026-12-15T10:16:40", stock_levels={"0": 30, "1": 10, "2": 60}, max_stock_pushed=2,
+               examples=[{"offer_id": "HM-1185566013-S", "stock_before": 0, "stock_after": 2}])
 
 
 def _write(path, lines):
@@ -109,7 +122,8 @@ def test_main_ok_with_pre_rule_lines(tmp_path, capsys):
 def test_main_ok_after_the_rule(tmp_path, capsys):
     ms = _write(tmp_path / "s.jsonl", [MS_PRE, MS_NEW])
     hm = _write(tmp_path / "h.jsonl", [HM_PRE, HM_NEW, "{corrupt"])
-    assert hc.main(["--ms-history", ms, "--hm-history", hm]) == 0
+    rolling = _write(tmp_path / "r.jsonl", [ROLLING])
+    assert hc.main(["--ms-history", ms, "--hm-history", hm, "--hm-rolling-history", rolling]) == 0
     out = capsys.readouterr().out
     assert 'stock_levels {"0": 2000, "1": 1500, "2": 9450}, max_stock_pushed 2' in out
     assert "not checked" not in out
@@ -189,3 +203,48 @@ def test_health_check_entry():
     assert (ROOT / "health_stock_levels_check.py").is_file()
     # the positional rule of the ms-identity test still holds
     assert ids.index("ms-identity") == ids.index("log-price") + 1
+
+
+# task #401: the H&M rolling job's history is a third source ---------------------------------------------
+
+def test_rolling_history_missing_is_a_note_not_a_failure(tmp_path, capsys):
+    ms = _write(tmp_path / "s.jsonl", [MS_NEW])
+    hm = _write(tmp_path / "h.jsonl", [HM_NEW])
+    assert hc.main(["--ms-history", ms, "--hm-history", hm,
+                    "--hm-rolling-history", str(tmp_path / "missing.jsonl")]) == 0
+    out = capsys.readouterr().out
+    assert "H&M rolling stock: no run recorded in missing.jsonl - not checked" in out
+    assert out.strip().splitlines()[-1] == "Stock levels OK"
+    # the default path (autouse: a missing tmp file) is a note too
+    assert hc.main(["--ms-history", ms, "--hm-history", hm]) == 0
+
+
+def test_rolling_history_uses_the_last_pushing_run(tmp_path, capsys):
+    dry = dict(ROLLING, apply=False, max_stock_pushed=9)          # a dry run pushes nothing: not checked
+    skipped = dict(ROLLING, skipped="the H&M Chrome is in use by another job", max_stock_pushed=None)
+    path = tmp_path / "hm_rolling_stock_history.jsonl"
+    _write(path, [ROLLING, dry, skipped, "{corrupt"])
+    assert hc.last_pushed_record(str(path)) == ROLLING
+    assert hc.last_pushed_record(str(tmp_path / "nope.jsonl")) is None
+    assert hc.last_pushed_record(_write(tmp_path / "only_dry.jsonl", [dry])) is None
+    ms = _write(tmp_path / "s.jsonl", [MS_NEW])
+    hm = _write(tmp_path / "h.jsonl", [HM_NEW])
+    assert hc.main(["--ms-history", ms, "--hm-history", hm, "--hm-rolling-history", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert 'H&M rolling stock 2026-12-15 (finished 2026-12-15T10:16:40): stock_levels {"0": 30, "1": 10, "2": 60}' in out
+
+
+def test_rolling_run_that_pushed_3_fails(tmp_path, capsys):
+    bad = dict(ROLLING, max_stock_pushed=3)
+    ms = _write(tmp_path / "s.jsonl", [MS_NEW])
+    hm = _write(tmp_path / "h.jsonl", [HM_NEW])
+    rolling = _write(tmp_path / "r.jsonl", [bad])
+    assert hc.main(["--ms-history", ms, "--hm-history", hm, "--hm-rolling-history", rolling]) == 1
+    out = capsys.readouterr().out
+    assert "PROBLEM: H&M rolling stock 2026-12-15: max_stock_pushed 3 (at most 2)" in out
+
+
+def test_rolling_default_path_is_the_jobs_history():
+    import hm_rolling_stock
+    assert hc.HM_ROLLING_HISTORY_NAME == hm_rolling_stock.HISTORY_FILE
+    assert Path(hc.HERE) == ROOT

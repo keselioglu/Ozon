@@ -66,8 +66,17 @@ written only on --apply and only for products Ozon accepted.
 SAFETY — runs unattended at 05:00, so it refuses to push when inputs look wrong:
   * USD/TRY moved > RATE_MAX_MOVE vs the last successful run -> abort (exit 2).
   * Per brand: fewer than MIN_FRESH_SHARE of that brand's live products with a
-    cost have a cost captured today (or no cost at all) -> that brand is skipped.
+    cost have a fresh cost (or no cost at all) -> that brand is skipped.
     M&S skipped -> exit 3 (H&M may still have been pushed); H&M alone -> exit 0.
+    M&S: a cost captured today. H&M (task #401: the H&M stock job reads every
+    product at least once every 72 h, around the clock, no longer all at 02:00):
+    a cost no older than hm_cost_max_age_hours() = the H&M stock cycle + 12 h
+    (84 h), from its newest hm_price_history.jsonl row (margin_pricing.hm_cost_times:
+    "at", else 00:00 of "date"; a row dated today always counts). Per offer, an
+    older H&M cost is left out of the plan (not pushed, ladder unchanged) and
+    counted as skipped_old_cost (top-level and by_brand, additive); by_brand["H&M"]
+    adds cost_max_age_hours. fresh_share["H&M"] = the share of live H&M offers with
+    any H&M cost whose cost is that fresh.
   * Sales or stock can't be read -> the API call raises -> nothing pushed.
   * Dry run by default. Only `--apply` writes to Ozon.
 
@@ -88,7 +97,8 @@ if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-import margin_pricing  # load_hm_costs / todays_hm_cost_offer_ids via the module, so tests can patch them
+import margin_pricing  # load_hm_costs / todays_hm_cost_offer_ids / hm_cost_times via the module (tests patch them)
+import product_register  # the H&M stock cycle (task #401): an H&M cost may be cycle + 12 h old
 from margin_pricing import HM_RE, fetch_usd_try_rate, get_real_stock, load_ms_prices, PRICE_HISTORY_FILE
 from ozon_client import call
 from set_margin_floor_prices import fetch_all_prices
@@ -111,9 +121,26 @@ EPS = 0.01
 BRANDS = ("M&S", "H&M")
 COST_LABEL = {"M&S": "M&S price", "H&M": "H&M cost"}
 LADDER_COUNTERS = ("new_at_4x", "drop_to_3x", "drop_to_2_7x", "drop_to_2_43x", "sold_clock_reset",
-                   "waiting", "held_at_campaign_limit", "skipped_non_usd", "skipped_no_cost")
+                   "waiting", "held_at_campaign_limit", "skipped_non_usd", "skipped_no_cost",
+                   "skipped_old_cost")    # task #401: an H&M cost older than hm_cost_max_age_hours()
+HM_COST_EXTRA_HOURS = 12               # task #401: an H&M cost may be the H&M stock cycle (72 h) + 12 h old
 START_KINDS = ("backdated_14", "from_upload", "fresh")   # H&M ladder start, see hm_start_entry
 INFO_BATCH = 100                       # offer_ids per /v3/product/info/list call (H&M start read)
+
+
+def hm_cost_max_age_hours(cfg=None):
+    """How old an H&M cost may be for the price job (task #401): the H&M stock cycle
+    (product_register.cycle_hours, 72 h: the rolling stock job reads every product at least that often)
+    + HM_COST_EXTRA_HOURS (12) = 84 h."""
+    return float(product_register.cycle_hours("H&M", cfg)) + HM_COST_EXTRA_HOURS
+
+
+def fresh_hm_costs(costs, todays, times, now, max_age_hours):
+    """The H&M offer_ids whose cost is fresh enough: listed by todays_hm_cost_offer_ids() (a row dated
+    today), or their newest row (hm_cost_times: "at", else 00:00 of "date") no older than max_age_hours
+    before now. Pure."""
+    cutoff = now - timedelta(hours=float(max_age_hours))
+    return set(todays or ()) | {o for o, t in (times or {}).items() if o in costs and t >= cutoff}
 
 
 def floor_price(cost_usd):
@@ -329,11 +356,14 @@ def _push(updates):
     return ok, failed, failed_ids
 
 
-def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, show=0, created=None):
+def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, show=0, created=None,
+               old_cost=None):
     """Ladder plan for one brand's live offers. Returns a dict with the counters,
     the Ozon payloads, the pending ladder entries, change flags and example rows.
     created: offer_id -> Ozon created_at on H&M's ladder start (H&M only, see
-    hm_start_entry), else None; "start" then counts the START_KINDS (else None)."""
+    hm_start_entry), else None; "start" then counts the START_KINDS (else None).
+    old_cost (task #401, H&M): offer_ids whose cost is older than the brand's max age:
+    left out of the plan (not pushed, ladder unchanged), counted as skipped_old_cost."""
     drop_keys = {1: "drop_to_3x", 2: "drop_to_2_7x", 3: "drop_to_2_43x"}
     s = {k: 0 for k in LADDER_COUNTERS}
     start = {k: 0 for k in START_KINDS} if created is not None and brand == "H&M" else None
@@ -343,6 +373,9 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
         oid = item["offer_id"]
         if oid not in costs:
             s["skipped_no_cost"] += 1
+            continue
+        if old_cost and oid in old_cost:
+            s["skipped_old_cost"] += 1
             continue
         p = item.get("price", {})
         if p.get("currency_code") != "USD":
@@ -421,7 +454,11 @@ def print_plan(brand, bp, show_rows=False):
     print(f"  sold, clock restarted {s['sold_clock_reset']:,}")
     print(f"  waiting               {s['waiting']:,}")
     print(f"  held at campaign limit (ladder price was below cost/0.48) {s['held_at_campaign_limit']:,}")
-    print(f"  skipped: {s['skipped_no_cost']:,} no {COST_LABEL[brand]}, {s['skipped_non_usd']:,} non-USD")
+    if bp.get("cost_max_age_hours") is not None:   # task #401: H&M's per-offer cost age rule
+        print(f"  skipped: {s['skipped_no_cost']:,} no {COST_LABEL[brand]}, {s['skipped_old_cost']:,} "
+              f"{COST_LABEL[brand]} older than {bp['cost_max_age_hours']:g} h, {s['skipped_non_usd']:,} non-USD")
+    else:
+        print(f"  skipped: {s['skipped_no_cost']:,} no {COST_LABEL[brand]}, {s['skipped_non_usd']:,} non-USD")
     print(f"\n{len(bp['updates']):,} {brand} product(s) will be pushed (all of them, every day, "
           f"so Ozon re-checks campaigns). Examples:")
     for e in bp["examples"]:
@@ -462,8 +499,15 @@ def main():
     # Loaders are called with no arguments (tests patch them as zero-arg lambdas).
     costs = {"M&S": load_ms_prices(), "H&M": margin_pricing.load_hm_costs()}
     fresh = {"M&S": todays_price_offer_ids(), "H&M": margin_pricing.todays_hm_cost_offer_ids()}
+    # Task #401: H&M stock (and cost) is read around the clock, each product at least once every 72 h, so an
+    # H&M cost counts when it is no older than the cycle + 12 h (84 h), per offer; older ones are left out.
+    hm_max_age = hm_cost_max_age_hours()
+    fresh["H&M"] = fresh_hm_costs(costs["H&M"], fresh["H&M"], margin_pricing.hm_cost_times(), datetime.now(),
+                                  hm_max_age)
+    hm_old = set() if args.skip_freshness_check else {o for o in costs["H&M"] if o not in fresh["H&M"]}
     print(f"{len(costs['M&S']):,} offer_id(s) with a known M&S price; {len(fresh['M&S']):,} captured today.")
-    print(f"{len(costs['H&M']):,} offer_id(s) with a known H&M cost; {len(fresh['H&M']):,} captured today.")
+    print(f"{len(costs['H&M']):,} offer_id(s) with a known H&M cost; "
+          f"{sum(1 for o in costs['H&M'] if o in fresh['H&M']):,} no older than {hm_max_age:g} h.")
 
     print("Fetching current Ozon prices...")
     # Owner rule 2026-11-30: price only offers that are live AND created on Ozon (sku != 0).
@@ -492,14 +536,22 @@ def main():
         fresh_share[b] = (sum(i["offer_id"] in fresh[b] for i in with_cost[b]) / n) if n else 0
         if not live[b]:
             continue  # nothing live: neither checked nor skipped
-        print(f"Products with today's {COST_LABEL[b]}: {fresh_share[b]:.0%} (need >= {MIN_FRESH_SHARE:.0%})")
+        if b == "H&M":
+            print(f"Products with an {COST_LABEL[b]} no older than {hm_max_age:g} h: {fresh_share[b]:.0%} "
+                  f"(need >= {MIN_FRESH_SHARE:.0%})")
+        else:
+            print(f"Products with today's {COST_LABEL[b]}: {fresh_share[b]:.0%} (need >= {MIN_FRESH_SHARE:.0%})")
         if not n:
             reason = f"no {b} costs known for any of the {len(live[b]):,} live {b} offer(s)"
             if b == "H&M" and not costs[b]:
                 reason += (f" ({margin_pricing.HM_PRICE_HISTORY_FILE} missing or empty: the 02:00 "
                            "refresh_hm_stock.py run has not captured H&M costs yet)")
         elif fresh_share[b] < MIN_FRESH_SHARE and not args.skip_freshness_check:
-            reason = f"only {fresh_share[b]:.0%} of {b} costs captured today (need >= {MIN_FRESH_SHARE:.0%})"
+            if b == "H&M":
+                reason = (f"only {fresh_share[b]:.0%} of H&M costs no older than {hm_max_age:g} h "
+                          f"(need >= {MIN_FRESH_SHARE:.0%})")
+            else:
+                reason = f"only {fresh_share[b]:.0%} of {b} costs captured today (need >= {MIN_FRESH_SHARE:.0%})"
         else:
             continue
         skipped_brands[b] = reason
@@ -534,7 +586,10 @@ def main():
 
     plan = {b: plan_brand(b, live[b], costs[b], rate, ladder, seeding, stock, sales, today,
                           show=args.show if b == "H&M" else 0,
-                          created=created if b == "H&M" else None) for b in active}
+                          created=created if b == "H&M" else None,
+                          old_cost=hm_old if b == "H&M" else None) for b in active}
+    if "H&M" in plan:
+        plan["H&M"]["cost_max_age_hours"] = hm_max_age
     for b in BRANDS:
         if b in skipped_brands:
             print(f"\n== {b} ==\nSKIPPED: {skipped_brands[b]} — {b} prices not changed")
@@ -575,6 +630,8 @@ def main():
                        **plan[b]["s"]}
         if plan[b].get("start") is not None:
             by_brand[b]["ladder_start"] = dict(plan[b]["start"])   # additive: H&M start day only (planned counts)
+        if b == "H&M":
+            by_brand[b]["cost_max_age_hours"] = hm_max_age          # additive (task #401)
     with open(LADDER_FILE, "w", encoding="utf-8") as f:
         json.dump(ladder, f)
     with open(STATE_FILE, "w", encoding="utf-8") as f:

@@ -42,7 +42,9 @@
    "name": "H&M stock job (02:00) ran",
    "why": "H&M stock on Ozon follows the H&M site.",
    "kind": "scheduled_task",
-   "task": "OzonSales_DailyHMStockUpdate"
+   "task": "OzonSales_DailyHMStockUpdate",
+   "enabled": false,
+   "disabled_reason": "task #399: retired, H&M stock is checked every 30 min by OzonSales_HMRollingStock (checks job-hm-rolling, hm-rolling-stock)"
   },
   {
    "id": "log-hm-stock",
@@ -54,7 +56,9 @@
     "^Done\\.",
     "Finished with exit code 0\\s*$"
    ],
-   "task": "OzonSales_DailyHMStockUpdate"
+   "task": "OzonSales_DailyHMStockUpdate",
+   "enabled": false,
+   "disabled_reason": "task #399: retired, H&M stock is checked every 30 min by OzonSales_HMRollingStock (checks job-hm-rolling, hm-rolling-stock)"
   },
   {
    "id": "job-new-products",
@@ -184,14 +188,14 @@
   {
    "id": "job-resume-cut-off",
    "name": "Cut-off job resumer (at sign-in and every 30 min 01:15-22:15) ran",
-   "why": "A job cut off by a restart (2026-12-09 03:59 Windows Update) is re-run the same day instead of waiting a day, and an H&M stock run that H&M blocked (ABORT, exit code 2; 2026-12-10/11) is started again the same morning, so H&M stock and price on the Overview don't stay 0.",
+   "why": "A job cut off by a restart (2026-12-09 03:59 Windows Update) is re-run the same day instead of waiting a day. (Until task #401 it also started again an H&M stock run that H&M blocked; H&M stock is now checked every 30 min by OzonSales_HMRollingStock.)",
    "kind": "scheduled_task",
    "task": "OzonSales_ResumeCutOffJobs"
   },
   {
    "id": "log-resume-cut-off",
    "name": "Cut-off job resumer finished cleanly",
-   "why": "Its Done line is there (how many cut-off jobs it resumed, and how many blocked H&M stock runs it started again) and no crash, so a job killed by a restart or sign-out, or an H&M stock run H&M blocked, really gets its same-day re-run.",
+   "why": "Its Done line is there (how many cut-off jobs it resumed) and no crash, so a job killed by a restart or sign-out really gets its same-day re-run.",
    "kind": "log",
    "glob": "resume_cut_off_jobs_{date}.log",
    "must_match": [
@@ -202,6 +206,20 @@
     "Traceback \\(most recent call last\\)"
    ],
    "task": "OzonSales_ResumeCutOffJobs"
+  },
+  {
+   "id": "job-hm-rolling",
+   "name": "H&M stock check (every 30 min, 24 h) ran",
+   "why": "Since task #401 H&M stock on Ozon follows the H&M site through short hidden runs every 30 minutes (every product at least once every 72 h) instead of the 02:00 burst H&M kept blocking (2026-12-08..11: nothing pushed, H&M prices skipped). If the task stops, H&M stock and H&M costs go stale.",
+   "kind": "scheduled_task",
+   "task": "OzonSales_HMRollingStock"
+  },
+  {
+   "id": "hm-rolling-stock",
+   "name": "H&M stock is checked around the clock and every product within 84 h",
+   "why": "Owner 2026-12-14 (task #401): every live H&M product's stock is checked at least once every 72 hours and the 05:00 price job prices H&M on costs no older than 84 h. Fails when the rolling job hasn't finished a run in 2 h, a live H&M product's last good check (or first_seen) is older than the cycle + 12 h, or today's price run didn't push H&M or had under 80% fresh H&M costs.",
+   "run": "python health_hm_rolling_check.py",
+   "timeout_s": 120
   },
   {
    "id": "products-list",

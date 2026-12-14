@@ -231,9 +231,10 @@ def test_hm_results_mapping(tmp_path):
     hm_run(repo, HM_DECISIONS, reads=HM_READS)
     reg = refresh(repo)["register"]["products"]
     h1 = reg["H&M:1234567001"]["checks"]["stock"]
+    # task #401: H&M is checked around the clock now (rolling, every product within 72 h): next_due = last_at + 72 h
     assert h1 == {"last_at": "2026-12-14T03:42:33", "result": "in_stock", "via": "product_page", "job": "hm_nightly",
                   "last_good_at": "2026-12-14T03:42:33", "pushed": True, "ozon_stock": {H1[0]: 0, H1[1]: 2},
-                  "next_due": "2026-12-15T02:00:00", "detail": "in_stock 1, sold_out 1"}
+                  "next_due": "2026-12-17T03:42:33", "detail": "in_stock 1, sold_out 1"}
     assert reg["H&M:1234567002"]["checks"]["stock"]["result"] == "few_left"
     assert reg["H&M:7654321001"]["checks"]["stock"]["result"] == "gone"
     h4 = reg["H&M:7654321005"]["checks"]["stock"]
@@ -316,8 +317,11 @@ def test_needs_rebuild_basics(tmp_path):
 
 def test_the_02_00_checks_reach_the_list_through_needs_rebuild(tmp_path):
     """Review of attempt 1: the 01:00 job rebuilds the list before the 02:00 H&M job writes its files, so
-    without a later rebuild the H&M rows kept the day before's checks and were all overdue from 08:00."""
+    without a later rebuild the H&M rows kept the day before's checks and were all overdue from 08:00.
+    (H&M is rolling since task #401; this keeps the nightly 02:00 setting to test the rebuild itself.)"""
     repo = make_repo(tmp_path / "repo")
+    (repo / pr.SETTINGS_FILE).write_text(json.dumps({"H&M": {"stock": {"mode": "nightly", "cycle_hours": 24,
+                                                                      "overdue_grace_hours": 6}}}), encoding="utf-8")
     hm_run(repo, HM_DECISIONS, reads=HM_READS)                            # day 1: read 03:42 / 03:50
     _set_mtime(repo, datetime(2026, 12, 14, 5, 12))
     refresh(repo, now=datetime(2026, 12, 14, 9))
@@ -345,8 +349,10 @@ def test_the_hm_bat_rebuilds_the_list_and_keeps_the_jobs_exit_code():
                             "echo [%date% %time%] Finished with exit code %RC% >> %LOG%"]
 
 
-def test_resume_helper_still_sees_a_blocked_hm_run_with_the_products_list_line():
+def test_resume_helper_still_sees_a_blocked_hm_run_with_the_products_list_line(monkeypatch):
     import resume_cut_off_jobs as rc
+    # task #401: the 02:00 job left the resume helper (RETRY_WHEN_BLOCKED is empty); the logic is kept
+    monkeypatch.setattr(rc, "RETRY_WHEN_BLOCKED", frozenset({"OzonSales_DailyHMStockUpdate"}))
     log = ("[14/12/2026  2:00:01,96] Starting H&M stock refresh \n"
            "Read 300 of 980 H&M product(s); 680 failed.\n"
            "ABORT: 69% of H&M products could not be read - nothing pushed\n"
@@ -389,8 +395,7 @@ def test_settings_defaults_override_and_invalid_file(tmp_path):
     f = tmp_path / pr.SETTINGS_FILE
     f.write_text(json.dumps({"H&M": {"stock": {"mode": "rolling", "cycle_hours": 72}}}), encoding="utf-8")
     cfg = pr.settings(str(tmp_path))
-    assert cfg["H&M"]["stock"] == {"mode": "rolling", "cycle_hours": 72, "overdue_grace_hours": 6,
-                                   "nightly_at": "02:00"}
+    assert cfg["H&M"]["stock"] == dict(pr.DEFAULT_SETTINGS["H&M"]["stock"], mode="rolling", cycle_hours=72)
     assert cfg["M&S"] == pr.DEFAULT_SETTINGS["M&S"]
     assert pr.cycle_hours("H&M", cfg) == 72 and pr.cycle_hours("M&S", cfg) == 24
     for bad in ("{not json", "[1, 2]", json.dumps({"M&S": {"stock": {"cycle_hours": -1}}}),

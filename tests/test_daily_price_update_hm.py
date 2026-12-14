@@ -127,7 +127,8 @@ def test_hm_stale_ms_still_pushed_exit_0(env, monkeypatch, capsys):
     assert _run(monkeypatch, "--apply") == 0
     assert {u["offer_id"] for u in sent} == set(MS_IDS)
     out = capsys.readouterr().out
-    assert "SKIP H&M: only 33% of H&M costs captured today (need >= 80%) — H&M prices not changed" in out
+    # task #401: H&M costs count when no older than the H&M stock cycle + 12 h (84 h), per offer
+    assert "SKIP H&M: only 33% of H&M costs no older than 84 h (need >= 80%) — H&M prices not changed" in out
     assert not any(oid in _ladder(tmp_path) for oid in HM_IDS)
     rec = _read_jsonl(tmp_path / dpu.HISTORY_FILE)[0]
     assert "H&M" in rec["skipped_brands"] and rec["hm_pushed"] is False
@@ -233,7 +234,8 @@ def test_dry_run_lists_hm_rows_and_sends_nothing(env, monkeypatch, capsys):
     assert sent == []
     out = capsys.readouterr().out
     assert "== M&S ==" in out and "== H&M ==" in out
-    assert "Products with today's M&S price: 100%" in out and "Products with today's H&M cost: 100%" in out
+    assert "Products with today's M&S price: 100%" in out
+    assert "Products with an H&M cost no older than 84 h: 100% (need >= 80%)" in out   # task #401
     assert "HM1-2-M [new]: H&M cost 800.00 TRY = $20.0 · price 10.0 -> 80.0 · min_price 41.67" in out
     assert not (tmp_path / dpu.HISTORY_FILE).exists()
     assert not (tmp_path / dpu.LADDER_FILE).exists()
@@ -532,3 +534,104 @@ def test_fetch_created_dates_reads_flat_items_in_batches_of_100(monkeypatch):
     assert sorted(o for _, b in calls for o in b) == sorted(ids)
     assert set(out) == set(ids) - {"HM-5-M", "HM-7-M"}
     assert out["HM-0-M"] == "2024-01-02T03:04:05Z"
+
+
+# --- task #401: H&M cost no older than the H&M stock cycle + 12 h (84 h), per offer ------------------------
+
+HM5 = ["HM-1000001001-S", "HM-1000002001-S", "HM-1000003001-S", "HM-1000004001-S", "HM-1000005001-S"]
+
+
+def _hm5(env, ages_h):
+    """Five live H&M offers with a cost each; their newest cost row is ages_h[i] hours old."""
+    tmp_path, state, sent = env
+    state["live"] = _live(MS_IDS + HM5)
+    state["hm_costs"] = {oid: (HM_COST_TRY, "u") for oid in HM5}
+    state["hm_fresh"] = set()                                # no row dated today: only the times count
+    now = _dt.datetime.now()
+    return {oid: now - _dt.timedelta(hours=h) for oid, h in zip(HM5, ages_h)}
+
+
+def test_hm_max_age_is_the_stock_cycle_plus_12_hours():
+    import product_register
+    assert dpu.hm_cost_max_age_hours() == product_register.cycle_hours("H&M") + 12 == 84
+    assert dpu.hm_cost_max_age_hours({"H&M": {"stock": {"cycle_hours": 24}}}) == 36
+    assert "skipped_old_cost" in dpu.LADDER_COUNTERS
+
+
+def test_hm_cost_up_to_84_h_is_used_older_ones_skipped_and_counted(env, monkeypatch, capsys):
+    tmp_path, state, sent = env
+    times = _hm5(env, [1, 30, 70, 83.9, 85])                  # 4 of 5 no older than 84 h: 80%
+    monkeypatch.setattr(margin_pricing, "hm_cost_times", lambda: times)
+    assert _run(monkeypatch, "--apply") == 0
+    pushed = {u["offer_id"] for u in sent}
+    assert set(HM5[:4]) <= pushed and HM5[4] not in pushed     # the 85 h old cost is left out
+    assert HM5[4] not in _ladder(tmp_path)
+    out = capsys.readouterr().out
+    assert "5 offer_id(s) with a known H&M cost; 4 no older than 84 h." in out
+    assert "Products with an H&M cost no older than 84 h: 80% (need >= 80%)" in out
+    assert "  skipped: 0 no H&M cost, 1 H&M cost older than 84 h, 0 non-USD" in out
+    assert "SKIP H&M" not in out
+    rec = _read_jsonl(tmp_path / dpu.HISTORY_FILE)[0]
+    hm = rec["by_brand"]["H&M"]
+    assert hm["skipped_old_cost"] == 1 and hm["pushed_ok"] == 4 and hm["fresh_share"] == 0.8
+    assert hm["cost_max_age_hours"] == 84
+    assert rec["skipped_old_cost"] == 1 and rec["by_brand"]["M&S"]["skipped_old_cost"] == 0
+    assert "cost_max_age_hours" not in rec["by_brand"]["M&S"]
+
+
+def test_hm_brand_skipped_only_below_80_percent(env, monkeypatch, capsys):
+    tmp_path, state, sent = env
+    times = _hm5(env, [1, 2, 3, 90, 100])                     # 3 of 5: 60%
+    monkeypatch.setattr(margin_pricing, "hm_cost_times", lambda: times)
+    assert _run(monkeypatch, "--apply") == 0                  # H&M alone skipped: exit 0
+    assert {u["offer_id"] for u in sent} == set(MS_IDS)
+    out = capsys.readouterr().out
+    assert "SKIP H&M: only 60% of H&M costs no older than 84 h (need >= 80%) — H&M prices not changed" in out
+    rec = _read_jsonl(tmp_path / dpu.HISTORY_FILE)[0]
+    assert "84 h" in rec["skipped_brands"]["H&M"] and rec["hm_pushed"] is False
+
+
+def test_rows_dated_today_count_as_fresh_and_m_and_s_is_unchanged(env, monkeypatch, capsys):
+    tmp_path, state, sent = env
+    times = _hm5(env, [200, 200, 200, 200, 200])              # every newest row is old ...
+    state["hm_fresh"] = set(HM5)                              # ... but todays_hm_cost_offer_ids() lists them
+    monkeypatch.setattr(margin_pricing, "hm_cost_times", lambda: times)
+    assert _run(monkeypatch, "--apply") == 0
+    assert set(HM5) <= {u["offer_id"] for u in sent}
+    out = capsys.readouterr().out
+    assert "Products with today's M&S price: 100% (need >= 80%)" in out
+    assert "2 offer_id(s) with a known M&S price; 2 captured today." in out
+
+
+def test_fresh_hm_costs_is_pure():
+    now = _dt.datetime(2026, 12, 15, 5, 0)
+    costs = {"a": 1, "b": 1, "c": 1}
+    times = {"a": now - _dt.timedelta(hours=84), "b": now - _dt.timedelta(hours=84, seconds=1),
+             "c": now - _dt.timedelta(hours=1), "z": now}       # z has no cost: not counted
+    assert dpu.fresh_hm_costs(costs, {"b"}, times, now, 84) == {"a", "b", "c"}
+    assert dpu.fresh_hm_costs(costs, set(), times, now, 84) == {"a", "c"}
+
+
+def test_hm_cost_times_date_only_rows_count_from_midnight(tmp_path):
+    p = tmp_path / "hm_price_history.jsonl"
+    rows = [{"date": "2026-12-12", "offer_id": "HM-A-S", "price": 1, "currency": "TRY"},
+            {"date": "2026-12-14", "offer_id": "HM-A-S", "price": 1, "currency": "TRY", "at": "2026-12-14T23:35:10",
+             "via": "category_page"},
+            {"date": "2026-12-13", "offer_id": "HM-A-S", "price": 1, "currency": "TRY"},   # older, later in the file
+            {"date": "2026-12-14", "offer_id": "HM-B-S", "price": 1, "currency": "TRY"},
+            {"date": "garbage", "offer_id": "HM-C-S", "price": 1},
+            {"offer_id": "HM-D-S", "price": 1}]
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows) + "{broken\n[1]\n", encoding="utf-8")
+    times = margin_pricing._real_hm_cost_times(str(p))
+    assert times == {"HM-A-S": _dt.datetime(2026, 12, 14, 23, 35, 10), "HM-B-S": _dt.datetime(2026, 12, 14, 0, 0)}
+    assert margin_pricing._real_hm_cost_times(str(tmp_path / "missing.jsonl")) == {}
+    assert margin_pricing.hm_cost_time({"date": "2026-12-14", "at": "bad"}) == _dt.datetime(2026, 12, 14)
+    # a date-only row from 3.5 days ago counts from its 00:00: older than 84 h
+    now = _dt.datetime(2026, 12, 17, 12, 1)
+    assert dpu.fresh_hm_costs({"HM-B-S": 1}, set(), {"HM-B-S": times["HM-B-S"]}, now, 84) == set()
+    assert dpu.fresh_hm_costs({"HM-B-S": 1}, set(), {"HM-B-S": times["HM-B-S"]}, now - _dt.timedelta(minutes=2),
+                              84) == {"HM-B-S"}
+
+
+def test_conftest_keeps_tests_off_the_live_cost_file():
+    assert margin_pricing.hm_cost_times() == {}

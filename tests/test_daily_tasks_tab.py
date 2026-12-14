@@ -1044,3 +1044,38 @@ def test_fix_errors_card_from_task_status(tmp_path):
         ("Archived: older than 3 months", "—"), ("Archived: other rules", "72"),
         ("Fixed (re-imported)", "12"), ("Left for the owner", "59")]
     assert card["note"] is None
+
+
+# --- task #401: the H&M stock check every 30 min, the retired 02:00 card ------------------------------------
+
+def test_hm_rolling_card_and_the_disabled_02_00_card():
+    entry = {"urls_checked": 140, "sku_stock_checked": 2310, "sku_stock_updated": 85, "date": "2026-11-24",
+             "runs": 22, "runs_skipped": 1, "apply": True,
+             "examples": [{"offer_id": "HM-1234567001-S", "url": "https://www2.hm.com/tr_tr/productpage.1234567001.html",
+                           "stock_before": 0, "stock_after": 2, "size": "S"}]}
+    status = {"today": "2026-11-24", "task_metrics": {"hm_rolling": entry},
+              "tasks": [_task("OzonSales_HMRollingStock", next_run="11/24/2026 11:35:00 AM"),
+                        _task("OzonSales_DailyHMStockUpdate", state="Disabled", status="Disabled",
+                              next_run="N/A")]}
+    secs = {s["task_name"]: s for s in ui.build_task_sections(status, NOW)}
+    card = secs["OzonSales_HMRollingStock"]
+    assert card["title"] == "H&M stock (every 30 min)" == ui.task_display_name("OzonSales_HMRollingStock")
+    assert card["metrics"] == [("URLs checked", "140", "good"), ("SKU stock checked", "2,310", "good"),
+                               ("SKU stock updated", "85", "good")]
+    assert card["note"] == "today: 22 run(s), 1 skipped" and card["note_level"] == "muted"
+    assert card["examples"][0]["offer_text"] == "HM-1234567001-S" and card["examples_title"].startswith(
+        "3 random stock updates (2026-11-24)")
+    old = secs["OzonSales_DailyHMStockUpdate"]
+    assert old["title"] == "H&M stock update" and old["result"].endswith("(disabled)")
+    assert old["level"] == "warning"
+    # a dry-run day says so; no line today: dashes
+    status["task_metrics"]["hm_rolling"] = dict(entry, apply=False)
+    card = {s["task_name"]: s for s in ui.build_task_sections(status, NOW)}["OzonSales_HMRollingStock"]
+    assert card["note"] == "today: 22 run(s), 1 skipped · dry run (nothing pushed to Ozon)"
+    assert card["note_level"] == "warning"
+    status["task_metrics"] = {}
+    card = {s["task_name"]: s for s in ui.build_task_sections(status, NOW)}["OzonSales_HMRollingStock"]
+    assert [m[1] for m in card["metrics"]] == ["—", "—", "—"] and card["note"] is None
+    assert ui.TASK_METRIC_APPLIES["hm_rolling"] == ui.TASK_SECTION_FIELDS["hm_rolling"] == (
+        "urls_checked", "sku_stock_checked", "sku_stock_updated")
+    assert "hm_rolling" in ui.STOCK_EXAMPLE_KEYS

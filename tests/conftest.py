@@ -103,6 +103,21 @@ def _no_real_hm_reads_file(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_hm_cost_times(monkeypatch):
+    """Task #401: daily_price_update reads margin_pricing.hm_cost_times() (the newest "at" / "date" per offer in
+    hm_price_history.jsonl); a test must never read the live folder's file. Every test gets {} (only the
+    offers in todays_hm_cost_offer_ids() count as fresh, as before) unless it sets its own; the real
+    function stays as margin_pricing._real_hm_cost_times."""
+    try:
+        import margin_pricing
+    except Exception:
+        return
+    if not hasattr(margin_pricing, "_real_hm_cost_times"):
+        margin_pricing._real_hm_cost_times = margin_pricing.hm_cost_times
+    monkeypatch.setattr(margin_pricing, "hm_cost_times", lambda *a, **k: {})
+
+
+@pytest.fixture(autouse=True)
 def _fresh_price_refetch_counter(monkeypatch):
     """Task #345: refresh_prices keeps its own per-run re-fetch counter; every test starts at 0."""
     try:

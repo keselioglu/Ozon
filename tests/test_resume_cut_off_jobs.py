@@ -310,10 +310,28 @@ def test_load_history_skips_bad_lines(tmp_path):
 
 def test_jobs_match_the_log_health_checks():
     checks = json.loads((ROOT / "health_checks.json").read_text(encoding="utf-8"))["checks"]
-    # the resume helper's own log check (task #351) is not a daily job
+    # the resume helper's own log check (task #351) is not a daily job; a disabled check (task #401: the
+    # retired 02:00 H&M stock job's log-hm-stock) belongs to no job the helper resumes
     pairs = [(c["task"], c["glob"]) for c in checks
-             if c.get("kind") == "log" and c.get("task") != "OzonSales_ResumeCutOffJobs"]
+             if c.get("kind") == "log" and c.get("task") != "OzonSales_ResumeCutOffJobs"
+             and c.get("enabled", True) is not False]
     assert pairs == list(rc.JOBS)
+
+
+def test_the_retired_02_00_h_and_m_job_is_not_resumed():
+    """Task #401: H&M stock is checked every 30 min by OzonSales_HMRollingStock (its next run follows a
+    cut-off one); the 02:00 OzonSales_DailyHMStockUpdate is disabled at go-live and left JOBS."""
+    assert "OzonSales_DailyHMStockUpdate" not in {t for t, _ in rc.JOBS}
+    assert "OzonSales_HMRollingStock" not in {t for t, _ in rc.JOBS}
+    assert rc.RETRY_WHEN_BLOCKED == frozenset()
+    assert [t for t, _ in rc.JOBS] == ["OzonSales_DailyStockUpdate", "OzonSales_DailyNewProducts",
+                                       "OzonSales_DailyPriceUpdate", "OzonSales_DailyFixProductErrors",
+                                       "OzonSales_DailyContent"]
+    # a blocked 02:00 log (a manual run) is just a finished run now
+    st = rc.job_log_state("OzonSales_DailyHMStockUpdate",
+                          "[11/12/2026  2:00:01,96] Starting H&M stock refresh \nABORT: x\n"
+                          "[11/12/2026  3:28:35,58] Finished with exit code 2 \n")
+    assert st["state"] == "finished"
 
 
 # main -------------------------------------------------------------------------------------------------------
@@ -336,7 +354,7 @@ def test_dry_run_starts_nothing_and_writes_no_history(tmp_path):
     np_line = next(x for x in lines if "(OzonSales_DailyNewProducts)" in x)
     assert np_line == ('New products (OzonSales_DailyNewProducts): cut off, last log line '
                        '"page 14: 0 product link(s), 0 new" (last result 0x40010004) -> would resume')
-    assert sum(1 for x in lines if ": finished, last log line" in x) == 5
+    assert sum(1 for x in lines if ": finished, last log line" in x) == 4    # 5 jobs since task #401
     assert lines[-1] == "Done (dry run). 1 cut-off job(s) would be resumed, 0 skipped (2026-12-09)."
 
 
@@ -407,7 +425,7 @@ def test_nothing_to_do_exits_0_and_still_writes_history(tmp_path):
     assert lines[-1] == "Done. 0 cut-off job(s) resumed, 0 skipped (2026-12-09)."
     assert all("no log today -> nothing to do" in x for x in lines[:-1])
     rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
-    assert rec["resumed"] == [] and len(rec["jobs"]) == 6
+    assert rec["resumed"] == [] and len(rec["jobs"]) == len(rc.JOBS) == 5
 
 
 def test_failed_start_exits_1(tmp_path):
@@ -657,6 +675,16 @@ def test_gitignore_covers_log_and_history():
 
 HM = "OzonSales_DailyHMStockUpdate"
 DAY_1211 = "2026-12-11"
+
+
+@pytest.fixture
+def _hm_job_restored(monkeypatch):
+    """Task #401 retired the 02:00 H&M stock job (not in JOBS, RETRY_WHEN_BLOCKED empty); the task #375
+    blocked-run logic is kept, so the tests below put that job back the way it was."""
+    jobs = list(rc.JOBS)
+    jobs.insert(1, (HM, "hm_stock_daily_{date}.log"))
+    monkeypatch.setattr(rc, "JOBS", tuple(jobs))
+    monkeypatch.setattr(rc, "RETRY_WHEN_BLOCKED", frozenset({HM}))
 TZ = NOW.tzinfo
 # the real tail of hm_stock_daily_2026-12-11.log: H&M blocked the 02:00 run, ABORT, exit code 2
 HM_BLOCKED_1211 = (
@@ -699,6 +727,7 @@ def _done_pattern():
     return {c["id"]: c for c in checks}["log-resume-cut-off"]["must_match"][0]
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_job_log_state_real_1211_h_and_m_log_is_blocked():
     st = rc.job_log_state(HM, HM_BLOCKED_1211)
     assert st == {"state": "blocked", "last_line": HM_END_1211, "ended_at": "03:28:35"}
@@ -709,6 +738,7 @@ def test_job_log_state_real_1211_h_and_m_log_is_blocked():
     assert rc.RETRY_WHEN_BLOCKED == {HM} and rc.BLOCKED_RETRY_GAP_MIN == 15
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_job_log_state_h_and_m_exit_2_without_abort_is_finished():
     text = "[11/12/2026  2:00:01,96] Starting H&M stock refresh \nTraceback ...\n" + HM_END_1211 + "\n"
     assert rc.job_log_state(HM, text) == {"state": "finished", "last_line": HM_END_1211}
@@ -718,6 +748,7 @@ def test_job_log_state_h_and_m_exit_2_without_abort_is_finished():
     assert rc.job_log_state(HM, again)["state"] == "finished"
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_job_log_state_other_jobs_keep_log_state():
     ms = HM_BLOCKED_1211.replace("H&M stock refresh", "M&S stock refresh")
     assert rc.job_log_state("OzonSales_DailyStockUpdate", ms)["state"] == "finished"
@@ -727,6 +758,7 @@ def test_job_log_state_other_jobs_keep_log_state():
         assert rc.job_log_state(HM, text) == rc.log_state(text)
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_job_log_state_a_later_good_run_or_a_cut_off_retry():
     assert rc.job_log_state(HM, HM_BLOCKED_1211 + HM_DONE_1211)["state"] == "finished"
     # the retry is still running (or was cut off): cut off, not blocked
@@ -738,6 +770,7 @@ def test_job_log_state_a_later_good_run_or_a_cut_off_retry():
     assert st["state"] == "blocked" and st["ended_at"] == "05:01:09"
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_job_log_state_without_a_start_line_in_the_tail_and_odd_times():
     tail = HM_BLOCKED_1211.split("\n", 1)[1]              # the 64 KB tail lost the start line
     assert rc.job_log_state(HM, tail)["state"] == "blocked"
@@ -757,6 +790,7 @@ def _hm_rows(**kw):
     return _all_rows(**{HM: dict({"code": 0}, **kw)})
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_decide_blocked_starts_again_after_the_gap():
     d = _decision(rc.decide(_blocked_states(), _hm_rows(), [], DAY_1211, now=_at_1211(3, 45)), HM)
     assert d["action"] == "resume" and d["state"] == "blocked"
@@ -772,6 +806,7 @@ def test_decide_blocked_starts_again_after_the_gap():
     assert _decision(rc.decide(_blocked_states(), _hm_rows(), [], DAY_1211), HM)["action"] == "resume"
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 @pytest.mark.parametrize("kw,reason", [
     ({"status": "Running"}, "still running"),
     ({"state": "Disabled"}, "the task is disabled"),
@@ -782,6 +817,7 @@ def test_decide_blocked_skips_like_a_cut_off_job(kw, reason):
     assert d["action"] == "skip" and reason in d["reason"]
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_decide_blocked_skips_not_in_scheduler_outside_the_window_and_after_the_cap():
     rows = [r for r in _hm_rows() if r["name"] != HM]
     d = _decision(rc.decide(_blocked_states(), rows, [], DAY_1211, now=_at_1211(3, 45)), HM)
@@ -811,6 +847,7 @@ def _main_1211(tmp_path, sched, argv=(), now=None, sleep=None):
     return code, lines
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_real_run_starts_the_blocked_h_and_m_run_once(tmp_path):
     _write_logs(tmp_path, _day_1211_logs(), date=DAY_1211)
     sched = FakeScheduler(_hm_rows())
@@ -839,6 +876,7 @@ def test_real_run_starts_the_blocked_h_and_m_run_once(tmp_path):
     assert "skipped: already resumed 2 time(s) today (max 2)" in next(x for x in lines3 if f"({HM})" in x)
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_dry_run_shows_would_start_again_and_starts_nothing(tmp_path):
     _write_logs(tmp_path, _day_1211_logs(), date=DAY_1211)
     sched = FakeScheduler(_hm_rows())
@@ -851,6 +889,7 @@ def test_dry_run_shows_would_start_again_and_starts_nothing(tmp_path):
                          "started again, 0 skipped (2026-12-11).")
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_inside_the_gap_the_blocked_run_is_skipped(tmp_path):
     _write_logs(tmp_path, _day_1211_logs(), date=DAY_1211)
     sched = FakeScheduler(_hm_rows())
@@ -863,6 +902,7 @@ def test_inside_the_gap_the_blocked_run_is_skipped(tmp_path):
     assert rec["resumed"] == [] and rec["retried_blocked"] == []
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_a_retry_that_finished_is_left_alone(tmp_path):
     _write_logs(tmp_path, _day_1211_logs(**{HM: HM_BLOCKED_1211 + HM_DONE_1211}), date=DAY_1211)
     sched = FakeScheduler(_hm_rows())
@@ -871,6 +911,7 @@ def test_a_retry_that_finished_is_left_alone(tmp_path):
     assert lines[-1] == "Done. 0 cut-off job(s) resumed, 0 skipped (2026-12-11)."
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_cut_off_and_blocked_in_one_tick_one_at_a_time(tmp_path):
     # M&S stock cut off by a restart, H&M blocked: M&S first, then H&M looked at again and started
     _write_logs(tmp_path, _day_1211_logs(**{"OzonSales_DailyStockUpdate": PRICE_PYTHON_ONLY}), date=DAY_1211)
@@ -887,6 +928,7 @@ def test_cut_off_and_blocked_in_one_tick_one_at_a_time(tmp_path):
     assert rec["resumed"] == ["OzonSales_DailyStockUpdate", HM] and rec["retried_blocked"] == [HM]
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_inside_the_gap_only_the_cut_off_job_starts(tmp_path):
     # 03:30: M&S stock (cut off) is resumed; H&M (blocked at 03:28) is still inside its 15 min gap
     _write_logs(tmp_path, _day_1211_logs(**{"OzonSales_DailyStockUpdate": PRICE_PYTHON_ONLY}), date=DAY_1211)
@@ -897,6 +939,7 @@ def test_inside_the_gap_only_the_cut_off_job_starts(tmp_path):
     assert lines[-1] == "Done. 1 cut-off job(s) resumed, 1 skipped (2026-12-11)."
 
 
+@pytest.mark.usefixtures("_hm_job_restored")
 def test_look_again_sees_a_run_that_h_and_m_blocked_meanwhile(tmp_path):
     # first look: the H&M log has no end line (cut off); while M&S stock is resumed and waited for, the
     # H&M log gets its ABORT and exit code 2: the look again (job_log_state) sees it blocked
