@@ -231,7 +231,9 @@ OLD_HISTORY_KEYS = {"date", "offers_live", "skipped_not_created", "products_read
                     # task #339 (product pages answering 403), also additive
                     "session_resets", "block_cooldowns", "not_read_blocked", "home_status",
                     # task #368, additive
-                    "session_budget", "session_renew_every", "session_renewals"}
+                    "session_budget", "session_renew_every", "session_renewals",
+                    # task #394 (stock on Ozon only 0, 1 or 2), additive
+                    "stock_cap", "stock_levels", "max_stock_pushed"}
 
 
 def _setup_main(monkeypatch, tmp_path, n_products, page, argv):

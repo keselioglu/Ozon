@@ -30,9 +30,10 @@ def test_hm_sock_token_without_separator_matches():
     import refresh_hm_stock as rh
     info = {"sizes": {"1185566013": {"36-38": "c1", "39-41": "c2", "S": "c3"}}, "avail": {"c1", "c2", "c3"},
             "few": {"c2"}}
-    assert rh.decide("HM-1185566013-3638", "1185566013", "3638", info) == (5, "in_stock")
+    # in stock -> 2 since task #394 (owner 2026-12-14: stock on Ozon is only 0, 1 or 2; it was 5)
+    assert rh.decide("HM-1185566013-3638", "1185566013", "3638", info) == (2, "in_stock")
     assert rh.decide("HM-1185566013-3941", "1185566013", "3941", info) == (1, "few_left")
-    assert rh.decide("HM-1185566013-S", "1185566013", "S", info) == (5, "in_stock")
+    assert rh.decide("HM-1185566013-S", "1185566013", "S", info) == (2, "in_stock")
     assert rh.decide("HM-1185566013-4", "1185566013", "4", info) == (None, "size_not_matched")
 
 

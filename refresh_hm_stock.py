@@ -1,12 +1,19 @@
 """
 Daily H&M stock refresh: reads H&M Turkey's own stock for every live H&M
-product on Ozon and pushes it (business decision 2026-11-23):
+product on Ozon and pushes it (business decision 2026-11-23; "in stock" was 5
+until the owner's stock urgency rule, 2026-12-14, task #394: stock on Ozon is
+only 0, 1 or 2):
 
-    in stock on H&M          -> 5
+    in stock on H&M          -> 2 (STOCK_IN = stock_urgency.STOCK_CAP)
     "few pieces left"         -> 1
     sold out                  -> 0
     removed from H&M          -> 0, then archived on Ozon (archived_hm_gone.jsonl)
     size not matched          -> untouched
+
+main() passes the decided stock through stock_urgency.urgency_stock() once more
+(a guard) and prints the stock levels before routing; the history line adds
+stock_cap (2), stock_levels ({"0", "1", "2"} offer counts) and max_stock_pushed
+(the largest stock in the routed rows). hm_stock_last_run.json keeps its shape.
 
 H&M (Akamai) blocks plain HTTP clients and Playwright-launched browsers, so this
 starts a normal Chrome with its own profile (hm_chrome_profile/) and remote
@@ -161,12 +168,14 @@ from refresh_live_stock import push_stock_updates, snapshot_ozon_stock, pick_sto
 from warehouse_routing import build_routed_stock_updates
 from archive_helpers import archive_offer_ids, archive_offer_ids_individually
 from margin_pricing import HM_PRICE_HISTORY_FILE, todays_hm_cost_offer_ids
+from stock_urgency import STOCK_CAP, level_counts, levels_line, max_stock, urgency_stock
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 PORT = 9333
 PROFILE = Path(__file__).with_name("hm_chrome_profile")
 HM_RE = re.compile(r"^(HM\d?-|\d-HM-)")
-STOCK_IN, STOCK_FEW, STOCK_OUT = 5, 1, 0
+# Task #394 (owner 2026-12-14): stock on Ozon is only 0, 1 or 2; "in stock" was 5 before.
+STOCK_IN, STOCK_FEW, STOCK_OUT = STOCK_CAP, 1, 0
 MAX_READ_FAIL_SHARE = 0.20
 HISTORY_FILE = "hm_stock_update_history.jsonl"
 DETAIL_FILE = "hm_stock_last_run.json"
@@ -1291,7 +1300,10 @@ def main():
         print(f"DRY RUN — nothing pushed. Details in {DETAIL_FILE}.")
         return 0
 
-    stock_map = {o: d["stock"] for o, d in decisions.items()}
+    # Task #394: only 0, 1 or 2 (decide() already gives 2/1/0; urgency_stock() is the guard).
+    stock_map = {o: urgency_stock(d["stock"]) for o, d in decisions.items()}
+    stock_levels = level_counts(stock_map.values())
+    print(levels_line(stock_levels))
     routed, skipped = build_routed_stock_updates(stock_map)
     before = snapshot_ozon_stock(stock_map.keys())
     ok, bad = push_stock_updates(routed)
@@ -1333,6 +1345,8 @@ def main():
     if earlier:   # task #375, additive: this run reused reads from earlier today
         summary.update({"products_read_earlier_today": len(earlier),
                         "products_read_this_run": sum(1 for r in fresh.values() if "error" not in r)})
+    # task #394, additive: stock on Ozon is only 0, 1 or 2 (the stock-levels health check reads these)
+    summary.update({"stock_cap": STOCK_CAP, "stock_levels": stock_levels, "max_stock_pushed": max_stock(routed)})
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(summary) + "\n")
     print("Done.", json.dumps(summary))

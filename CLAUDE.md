@@ -27,7 +27,7 @@ start-when-available, no parallel instance):
 | Time | Task | Launcher | What |
 |---|---|---|---|
 | 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock |
-| 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 5/1/0, H&M cost capture |
+| 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture |
 | 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers (daily plan). Log ends with `Done. New products <date>: ...` (task #370) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
@@ -45,6 +45,34 @@ Rules shared by the jobs (2026-11-30):
   `sku != 0`, `ozon_offers.py`). Never-created offers (failed import/moderation) are skipped and
   counted as `skipped_not_created` in `stock_update_history.jsonl`, `hm_stock_update_history.jsonl`
   and `price_update_history.jsonl` (there a per-brand dict).
+- **Stock is only 0, 1 or 2** (owner 2026-12-14, task #394, "stock urgency feel"). After every stock
+  check a product's stock on Ozon is 2 when the source has 2 or more, 1 when it has 1, 0 when it is
+  sold out or gone. The rule lives in `stock_urgency.py`: `STOCK_CAP` 2 and `urgency_stock()`, pure and
+  never raises; None, NaN, bool or text that isn't a number gives 0.
+  It is applied where each job decides its stock, so the run history and the app's "Current stock in
+  Ozon" examples show the value really pushed:
+  - `refresh_live_stock.main()` (M&S, 01:00) caps the page counts (`cap_stock_map()`) before routing;
+    `build_stock_updates_for_url()` still returns the raw counts.
+  - `refresh_hm_stock.STOCK_IN` is 2 (was 5); few left 1, sold out / gone 0.
+  - `hm_catalog.STOCK_BY_CODE` is `{2: 2, 1: 1, 0: 0}` (new H&M offers, 03:00).
+  - `update_stocks.push_stock_updates_for()` caps the new-products job's first push of new M&S offers,
+    plus the legacy `update_stocks.main` (its `FALLBACK_STOCK` 20 becomes 2) and `check_todays_stock.py`.
+  - `warehouse_routing.build_routed_stock_updates()` applies `urgency_stock()` to the target row: the
+    last guard for every stock push.
+  Each job prints "Stock levels (at most 2, task #394): 2 -> a offer(s), 1 -> b, 0 -> c" (the M&S and
+  update_stocks lines add "; N offer(s) with more than 2 at the source set to 2") before routing.
+  History keys (additive, no key renamed or removed): `stock_update_history.jsonl` adds `stock_cap` (2),
+  `stock_levels` (`{"0", "1", "2"}` counts of the decided stock), `stock_capped` (offers whose page count
+  was above 2) and `max_stock_pushed` (the largest stock in the routed rows; 0 on the nothing-to-push
+  line); `hm_stock_update_history.jsonl` adds `stock_cap`, `stock_levels` and `max_stock_pushed`.
+  `hm_stock_last_run.json` keeps its exact keys (its decisions now carry 2/1/0); the `Done.` lines and
+  the new-products report are unchanged.
+  Offers no job pushes keep their Ozon stock until the next push: no known URL, unverifiable page, H&M
+  read failed or size not matched, routing skipped for no price, Other brand, and every H&M offer on a
+  morning H&M blocks the 02:00 run. The first run after the merge lowers thousands of offers at once
+  (e.g. 15 -> 2, 5 -> 2), so `comparison.decreased`, `units_after` and the Daily tasks "SKU stock
+  updated" count spike for one day; that is expected. With at most 2 on Ozon a fast seller can show sold
+  out after 2 orders until the next 01:00 / 02:00 run: the owner's trade-off. Check `stock-levels`.
 - **One user of the H&M Chrome at a time** (`hm_chrome_lock.py`, `hm_chrome.lock`): the H&M stock
   job and the H&M part of new products wait for each other (90 min max; dead/3 h old locks are
   taken over). After a power cut, Task Scheduler starts all missed jobs at once; this keeps them apart.
@@ -464,6 +492,15 @@ What the Ozon checks cover:
   2026-12-09 had 1,817. It reads the log, not the history, so a run still going at 11:00 counts too.
   A test runs `hm_candidates` over the real `_next` and counts its log output, so a change to the log
   wording can't quietly make the check pass.
+- `stock-levels` (task #394, not pre_merge: it reads live data): `health_stock_levels_check.py` (stdlib,
+  read-only, no Ozon, M&S or H&M call, no writes) reads the last valid line of `stock_update_history.jsonl`
+  (M&S) and `hm_stock_update_history.jsonl` (H&M); `--ms-history PATH` / `--hm-history PATH` override them.
+  For a line with `stock_cap` it fails on `max_stock_pushed` > 2, a `stock_levels` key other than "0",
+  "1", "2" with a count above 0, or an `examples[*].stock_after` above 2. A line without `stock_cap`
+  (written before task #394) passes with the note "<brand> stock <date>: run from before the 0/1/2 rule -
+  not checked", so the merge day raises no false alarm. A file with no valid line fails ("no line in
+  <file>"). Output: one line per brand (date, stock_levels, max_stock_pushed), the notes, one `PROBLEM:`
+  line per problem, then `Stock levels OK` or `Stock levels: N problem(s)`; exit 1 on a problem.
 - `windows-update-restart` (task #352, not pre_merge: it reads this PC's registry): `python
   windows_update_policy.py --check`, see "Windows Update restarts" below. It fails until the owner has run
   `apply_windows_update_policy.bat` as administrator once: that is expected, never weaken or disable it.
@@ -1168,7 +1205,9 @@ old "under 500g AND under $80" rule): an item whose final sale price that day
 regular warehouse (`REGULAR_WAREHOUSE_ID`) with 0 in the small one. Weight is
 not consulted; it applies to all brands (M&S and H&M alike). No valid price →
 skipped, left where it is. Re-evaluated every stock-sync run, not just once at
-upload (a price change can move eligibility). `warehouse_assignments.json` is
+upload (a price change can move eligibility). The target warehouse gets
+`stock_urgency.urgency_stock(stock)` (task #394: only 0, 1 or 2) and the other
+one 0, so no stock push sends more than 2. `warehouse_assignments.json` is
 self-tracked state (Ozon doesn't reliably report back which warehouse holds
 stock) — **`save_warehouse_assignments()` must merge into the existing file,
 never overwrite** (different daily scripts call it with different-sized

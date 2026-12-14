@@ -181,6 +181,13 @@
     "Traceback \\(most recent call last\\)"
    ],
    "task": "OzonSales_ResumeCutOffJobs"
+  },
+  {
+   "id": "stock-levels",
+   "name": "Stock on Ozon is only 0, 1 or 2",
+   "why": "Owner rule 2026-12-14 (task #394): every product shows at most 2 in stock (urgency); 2 or more at M&S/H&M -> 2, 1 -> 1, sold out -> 0. Fails when the latest M&S or H&M stock run pushed more than 2.",
+   "run": "python health_stock_levels_check.py",
+   "timeout_s": 60
   }
  ]
 }

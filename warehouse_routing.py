@@ -26,10 +26,16 @@ Scope: every offer_id passed to build_routed_stock_updates(), all brands
 weight data wasn't tracked for other brands, and weight is no longer used.
 
 This module only decides the target warehouse and builds the two-sided
-stock write (real count at the target, 0 at the other) -- it doesn't fetch
-stock counts itself. Callers (update_stocks.py, refresh_live_stock.py) still
-own "what's the real stock count," this owns "which warehouse should it be
-in today."
+stock write (the stock at the target, 0 at the other) -- it doesn't fetch
+stock counts itself. Callers (update_stocks.py, refresh_live_stock.py,
+refresh_hm_stock.py) still own "what's the stock," this owns "which
+warehouse should it be in today."
+
+Stock urgency (owner, 2026-12-14, task #394): a product's stock on Ozon is
+only 0, 1 or 2. The callers already apply stock_urgency.urgency_stock() when
+they decide the stock; build_routed_stock_updates() applies it once more to
+the target-warehouse row, as the last guard for every stock push (2 or more
+-> 2, 1 -> 1, anything else -> 0).
 
 Also writes its own routing decisions to WAREHOUSE_STATE_FILE every run
 (business instruction, 2026-09-02: "add number of products in warehouses to
@@ -48,6 +54,7 @@ if sys.platform == "win32":
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 from ozon_client import call
+from stock_urgency import urgency_stock
 
 REGULAR_WAREHOUSE_ID = 1020000320456000   # "Ozpark Bee Concept"
 SMALL_WAREHOUSE_ID = 1020002288795000     # "Small Items Warehouse_below_500gr"
@@ -148,12 +155,13 @@ def decide_target_warehouse(final_price_usd):
 
 
 def build_routed_stock_updates(offer_id_to_stock):
-    """Given {offer_id: real_stock_count}, returns a list of Ozon
-    /v2/products/stocks payload entries that put the real count at the
-    correct warehouse (by the $60 price-only rule) and 0 at the other
-    warehouse for every offer_id, any brand, so a daily re-route (e.g. a
-    price drop into a special offer) actually moves stock rather than just
-    adding it in a second place.
+    """Given {offer_id: stock}, returns a list of Ozon /v2/products/stocks
+    payload entries that put the stock at the correct warehouse (by the $60
+    price-only rule) and 0 at the other warehouse for every offer_id, any
+    brand, so a daily re-route (e.g. a price drop into a special offer)
+    actually moves stock rather than just adding it in a second place.
+    The target row's stock is urgency_stock(stock) (task #394: 2 or more ->
+    2, 1 -> 1, anything else -> 0), so no push sends more than 2.
     Returns (updates, skipped) where skipped lists offer_ids we couldn't
     evaluate (missing/invalid price) — those keep whatever warehouse
     assignment they already have; nothing is written for them here."""
@@ -170,7 +178,7 @@ def build_routed_stock_updates(offer_id_to_stock):
             skipped.append(oid)
             continue
         other = SMALL_WAREHOUSE_ID if target == REGULAR_WAREHOUSE_ID else REGULAR_WAREHOUSE_ID
-        updates.append({"offer_id": oid, "stock": stock, "warehouse_id": target})
+        updates.append({"offer_id": oid, "stock": urgency_stock(stock), "warehouse_id": target})
         updates.append({"offer_id": oid, "stock": 0, "warehouse_id": other})
 
     save_warehouse_assignments(updates)

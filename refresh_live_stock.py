@@ -52,6 +52,15 @@ A third case gets NO stock value at all (task #344, after 2026-12-02..08, when
     history line's `unverifiable_left_unchanged`. A page whose code is a
     DIFFERENT product is still "wrong URL" -> 0, as before.
 
+Stock urgency (owner, 2026-12-14, task #394): the stock pushed is only 0, 1
+or 2. main() caps the page counts with stock_urgency.cap_stock_map() before
+routing (2 or more -> 2, 1 -> 1, sold out / unmatched / wrong URL -> 0), so
+the before/after comparison and the examples show the value really pushed;
+build_stock_updates_for_url() still returns the raw page counts. The history
+line adds stock_cap (2), stock_levels ({"0", "1", "2"} offer counts),
+stock_capped (offers whose page count was above 2) and max_stock_pushed (the
+largest stock in the routed rows; 0 when nothing was pushed).
+
 Stock is routed to the correct warehouse (regular vs. small-items) via
 warehouse_routing.py — price-only rule: final sale price below $60 goes to
 the small-items warehouse, $60+ to the regular one (business instruction,
@@ -77,6 +86,7 @@ from ozon_offers import is_created
 from ozon_mapping import (extract_article_code_from_offer_id, extract_eu_size, extract_letter_size,
                           map_sock_size_to_offer_id_token)
 from category_priority import fetch_live_ms_identifiers
+from stock_urgency import STOCK_CAP, cap_stock_map, level_counts, levels_line, max_stock
 from warehouse_routing import build_routed_stock_updates
 
 LEGACY_URL_MAP_FILE = "legacy_product_urls.csv"
@@ -760,8 +770,13 @@ def main():
               f"not counted as wrong URL). Many of these at once means M&S changed or dropped the code on "
               f"its pages. Full list in {UNVERIFIABLE_SUMMARY_FILE}, details in {UNVERIFIABLE_LOG}.\n")
 
+    # Task #394 (owner 2026-12-14): the stock pushed is only 0, 1 or 2; filled in below once capped.
+    urgency = {"stock_cap": STOCK_CAP, "stock_levels": level_counts(()), "stock_capped": 0,
+               "max_stock_pushed": 0}
+
     def run_stats(**push):
-        """The history line's counts; `push` adds the push-step keys in their usual order."""
+        """The history line's counts; `push` adds the push-step keys in their usual order, then the
+        task #394 stock-level keys."""
         return {
             "date": datetime.now().strftime("%Y-%m-%d"),
             "pages_checked": len(offer_ids_by_url),
@@ -773,6 +788,7 @@ def main():
             "wrong_url_set_to_zero": len(set(all_wrong_url)),
             "unverifiable_left_unchanged": len(unverifiable_ids),
             **push,
+            **urgency,
         }
 
     if not all_updates:
@@ -783,9 +799,13 @@ def main():
                                 None, {}, set())
         return print("Nothing to push.")
 
+    # Task #394: 2 or more on the M&S page -> 2, 1 -> 1, 0 -> 0; the comparison and examples use these.
+    offer_id_to_stock, stock_capped = cap_stock_map({u["offer_id"]: u["stock"] for u in all_updates})
+    urgency.update(stock_levels=level_counts(offer_id_to_stock.values()), stock_capped=stock_capped)
+    print(levels_line(urgency["stock_levels"], stock_capped))
     print("Deciding target warehouse per product (price routing, $60 threshold)...")
-    offer_id_to_stock = {u["offer_id"]: u["stock"] for u in all_updates}
     routed_updates, routing_skipped = build_routed_stock_updates(offer_id_to_stock)
+    urgency["max_stock_pushed"] = max_stock(routed_updates)
     if routing_skipped:
         print(f"{len(routing_skipped)} offer_id(s) skipped for routing (missing price) — "
               f"stock not pushed for these; existing warehouse assignment left as-is.")

@@ -37,16 +37,20 @@ def entries_for(updates, oid):
 
 
 def test_build_routed_stock_updates(monkeypatch):
-    stub_prices(monkeypatch, {"MS-A": 59.99, "MS-B": 60.0, "MS-C": 120.0, "HM-D": 30.0, "HM-E": 75.0})
-    stock = {"MS-A": 3, "MS-B": 4, "MS-C": 5, "MS-X": 7, "HM-D": 2, "HM-E": 6}
+    stub_prices(monkeypatch, {"MS-A": 59.99, "MS-B": 60.0, "MS-C": 120.0, "HM-D": 30.0, "HM-E": 75.0,
+                              "MS-F": 20.0, "HM-G": 80.0})
+    stock = {"MS-A": 3, "MS-B": 4, "MS-C": 5, "MS-X": 7, "HM-D": 2, "HM-E": 6, "MS-F": 1, "HM-G": 0}
     updates, skipped = wr.build_routed_stock_updates(stock)
 
-    assert entries_for(updates, "MS-A") == {SMALL: 3, REGULAR: 0}
-    assert entries_for(updates, "MS-B") == {REGULAR: 4, SMALL: 0}
-    assert entries_for(updates, "MS-C") == {REGULAR: 5, SMALL: 0}
+    # task #394 (owner 2026-12-14): the target warehouse gets only 0, 1 or 2 (2 or more -> 2)
+    assert entries_for(updates, "MS-A") == {SMALL: 2, REGULAR: 0}
+    assert entries_for(updates, "MS-B") == {REGULAR: 2, SMALL: 0}
+    assert entries_for(updates, "MS-C") == {REGULAR: 2, SMALL: 0}
     assert entries_for(updates, "HM-D") == {SMALL: 2, REGULAR: 0}
-    assert entries_for(updates, "HM-E") == {REGULAR: 6, SMALL: 0}
-    for oid in ("MS-A", "MS-B", "MS-C", "HM-D", "HM-E"):
+    assert entries_for(updates, "HM-E") == {REGULAR: 2, SMALL: 0}
+    assert entries_for(updates, "MS-F") == {SMALL: 1, REGULAR: 0}
+    assert entries_for(updates, "HM-G") == {REGULAR: 0, SMALL: 0}
+    for oid in ("MS-A", "MS-B", "MS-C", "HM-D", "HM-E", "MS-F", "HM-G"):
         assert len([u for u in updates if u["offer_id"] == oid]) == 2
     assert skipped == ["MS-X"]
     assert entries_for(updates, "MS-X") == {}

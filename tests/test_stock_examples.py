@@ -136,9 +136,13 @@ def test_ms_main_writes_history_line_with_examples(tmp_path, monkeypatch):
 
     rls.main()
     line = json.loads(path.read_text(encoding="utf-8").strip())
-    # MS-B failed, MS-C unchanged, MS-D routing-skipped -> only MS-A qualifies
-    assert line["examples"] == [{"offer_id": "MS-A", "sku": 1, "url": "https://ms/1",
-                                 "stock_before": 1, "stock_after": 3, "size": "42 (UK 14REG)"}]
+    # MS-B failed, MS-D routing-skipped -> MS-A (page 3) and MS-C (page 5, Ozon 5) qualify; task #394
+    # caps the pushed stock at 2, so MS-A goes 1 -> 2 and MS-C 5 -> 2 (random order)
+    assert sorted(line["examples"], key=lambda e: e["offer_id"]) == [
+        {"offer_id": "MS-A", "sku": 1, "url": "https://ms/1",
+         "stock_before": 1, "stock_after": 2, "size": "42 (UK 14REG)"},
+        {"offer_id": "MS-C", "sku": 3, "url": "https://ms/2",
+         "stock_before": 5, "stock_after": 2, "size": "42 (UK 14REG)"}]
     assert line["products_pushed_ok"] == 2 and line["products_push_failed"] == 1
     assert line["routing_skipped"] == 1 and "comparison" in line
 

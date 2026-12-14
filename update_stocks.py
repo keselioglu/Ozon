@@ -14,6 +14,13 @@ the small-items warehouse, $60+ to the regular one (business instruction,
 2026-11-24, task #47; see that module). Routing is re-evaluated every run, not
 just once at upload, since a special-offer price change can move a product
 in or out of eligibility.
+
+Stock urgency (owner, 2026-12-14, task #394): the stock pushed is only 0, 1
+or 2. push_stock_updates_for() caps the values with stock_urgency.cap_stock_map()
+before routing (2 or more -> 2, 1 -> 1, else 0), so the 03:00 new-products
+job's first push, check_todays_stock.py and main() (whose FALLBACK_STOCK 20
+becomes 2) never send more than 2. build_stock_updates() still returns the raw
+crawled counts.
 """
 import sys
 import time
@@ -25,6 +32,7 @@ if sys.platform == "win32":
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 from ozon_client import call
+from stock_urgency import cap_stock_map, level_counts, levels_line
 from upload_to_ozon import build_sku, find_existing_offer_ids
 from warehouse_routing import build_routed_stock_updates
 
@@ -98,8 +106,10 @@ def push_stock_updates_for(existing_updates):
     if not existing_updates:
         return print("Nothing to update.")
 
+    # Task #394 (owner 2026-12-14): stock on Ozon is only 0, 1 or 2.
+    offer_id_to_stock, capped = cap_stock_map({u["offer_id"]: u["stock"] for u in existing_updates})
+    print(levels_line(level_counts(offer_id_to_stock.values()), capped))
     print("Deciding target warehouse per product (price routing, $60 threshold)...")
-    offer_id_to_stock = {u["offer_id"]: u["stock"] for u in existing_updates}
     updates, routing_skipped = build_routed_stock_updates(offer_id_to_stock)
     if routing_skipped:
         print(f"{len(routing_skipped)} offer_id(s) skipped for routing (missing price) — "

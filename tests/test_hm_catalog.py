@@ -73,7 +73,7 @@ def test_summarize_and_skip_rules():
     rec = hc.summarize_hit(_hit())
     assert rec["ozon_color"] == "black" and rec["type_id"] == TYPE_ID_DRESS and rec["price_try"] == 2299
     sell = hc.sellable_sizes(rec)
-    assert [(s["token"], s["stock"]) for s in sell] == [("XS", 5), ("S", 1)]  # 2 -> 5, 1 -> 1, 0 dropped
+    assert [(s["token"], s["stock"]) for s in sell] == [("XS", 2), ("S", 1)]  # 2 -> 2, 1 -> 1, 0 dropped
     assert hc.skip_reason(rec, set()) is None
     assert hc.skip_reason(rec, {"1375249001"}) == "already on Ozon"
     assert hc.skip_reason(hc.summarize_hit(_hit(productColor={"colorName": "Gri-bej"})), set()) == "colour not mapped"
@@ -91,7 +91,7 @@ def test_build_items_offer_ids_and_attributes():
     assert [i["offer_id"] for i in items] == ["HM-1375249001-XS", "HM-1375249001-S"]
     it = items[0]
     assert it["name"] == "H&M Платье" and it["price"] == str(round(2299 * 0.083, 2))
-    assert it["images"] == ["https://image.hm.com/a.jpg"] and it["_stock"] == 5
+    assert it["images"] == ["https://image.hm.com/a.jpg"] and it["_stock"] == 2
     attrs = {a["id"]: a["values"][0] for a in it["attributes"]}
     assert attrs[31] == {"dictionary_value_id": hc.BRAND_HM_ID}
     assert attrs[8292] == {"value": "HM-1375249"}

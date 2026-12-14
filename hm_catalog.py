@@ -12,8 +12,9 @@ Rules (business, 2026-11-25 -- same "skip rather than guess" rule as the M&S pip
   - colour: exact match in HM_COLORS after stripping pattern words; unknown -> skipped;
   - an article (10 digits = product + colour) that is live on Ozon under any H&M prefix is
     skipped as a whole (no duplicates);
-  - stock: H&M listing stock code 2 (in stock) -> 5, 1 (few left) -> 1, 0 -> 0 -- the same
-    5/1/0 rule refresh_hm_stock.py uses for live H&M products;
+  - stock: H&M listing stock code 2 (in stock) -> 2, 1 (few left) -> 1, 0 -> 0 -- the same
+    2/1/0 rule refresh_hm_stock.py uses for live H&M products (owner 2026-12-14, task #394: stock
+    on Ozon is only 0, 1 or 2; "in stock" was 5 before);
   - price: H&M's current TRY price x upload_to_ozon.TRY_TO_USD_RATE (same rule as M&S uploads).
 offer_id: HM-<10-digit article>-<H&M size name>, like the live H&M listings.
 """
@@ -25,12 +26,13 @@ from ozon_mapping import (
     LETTER_TO_RU_SIZE, RU_SIZE_UNIVERSAL_ID, TYPE_ID_SOCKS, _load_color_dict, _load_size_dict,
     hashtag_attribute, resolve_category_and_type,
 )
+from stock_urgency import STOCK_CAP
 from variant_aspects import colour_name_attribute, maker_size_attribute
 
 BRAND_HM_ID = 5097273          # Ozon brand dictionary "H&M" (as on the live H&M listings)
 BRAND_PREFIX = "H&M "
 MERGE_ATTR_ID = 8292
-STOCK_BY_CODE = {2: 5, 1: 1, 0: 0}
+STOCK_BY_CODE = {2: STOCK_CAP, 1: 1, 0: 0}   # task #394: in stock -> 2 (was 5)
 
 # H&M Turkey women's "shop by product" sections that can hold types we can list.
 HM_SECTIONS = [
