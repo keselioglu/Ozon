@@ -87,3 +87,17 @@ def _fresh_price_refetch_counter(monkeypatch):
     except Exception:
         return
     monkeypatch.setattr(refresh_prices, "UNVERIFIABLE_REFETCHES", 0)
+
+
+@pytest.fixture(autouse=True)
+def _no_ms_page_reads(monkeypatch):
+    """Task #396: improve_content reads M&S product pages for their facts; no network in tests. Every test
+    gets a stub that answers (None, 'unreadable'); the real function stays as _real_fetch_page_facts."""
+    try:
+        import improve_content
+    except Exception:
+        return
+    if not hasattr(improve_content, "_real_fetch_page_facts"):
+        improve_content._real_fetch_page_facts = improve_content.fetch_page_facts
+    monkeypatch.setattr(improve_content, "fetch_page_facts", lambda url, article, **k: (None, "unreadable"))
+    improve_content.reset_page_fetches()

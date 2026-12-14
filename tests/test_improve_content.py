@@ -532,3 +532,426 @@ def test_only_offers_limits_to_the_list_and_ignores_cooldown(env, monkeypatch, t
     ic.run(env["args"]("--only-offers", str(lst)), api_call=api, today=TODAY, products_rows=ROWS)
     assert [p["offer_id"] for p in env["calls"]["push"]] == ["MS-T1-BLACK-42"]
     assert ic.load_offer_list(str(lst)) == {"MS-T1-BLACK-42"}
+
+
+# --- task #396: M&S descriptions from the full page, Состав / Уход from the label -------------------------
+
+import content_facts as cf  # noqa: E402
+import content_text as ct  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_label_model_calls(monkeypatch):
+    """No Anthropic client in these tests (the live folder has a real API key): the label builder answers
+    "no label" unless a test sets one (_label)."""
+    monkeypatch.setattr(ct, "build_label", lambda *a, **k: ({"composition": None, "care": None}, []))
+
+PAGE_FACTS = {
+    "colour": "BLACK", "description": "Bu elbise viskondan yapılmıştır, rahat bir kesime sahiptir.",
+    "details": ["Normal kesim", "Midi boy", "Kısa kollu"], "composition": "%64 polyester, %30 viskon ve %6 elastan",
+    "care": ["30°C'de yıkayınız", "Düşük sıcaklıkta ütüleyiniz"], "other": {"Desen": "Solid"},
+}
+NEW_COMP = "Состав: полиэстер 64%, вискоза 30%, эластан 6%"
+NEW_CARE = "Стирка при 30°C. Гладить при низкой температуре."
+NEW_TEXT = ("Платье из вискозы свободного кроя, длина миди, короткий рукав. Состав: полиэстер 64%, вискоза 30%, "
+            "эластан 6%. Мягкая ткань приятно ощущается на коже и сохраняет форму в течение дня. Черный цвет "
+            "легко сочетается с жакетом, кардиганом или кроссовками. Стирка при 30 градусах, глажка при низкой "
+            "температуре.")
+
+
+def _facts_page(monkeypatch, facts=PAGE_FACTS, state="ok", calls=None):
+    def fake(url, article, **k):
+        if calls is not None:
+            calls.append((url, article))
+        return (dict(facts) if facts is not None else None), state
+    monkeypatch.setattr(ic, "fetch_page_facts", fake)
+
+
+def _label(monkeypatch, comp=NEW_COMP, care=NEW_CARE, calls=None):
+    def fake(source_composition, source_care, client=None):
+        if calls is not None:
+            calls.append((source_composition, source_care))
+        return {"composition": comp, "care": care}, []
+    monkeypatch.setattr(ct, "build_label", fake)
+
+
+def _with_attr(record, attr_id, value):
+    record["attributes"] = [a for a in record["attributes"] if a["id"] != attr_id] + [
+        {"id": attr_id, "values": [{"value": value}]}]
+    return record
+
+
+def _text_only_snapshot(env):
+    """Ratings without the 100-500 condition unmet: only the task #396 rule can pick a description."""
+    snap = {o: _rating(55) for o in ("MS-T1-BLACK-40", "MS-T1-BLACK-42", "MS-T2-RED-40")}
+    path = env["args"]().snapshot
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(snap, f)
+
+
+def test_pick_rule_short_description_only_with_page_facts():
+    rating = _text_rating([])
+    short = _record("MS-1", annotation="Я" * 190)
+    assert "annotation" not in ic.select_actions(rating, short, False, media_ok=False)
+    assert ic.select_actions(rating, short, False, media_ok=False, facts_ok=True)["annotation"] is True
+    assert ic.select_actions(rating, _record("MS-1", annotation="Я" * 299), False, media_ok=False,
+                             facts_ok=True).get("annotation")
+    for n in (300, 464, 480, 500):     # 300-500 is never picked by the new rule
+        assert "annotation" not in ic.select_actions(rating, _record("MS-1", annotation="Я" * n), False,
+                                                     media_ok=False, facts_ok=True), n
+    # the old rule is unchanged: outside 100-500 or the 100-500 condition unmet
+    assert ic.select_actions(rating, _record("MS-1", annotation="Я" * 90), False, media_ok=False).get("annotation")
+    assert ic.select_actions(rating, _record("MS-1", annotation="Я" * 501), False, media_ok=False).get("annotation")
+    assert ic.ANNOTATION_REWRITE_BELOW == 300 and ic.CONTENT_RULE == 2
+    assert ic.MAX_PAGE_FETCHES == 300 and ic.MAX_TEXT_FAILURES == 10
+    assert ic.TEST_PUSH_LOG == "description_test_push_log.jsonl"
+
+
+def test_cooldown_min_rule_only_counts_tagged_nothing_to_do():
+    log = [
+        {"type": "group", "group": "OLD", "date": "2026-11-23", "status": "nothing_to_do"},          # untagged
+        {"type": "group", "group": "R2", "date": "2026-11-23", "status": "nothing_to_do", "rule": 2,
+         "source_facts": "missing"},
+        {"type": "group", "group": "R2NONE", "date": "2026-11-23", "status": "nothing_to_do", "rule": 2,
+         "source_facts": None},
+        {"type": "group", "group": "UNREAD", "date": "2026-11-23", "status": "nothing_to_do", "rule": 2,
+         "source_facts": "unreadable"},
+        {"type": "group", "group": "R1", "date": "2026-11-23", "status": "nothing_to_do", "rule": 1},
+        {"type": "group", "group": "VER", "date": "2026-11-20", "status": "verified"},                # untagged
+        {"type": "group", "group": "TF", "date": "2026-11-23", "status": "text_failed", "rule": 2},
+    ]
+    assert ic.cooldown_groups(log, TODAY, 7) == {"OLD", "R2", "R2NONE", "UNREAD", "R1", "VER"}
+    assert ic.cooldown_groups(log, TODAY, 7, min_rule=2) == {"R2", "R2NONE", "VER"}
+
+
+def test_test_push_groups_are_skipped(env, monkeypatch, tmp_path, capsys):
+    tlog = tmp_path / "description_test_push_log.jsonl"
+    tlog.write_text(json.dumps({"offer_id": "MS-T1-BLACK-42", "verified": True}) + "\nnot json\n\n",
+                    encoding="utf-8")
+    assert ic.load_test_push_offer_ids(str(tlog)) == {"MS-T1-BLACK-42"}
+    assert ic.load_test_push_offer_ids(str(tmp_path / "missing.jsonl")) == set()
+    api = FakeOzon()
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    _facts_page(monkeypatch)
+    ic.run(env["args"]("--test-push-log", str(tlog)), api_call=api, today=TODAY, products_rows=ROWS)
+    # the whole T1/BLACK group (both sizes) is left alone
+    assert [p["offer_id"] for p in env["calls"]["push"]] == ["MS-T2-RED-40"]
+    assert "1 group(s) with offers from description_test_push_log.jsonl" in capsys.readouterr().out
+    assert {e["group"] for e in _log(env["log"]) if e["type"] == "group"} == {"T2_RED"}
+
+
+def test_short_description_rewritten_with_page_facts_and_label(env, monkeypatch, capsys):
+    api = FakeOzon()
+    _with_attr(api.records["MS-T1-BLACK-40"], ic.ATTR_COMPOSITION, "Состав: синтетика")
+    _with_attr(api.records["MS-T1-BLACK-40"], ic.ATTR_CARE, "стирка при 30°с. гладить при низкой температуре")
+    _with_attr(api.records["MS-T1-BLACK-42"], ic.ATTR_COMPOSITION, NEW_COMP + ".")     # already right
+    _with_attr(api.records["MS-T1-BLACK-42"], ic.ATTR_CARE, "Машинная стирка при 30°C.")
+    _with_attr(api.records["MS-T1-BLACK-42"], ic.ATTR_COLOUR, "черный")
+    _text_only_snapshot(env)
+    fetches, labels, texts, checks_seen = [], [], [], []
+    _facts_page(monkeypatch, calls=fetches)
+    _label(monkeypatch, calls=labels)
+    monkeypatch.setattr(ct, "build_annotation",
+                        lambda name, tr, facts, client=None, colour=None: texts.append((facts, colour)) or (NEW_TEXT, None))
+
+    def push(item, checks, api_call=None):
+        env["calls"]["push"].append(item)
+        rec = {"attributes": item["attributes"], "images": item["images"]}
+        checks_seen.append(all(c(rec) for c in checks))
+        return {"verified": True, "status": "imported", "errors": []}
+    monkeypatch.setattr(cm, "push_one_and_verify", push)
+    stats = ic.run(env["args"]("--only", "annotation"), api_call=api, today=TODAY, products_rows=ROWS)
+
+    pushes = {p["offer_id"]: {a["id"]: a["values"] for a in p["attributes"]} for p in env["calls"]["push"]}
+    assert set(pushes) == {"MS-T1-BLACK-40", "MS-T1-BLACK-42", "MS-T2-RED-40"}
+    for attrs in pushes.values():
+        assert attrs[ic.ATTR_ANNOTATION] == [{"value": NEW_TEXT}]
+        assert ct.validate(attrs[ic.ATTR_ANNOTATION][0]["value"]) and len(NEW_TEXT) <= 480
+    # 40: composition and care differ -> both from the label; 42: composition same, care differs
+    assert pushes["MS-T1-BLACK-40"][ic.ATTR_COMPOSITION] == [{"value": NEW_COMP}]
+    assert pushes["MS-T1-BLACK-40"][ic.ATTR_CARE] == [{"value": "стирка при 30°с. гладить при низкой температуре"}]
+    assert pushes["MS-T1-BLACK-42"][ic.ATTR_COMPOSITION] == [{"value": NEW_COMP + "."}]      # live value kept
+    assert pushes["MS-T1-BLACK-42"][ic.ATTR_CARE] == [{"value": NEW_CARE}]
+    assert checks_seen == [True, True, True]          # the 4604/4655 equality checks pass on what was sent
+    # one page read and one label per group; the colour is the group colour plus the Ozon colour values
+    assert fetches == [("https://ms/elbise", "T1"), ("https://ms/elbise2", "T2")]
+    assert len(labels) == 2 and labels[0] == (PAGE_FACTS["composition"], PAGE_FACTS["care"])
+    assert len(texts) == 2 and texts[0][0]["details"] == PAGE_FACTS["details"]
+    assert texts[0][1] == "Black" and texts[1][1] == "Red"
+    offers = {e["offer_id"]: e for e in _log(env["log"]) if e["type"] == "offer"}
+    e40, e42 = offers["MS-T1-BLACK-40"], offers["MS-T1-BLACK-42"]
+    assert e40["annotation_chars"] == len(NEW_TEXT) and e40["actions"] == ["annotation"]
+    assert e40["composition_changed"] is True and e40["care_changed"] is False
+    assert e40["before"] == {"4191": "Платье из вискозы. " * 10, "4604": "Состав: синтетика"}
+    assert e40["after"] == {"4191": NEW_TEXT, "4604": NEW_COMP}
+    assert e42["composition_changed"] is False and e42["care_changed"] is True
+    assert e42["after"] == {"4191": NEW_TEXT, "4655": NEW_CARE}
+    groups = [e for e in _log(env["log"]) if e["type"] == "group"]
+    assert [(g["status"], g["rule"], g["source_facts"]) for g in groups] == [("verified", 2, "ok")] * 2
+    assert stats["annotation"] == 3 and stats["composition"] == 2 and stats["care"] == 2
+    out = capsys.readouterr().out.splitlines()
+    assert "  source facts: description, 3 detail line(s), composition, 2 care line(s) (page ok)" in out
+    assert any(f"MS-T1-BLACK-40: description 189->{len(NEW_TEXT)} chars, composition" in ln for ln in out)
+    assert out[-2] == ("Descriptions (M&S): candidates 3 offer(s), rewritten 3 offer(s), composition corrected 2, "
+                       "care corrected 2, groups without page facts 0.")
+    assert out[-1].startswith("Done. 2 groups / 3 offers improved") and "descriptions 3" in out[-1]
+
+
+def test_no_label_keeps_the_live_composition_and_care(env, monkeypatch):
+    api = FakeOzon()
+    _with_attr(api.records["MS-T2-RED-40"], ic.ATTR_COMPOSITION, "Состав: синтетика")
+    _text_only_snapshot(env)
+    _facts_page(monkeypatch)
+    _label(monkeypatch, comp=None, care=None)
+    monkeypatch.setattr(ct, "build_annotation", lambda *a, **k: (NEW_TEXT, None))
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    ic.run(env["args"]("--only", "annotation"), api_call=api, today=TODAY, products_rows=ROWS)
+    item = next(p for p in env["calls"]["push"] if p["offer_id"] == "MS-T2-RED-40")
+    attrs = {a["id"]: a["values"] for a in item["attributes"]}
+    assert attrs[ic.ATTR_COMPOSITION] == [{"value": "Состав: синтетика"}] and ic.ATTR_CARE not in attrs
+    entry = next(e for e in _log(env["log"]) if e.get("offer_id") == "MS-T2-RED-40")
+    assert entry["composition_changed"] is False and entry["care_changed"] is False
+    assert entry["after"] == {"4191": NEW_TEXT}
+
+
+def test_without_page_facts_a_short_description_is_left_and_not_in_cooldown(env, monkeypatch, capsys):
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    for facts, state in ((None, "unreadable"), (cf.ms_facts_from_specs({"Renk": "BLACK"}), "missing"),
+                         (None, "other_product")):
+        env["log"].unlink(missing_ok=True)
+        _facts_page(monkeypatch, facts=facts, state=state)
+        stats = ic.run(env["args"]("--only", "annotation"), api_call=api, today=TODAY, products_rows=ROWS)
+        assert env["calls"]["push"] == [] and stats["groups_no_facts"] == 2
+        groups = [e for e in _log(env["log"]) if e["type"] == "group"]
+        assert {(g["status"], g["source_facts"], g["rule"]) for g in groups} == {("nothing_to_do", state, 2)}
+        # an unreadable page is looked at again on the next run; missing / other_product start the cooldown
+        expect = set() if state == "unreadable" else {"T1_BLACK", "T2_RED"}
+        assert ic.cooldown_groups(_log(env["log"]), TODAY, 7, min_rule=ic.CONTENT_RULE) == expect
+    assert "groups without page facts 2." in capsys.readouterr().out
+
+
+def test_page_facts_only_read_when_a_description_may_be_rewritten(env, monkeypatch):
+    api = FakeOzon()
+    calls = []
+    _facts_page(monkeypatch, calls=calls)
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    ic.run(env["args"]("--only", "rich"), api_call=api, today=TODAY, products_rows=ROWS)     # annotation not allowed
+    assert calls == []
+    env["log"].unlink()
+    for r in api.records.values():
+        _with_attr(r, ic.ATTR_ANNOTATION, "Я" * 350)      # nothing under 300
+    ic.run(env["args"]("--only", "annotation"), api_call=api, today=TODAY, products_rows=ROWS)
+    assert calls == []
+
+
+def test_products_csv_facts_skip_the_page_read(env, monkeypatch):
+    rows = [dict(r, specs_json=json.dumps({"Renk": "BLACK", cf.MS_DESC_KEY: "Bir elbise.",
+                                           cf.MS_COMPOSITION_KEY: "%100 pamuk"}, ensure_ascii=False))
+            for r in ROWS]
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    calls, texts = [], []
+    _facts_page(monkeypatch, calls=calls)
+    _label(monkeypatch, comp="Состав: хлопок 100%", care=None)
+    monkeypatch.setattr(ct, "build_annotation", lambda name, tr, facts, **k: texts.append(facts) or (NEW_TEXT, None))
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    ic.run(env["args"]("--only", "annotation"), api_call=api, today=TODAY, products_rows=rows)
+    assert calls == [] and len(env["calls"]["push"]) == 3
+    assert texts[0]["description"] == "Bir elbise." and texts[0]["composition"] == "%100 pamuk"
+
+
+def test_text_failed_is_not_a_cooldown_and_stops_after_the_limit(env, monkeypatch, capsys):
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    _facts_page(monkeypatch)
+    _label(monkeypatch)
+    asked = []
+    monkeypatch.setattr(ct, "build_annotation",
+                        lambda *a, **k: asked.append(1) or (None, "failed validation: length 520 characters"))
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    stats = ic.run(env["args"]("--only", "annotation"), api_call=api, today=TODAY, products_rows=ROWS)
+    assert env["calls"]["push"] == [] and len(asked) == 2
+    groups = [e for e in _log(env["log"]) if e["type"] == "group"]
+    assert [g["status"] for g in groups] == ["text_failed", "text_failed"]
+    assert all(g["rule"] == 2 and "failed validation" in " ".join(g["notes"]) for g in groups)
+    assert ic.cooldown_groups(_log(env["log"]), TODAY, 7, min_rule=ic.CONTENT_RULE) == set()
+    out = capsys.readouterr().out
+    assert "candidates 3 offer(s), rewritten 0 offer(s)" in out and stats["annotation"] == 0
+    # MAX_TEXT_FAILURES reached: one line, no more description attempts this run
+    env["log"].unlink()
+    asked.clear()
+    monkeypatch.setattr(ic, "MAX_TEXT_FAILURES", 1)
+    ic.run(env["args"]("--only", "annotation"), api_call=api, today=TODAY, products_rows=ROWS)
+    out = capsys.readouterr().out
+    assert len(asked) == 1 and out.count("no more description attempts this run") == 1
+    assert [e["status"] for e in _log(env["log"]) if e["type"] == "group"] == ["text_failed"]
+    # a group whose other action was pushed is "verified" (the failed description is only a note)
+    env["log"].unlink()
+    ic.run(env["args"]("--only", "annotation,rich"), api_call=api, today=TODAY, products_rows=ROWS)
+    assert {e["status"] for e in _log(env["log"]) if e["type"] == "group"} == {"verified"}
+    assert all(dict((a["id"], a["values"]) for a in p["attributes"])[ic.ATTR_ANNOTATION]
+               == [{"value": "Платье из вискозы. " * 10}] for p in env["calls"]["push"])   # live text kept
+
+
+def test_no_more_text_attempts_after_the_limit(env, monkeypatch):
+    """ctx["no_text"] (MAX_TEXT_FAILURES reached): no page read, no description; a descriptions-only group is
+    'text_stopped' and NOT logged (no nothing_to_do cooldown); other actions still go through."""
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    calls = []
+    _facts_page(monkeypatch, calls=calls)
+    monkeypatch.setattr(ct, "build_annotation", lambda *a, **k: pytest.fail("no description attempts"))
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    snap = json.loads(open(env["args"]().snapshot, encoding="utf-8").read())
+    offer_to_group, info = ic.build_offer_index(ROWS)
+    group = ic.build_groups(snap, offer_to_group, info)[0]
+    ctx = {"api_call": api, "dry_run": False, "snapshot": snap, "stats": ic.new_stats(), "today": TODAY,
+           "budget": ic.UpdateBudget(api), "log_path": str(env["log"]), "photo_default": 8, "photo_cap": 15,
+           "only": {"annotation"}, "offer_cap": None, "no_text": True, "media_ok": False}
+    group["offer_ids"] = ["MS-T1-BLACK-40"]
+    _with_attr(api.records["MS-T1-BLACK-40"], ic.ATTR_ANNOTATION, "Я" * 90)    # the old rule would pick it
+    assert ic.process_group(dict(group), ctx) == "text_stopped"
+    assert not env["log"].exists() and calls == []
+    ctx["only"] = {"annotation", "rich"}
+    assert ic.process_group(dict(group), ctx) == "verified"
+    item = env["calls"]["push"][0]
+    assert dict((a["id"], a["values"]) for a in item["attributes"])[ic.ATTR_ANNOTATION] == [{"value": "Я" * 90}]
+    assert calls == []
+
+
+@pytest.mark.parametrize("text", ["Я" * 501, "Я" * 1200, "Я" * 481, "Длина 65 см. " + "Я" * 350])
+def test_nothing_over_480_or_invalid_is_ever_sent_as_4191(env, monkeypatch, text):
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    _facts_page(monkeypatch)
+    _label(monkeypatch)
+    monkeypatch.setattr(ct, "build_annotation", lambda *a, **k: (text, None))   # a builder gone wrong
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    ic.run(env["args"]("--only", "annotation"), api_call=api, today=TODAY, products_rows=ROWS)
+    assert env["calls"]["push"] == []
+    assert ic.checked_annotation(text) is None
+    groups = [e for e in _log(env["log"]) if e["type"] == "group"]
+    assert {g["status"] for g in groups} == {"text_failed"}
+    assert all("rejected before the push" in " ".join(g["notes"]) for g in groups)
+
+
+def test_every_4191_sent_passes_validate(env, monkeypatch):
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    _facts_page(monkeypatch)
+    _label(monkeypatch)
+    monkeypatch.setattr(ct, "build_annotation", lambda *a, **k: (NEW_TEXT, None))
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    ic.run(env["args"](), api_call=api, today=TODAY, products_rows=ROWS)
+    sent = [a["values"][0]["value"] for p in env["calls"]["push"] for a in p["attributes"]
+            if a["id"] == ic.ATTR_ANNOTATION and a["values"][0]["value"] != "Платье из вискозы. " * 10]
+    assert sent and all(300 <= len(ct.validate(t)) <= 480 for t in sent)
+
+
+def test_dry_run_no_model_calls_prints_facts_and_descriptions_line(env, monkeypatch, capsys):
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    _facts_page(monkeypatch)
+
+    def boom(*a, **k):
+        raise AssertionError("model call in a dry run")
+    monkeypatch.setattr(ct, "build_annotation", boom)
+    monkeypatch.setattr(ct, "build_label", boom)
+    monkeypatch.setattr(cm, "push_one_and_verify", boom)
+    stats = ic.run(env["args"]("--dry-run", "--only", "annotation"), api_call=api, today=TODAY, products_rows=ROWS)
+    out = capsys.readouterr().out.splitlines()
+    assert not env["log"].exists() and stats["annotation"] == 3
+    assert "  source facts: description, 3 detail line(s), composition, 2 care line(s) (page ok)" in out
+    assert any("MS-T1-BLACK-40: description 189->300-480 chars" in ln for ln in out)
+    assert out[-2] == ("Descriptions (M&S, dry run): candidates 3 offer(s), rewritten 3 offer(s), composition "
+                       "corrected 0, care corrected 0, groups without page facts 0.")
+    assert out[-1].startswith("Done. 2 groups / 3 offers improved")
+    assert len("Проверка " * 40) == 360
+
+
+def test_preview_texts_prints_real_texts_and_needs_dry_run(env, monkeypatch, capsys):
+    with pytest.raises(SystemExit):
+        ic.parse_args(["--preview-texts", "1"])
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    _facts_page(monkeypatch)
+    _label(monkeypatch)
+    asked = []
+    monkeypatch.setattr(ct, "build_annotation", lambda *a, **k: asked.append(1) or (NEW_TEXT, None))
+    monkeypatch.setattr(cm, "push_one_and_verify", lambda *a, **k: pytest.fail("push in a dry run"))
+    ic.run(env["args"]("--dry-run", "--only", "annotation", "--preview-texts", "1"), api_call=api, today=TODAY,
+           products_rows=ROWS)
+    out = capsys.readouterr().out
+    assert len(asked) == 1                                   # the first group only
+    assert f"preview description ({len(NEW_TEXT)} chars, valid): {NEW_TEXT}" in out
+    assert f"preview composition (4604): {NEW_COMP}" in out and f"preview care (4655): {NEW_CARE}" in out
+    assert not env["log"].exists()
+
+
+def test_cap_reached_skips_the_page_read(env, monkeypatch):
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    calls = []
+    _facts_page(monkeypatch, calls=calls)
+    monkeypatch.setattr(ct, "build_annotation", lambda *a, **k: (NEW_TEXT, None))
+    _label(monkeypatch)
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    ic.run(env["args"]("--only", "annotation", "--limit-offers", "1"), api_call=api, today=TODAY, products_rows=ROWS)
+    assert calls == [("https://ms/elbise2", "T2")]           # T1 (2 short offers) can't fit: page not read
+    assert [p["offer_id"] for p in env["calls"]["push"]] == ["MS-T2-RED-40"]
+
+
+# --- fetch_page_facts (the real function; the conftest stub replaces it everywhere else) --------------------
+
+def _fixture_extract(monkeypatch, name="ms_page_T38007089.html"):
+    import crawler
+    from pathlib import Path
+    html = (Path(__file__).resolve().parent / "fixtures" / name).read_text(encoding="utf-8")
+
+    class _R:
+        text = html
+
+        def raise_for_status(self):
+            pass
+    monkeypatch.setattr(crawler, "scraper", type("S", (), {"get": lambda self, url, timeout=20: _R()})())
+    urls = []
+
+    def extract(url):
+        urls.append(url)
+        return crawler.extract_product(url)
+    return extract, urls
+
+
+def test_fetch_page_facts_states_cache_pause_and_cap(monkeypatch):
+    real = ic._real_fetch_page_facts
+    ic.reset_page_fetches()
+    extract, urls = _fixture_extract(monkeypatch)
+    sleeps = []
+    facts, state = real("https://ms/kazak", "T38007089", sleep=sleeps.append, extract=extract)
+    assert state == "ok" and facts["composition"] == "%100 merino kuzu yünü" and len(facts["care"]) == 4
+    assert facts["colour"] == "DARK AUBERGINE" and facts["details"][0] == "Normal kesim"
+    assert sleeps == []                                           # no pause before the first read
+    assert real("https://ms/kazak", "T38007089", sleep=sleeps.append, extract=extract) == (facts, "ok")
+    assert urls == ["https://ms/kazak"]                           # cached
+    assert real("https://ms/other", "T59003241J", sleep=sleeps.append, extract=extract) == (None, "other_product")
+    assert len(sleeps) == 1 and 1.0 <= sleeps[0] <= 2.0
+    thin = [{"ms_article_code": "T1", "specs_json": json.dumps({"Renk": "BLACK"})}]
+    f, s = real("https://ms/thin", "T1", sleep=sleeps.append, extract=lambda u: thin)
+    assert s == "missing" and f["colour"] == "BLACK" and not cf.has_source_facts(f)
+    for bad in (lambda u: None, lambda u: [], lambda u: [{"ms_article_code": None}],
+                lambda u: (_ for _ in ()).throw(RuntimeError("403"))):
+        ic.reset_page_fetches()
+        assert real("https://ms/x", "T1", sleep=sleeps.append, extract=bad) == (None, "unreadable")
+    assert real("", "T1", extract=extract) == (None, "unreadable")
+    ic.reset_page_fetches()
+    monkeypatch.setattr(ic, "MAX_PAGE_FETCHES", 1)
+    assert real("https://ms/a", "T38007089", sleep=sleeps.append, extract=extract)[1] == "ok"
+    assert real("https://ms/b", "T38007089", sleep=sleeps.append, extract=extract) == (None, "unreadable")
+    assert urls[-1] == "https://ms/a"                             # the cap: no second read
+    ic.reset_page_fetches()
+
+
+def test_conftest_stub_means_no_network():
+    assert ic.fetch_page_facts("https://www.marksandspencer.com.tr/x/", "T1") == (None, "unreadable")

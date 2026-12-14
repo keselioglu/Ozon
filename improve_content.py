@@ -16,6 +16,11 @@ re-reading the product.
      (margin_pricing.get_real_stock) come first; lowest rating first inside
      each tier. Groups improved (or found with nothing to do) in the last
      CONTENT_COOLDOWN_DAYS days are skipped (content_improvement_log.jsonl).
+     Since task #396 a "nothing_to_do" only counts when it carries "rule" >=
+     CONTENT_RULE (2) and its page facts weren't "unreadable" (the older
+     untagged entries don't block the new pick rule); "verified" always counts.
+     Groups holding an offer from description_test_push_log.jsonl (the owner's
+     2026-12-14 test pushes) are skipped.
   3. Unmet conditions -> actions, per offer_id:
        photo-count condition unmet   -> zoom crops up to the threshold in the
                                         condition text (default
@@ -26,6 +31,10 @@ re-reading the product.
        size table (13164) empty and
        the category has a chart      -> content_media.size_table_for
        improve_attributes asked      -> content_attributes.suggest_attributes
+       description (4191) outside 100-500 characters or the 100-500 condition
+       unmet, or (task #396) under ANNOTATION_REWRITE_BELOW (300) characters
+       while the M&S page has real facts -> content_text.build_annotation,
+                                        300-480 characters from those facts
   4. One merged import item per offer_id, pushed and verified one at a
      time. Each offer_id's result (actions, before rating, verified flag,
      errors) is appended to content_improvement_log.jsonl. A group stops on
@@ -43,11 +52,32 @@ re-reading the product.
   8. Prints the rating change of yesterday's verified batch, measured
      against today's snapshot.
 
+Descriptions from the M&S page (task #396). When a group has an offer whose
+description is under 300 characters (and --only allows annotation), its source
+facts are read first: products.csv specs_json if the row already carries the
+page texts (crawled after task #396), else the group's M&S page
+(fetch_page_facts: crawler.extract_product, read-only, the page's article code
+must be the group's, cached, 1-2 s apart, at most MAX_PAGE_FETCHES per run).
+content_facts.has_source_facts (a description paragraph or detail lines) makes
+the short description a candidate. One text per article+colour group is written
+from those facts (exact fabric mix, fit, length, sleeve, details, care, colour)
+and checked by content_text.validate (300-480 characters, percentages only as
+given, no measurements) again right before the push; nothing over 500 is ever
+put in 4191. The same push corrects Состав (4604) / Уход (4655) to the source
+label (content_text.build_label, one per group) where composition_differs /
+care_differs say so. Offer log entries add annotation_chars, composition_changed,
+care_changed and before/after of the changed attributes (undo); group entries
+add "rule" and "source_facts". A group whose description could not be built is
+"text_failed" (no cooldown); after MAX_TEXT_FAILURES no more are tried this run.
+--preview-texts N (dry run only) prints the real texts of the first N groups.
+
 Idempotent: actions are always derived from the LIVE record, so a re-run
 after a crash only redoes what is still missing.
 
-Final line:
-  Done. G groups / O offers improved (photos P, videos V, rich R, size-table S, attrs A), F failed, avg rating X -> Y (yesterday's batch).
+Last two lines:
+  Descriptions (M&S): candidates N offer(s), rewritten M offer(s), composition corrected C, care corrected R, groups without page facts G.
+  Done. G groups / O offers improved (photos P, videos V, rich R, size-table S, attrs A), F failed, descriptions D, avg rating X -> Y (yesterday's batch).
+(a dry run prints "Descriptions (M&S, dry run): ..."; health_content_check.py reads the Descriptions line).
 """
 import argparse
 import csv
@@ -81,9 +111,20 @@ DEFAULT_MAX_MINUTES = 50
 
 ACTION_KEYS = ("photos", "video", "rich", "size_table", "attrs", "annotation")
 ATTR_ANNOTATION = 4191          # Ozon "Аннотация" (product description)
+ATTR_COMPOSITION = 4604         # Ozon "Состав" (fabric composition)
+ATTR_CARE = 4655                # Ozon "Уход" (care)
+ATTR_COLOUR, ATTR_COLOUR_NAME = 10096, 10097
 # Ozon's text score (content_text.py): 100-500 characters = full 100 points, over 500 = only 50.
 ANNOTATION_OK_MIN, ANNOTATION_OK_MAX = 100, 500
 BATCH_DROP_STOP = 2.0          # yesterday's batch lost more than this (avg rating) -> push nothing today
+
+# Task #396: a description under this many characters is rewritten (300-480) when the M&S page has facts.
+ANNOTATION_REWRITE_BELOW = 300
+CONTENT_RULE = 2               # written as "rule" on every group log entry (rule 2 = task #396's pick rule)
+MAX_PAGE_FETCHES = 300         # M&S product pages read per run for their facts (read-only)
+PAGE_FETCH_PAUSE_S = (1.0, 2.0)
+MAX_TEXT_FAILURES = 10         # groups without a valid description before no more are tried this run
+TEST_PUSH_LOG = "description_test_push_log.jsonl"   # the owner's 2026-12-14 test pushes: never touched
 
 # Group statuses that start the cooldown.
 COOLDOWN_STATUSES = ("verified", "nothing_to_do")
@@ -144,9 +185,17 @@ def append_log(entry, path=LOG_FILE):
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def cooldown_groups(log_entries, today=None, days=CONTENT_COOLDOWN_DAYS):
+def _rule_of(entry):
+    r = entry.get("rule")
+    return r if isinstance(r, int) and not isinstance(r, bool) else 0
+
+
+def cooldown_groups(log_entries, today=None, days=CONTENT_COOLDOWN_DAYS, min_rule=None):
     """Group keys whose LATEST group record, within the last `days` days,
-    is verified / nothing_to_do. A later "retry" lifts the cooldown."""
+    is verified / nothing_to_do. A later "retry" (or "text_failed") lifts the cooldown.
+    min_rule (task #396): a "nothing_to_do" only counts when it was written under that pick rule or a
+    later one ("rule" >= min_rule) and its page facts weren't unreadable; "verified" always counts.
+    None = every nothing_to_do counts (the behaviour before task #396)."""
     today = today or date.today()
     cutoff = today - timedelta(days=days)
     latest = {}
@@ -160,8 +209,32 @@ def cooldown_groups(log_entries, today=None, days=CONTENT_COOLDOWN_DAYS):
             d = date.fromisoformat(e.get("date", ""))
         except ValueError:
             continue
-        if d > cutoff and e.get("status") in COOLDOWN_STATUSES:
-            out.add(key)
+        if d <= cutoff or e.get("status") not in COOLDOWN_STATUSES:
+            continue
+        if (min_rule is not None and e.get("status") == "nothing_to_do"
+                and (_rule_of(e) < min_rule or e.get("source_facts") == "unreadable")):
+            continue
+        out.add(key)
+    return out
+
+
+def load_test_push_offer_ids(path=TEST_PUSH_LOG):
+    """offer_ids in the owner's description test-push log (missing / unreadable file = none)."""
+    out = set()
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and isinstance(e.get("offer_id"), str) and e["offer_id"].strip():
+                    out.add(e["offer_id"].strip())
+    except OSError:
+        pass
     return out
 
 
@@ -240,12 +313,19 @@ def media_host_usable():
         return False
 
 
+def annotation_length(record):
+    """Characters of the live description (4191), stripped; 0 when there is none."""
+    return len(str(cm.attr_value(record or {}, ATTR_ANNOTATION) or "").strip())
+
+
 def select_actions(rating_record, record, size_table_available, photo_default=TARGET_PHOTO_COUNT,
-                   photo_cap=MAX_PHOTO_COUNT, media_ok=True):
+                   photo_cap=MAX_PHOTO_COUNT, media_ok=True, facts_ok=False):
     """Planned actions for one offer_id from its rating and live record:
     {"photos": target, "video": True, "rich": True, "size_table": True,
-     "attrs": [attr_id, ...]} -- only the keys that apply. media_ok False (no host Ozon can
-    download from) -> no photo/video actions."""
+     "attrs": [attr_id, ...], "annotation": True} -- only the keys that apply. media_ok False (no host
+    Ozon can download from) -> no photo/video actions. Description: outside 100-500 characters or the
+    100-500 condition unmet (as before), or (task #396) facts_ok -- the source page has real facts --
+    and the live text is under ANNOTATION_REWRITE_BELOW (300) characters."""
     from content_attributes import improve_attribute_ids_from_rating
 
     actions = {}
@@ -267,6 +347,8 @@ def select_actions(rating_record, record, size_table_available, photo_default=TA
     length = len(str(current).strip())
     if "text_annotation_100_chars" in unmet or not ANNOTATION_OK_MIN < length <= ANNOTATION_OK_MAX:
         actions["annotation"] = True  # missing, too short or too long: 300-480 characters scores 100
+    elif facts_ok and length < ANNOTATION_REWRITE_BELOW:
+        actions["annotation"] = True  # short, and the page has the facts for 300-480 characters
     return actions
 
 
@@ -283,7 +365,16 @@ def describe_actions(actions, record=None):
         ids = sorted(attrs) if isinstance(attrs, dict) else attrs
         parts.append(f"attrs {list(ids)}")
     if "annotation" in actions:
-        parts.append("description 300-480 chars")
+        new = actions["annotation"]
+        if isinstance(new, int) and not isinstance(new, bool) and record is not None:
+            parts.append(f"description {annotation_length(record)}->{new} chars")
+        elif record is not None:
+            parts.append(f"description {annotation_length(record)}->300-480 chars")
+        else:
+            parts.append("description 300-480 chars")
+    for key in ("composition", "care"):
+        if actions.get(key):
+            parts.append(key)
     return ", ".join(parts) or "nothing"
 
 
@@ -423,7 +514,19 @@ class UpdateBudget:
 # ---------------------------------------------------------------------------
 
 def new_stats():
-    return {"groups": 0, "offers": 0, "failed": 0, **{k: 0 for k in ACTION_KEYS}}
+    return {"groups": 0, "offers": 0, "failed": 0, **{k: 0 for k in ACTION_KEYS},
+            "composition": 0, "care": 0, "desc_candidates": 0, "groups_no_facts": 0}
+
+
+def format_descriptions_line(stats, dry_run=False, brand="M&S"):
+    """Task #396: the description summary printed before the Done line (read by health_content_check.py).
+    candidates = offers planned for a description rewrite in the groups looked at; rewritten = verified
+    (planned, in a dry run) description pushes."""
+    tag = f"{brand}, dry run" if dry_run else brand
+    return (f"Descriptions ({tag}): candidates {stats.get('desc_candidates', 0)} offer(s), "
+            f"rewritten {stats.get('annotation', 0)} offer(s), "
+            f"composition corrected {stats.get('composition', 0)}, care corrected {stats.get('care', 0)}, "
+            f"groups without page facts {stats.get('groups_no_facts', 0)}.")
 
 
 def _fmt_avg(v):
@@ -474,6 +577,72 @@ def _load_translation(article):
     return load_translation(article)
 
 
+_PAGE_FACTS_CACHE = {}
+_PAGE_FETCHES = {"count": 0}
+
+
+def reset_page_fetches():
+    """New run: empty page cache, MAX_PAGE_FETCHES available again."""
+    _PAGE_FACTS_CACHE.clear()
+    _PAGE_FETCHES["count"] = 0
+
+
+def fetch_page_facts(url, article, sleep=None, extract=None):
+    """(facts | None, state) from the group's M&S product page (read-only, task #396).
+    state: 'ok' (the page has a description paragraph or detail lines), 'missing' (read fine, no such
+    facts; facts still carry its JSON-LD properties), 'other_product' (the page's article code is another
+    product's: no facts, counted like 'missing'), 'unreadable' (no URL, the read failed, the page has no
+    article code, or MAX_PAGE_FETCHES pages were already read this run). Cached per run; a pause of
+    PAGE_FETCH_PAUSE_S seconds before every read but the first. Never raises."""
+    import random
+    from content_facts import has_source_facts, ms_facts_from_specs
+    article = (article or "").strip()
+    key = ((url or "").strip(), article)
+    if key in _PAGE_FACTS_CACHE:
+        return _PAGE_FACTS_CACHE[key]
+    if not key[0] or not article:
+        return None, "unreadable"
+    if _PAGE_FETCHES["count"] >= MAX_PAGE_FETCHES:
+        return None, "unreadable"   # not cached: a later run reads it
+    if _PAGE_FETCHES["count"]:
+        try:
+            (sleep or time.sleep)(random.uniform(*PAGE_FETCH_PAUSE_S))
+        except Exception:
+            pass
+    _PAGE_FETCHES["count"] += 1
+    try:
+        if extract is None:
+            from crawler import extract_product as extract
+        rows = extract(key[0]) or []
+        row = rows[0] if rows else None
+        code = str((row or {}).get("ms_article_code") or "").strip()
+        if not row or not code or code.lower() == "nan":
+            result = (None, "unreadable")
+        elif code.upper() != article.upper():
+            result = (None, "other_product")
+        else:
+            facts = ms_facts_from_specs(row.get("specs_json"))
+            result = (facts, "ok" if has_source_facts(facts) else "missing")
+    except Exception:
+        result = (None, "unreadable")
+    _PAGE_FACTS_CACHE[key] = result
+    return result
+
+
+def group_facts(group):
+    """(facts, state) for a group whose description may be rewritten: the products.csv specs_json facts
+    (rows crawled after task #396 already carry the page texts: state 'ok', no page read), else the M&S
+    page's facts merged over them (fetch_page_facts). facts is never None (at least the csv facts)."""
+    from content_facts import has_source_facts, merge_facts, ms_facts_from_specs
+    csv_facts = ms_facts_from_specs(group.get("specs_json"))
+    if has_source_facts(csv_facts):
+        return csv_facts, "ok"
+    page, state = fetch_page_facts(group.get("url"), group.get("article"))
+    if page is None:
+        return csv_facts, state
+    return merge_facts(csv_facts, page), state
+
+
 def _suggest_attributes(article, color, record, attr_ids, api_call):
     from content_attributes import suggest_attributes
     return suggest_attributes(article, color, record, attr_ids, api_call=api_call)
@@ -493,22 +662,47 @@ def _checks_for(applied, item):
         checks.append(cm.check_attr_present(int(attr_id)))
     if "annotation" in applied:
         checks.append(cm.check_attr_present(ATTR_ANNOTATION))
+    for key, attr_id in (("composition", ATTR_COMPOSITION), ("care", ATTR_CARE)):
+        if isinstance(applied.get(key), str):
+            checks.append(_check_attr_stripped(attr_id, applied[key]))
     return checks
+
+
+def _check_attr_stripped(attr_id, expected):
+    want = (expected or "").strip()
+    return lambda record: str(cm.attr_value(record, attr_id) or "").strip() == want
+
+
+def _attr_texts(record, attr_id):
+    """Every non-empty value of an attribute on a live record, as text."""
+    out = []
+    for attr in (record or {}).get("attributes") or []:
+        if attr.get("id") == attr_id:
+            for v in attr.get("values") or []:
+                text = str((v or {}).get("value") or "").strip()
+                if text and text not in out:
+                    out.append(text)
+    return out
 
 
 class GroupMedia:
     """Builds each group-level asset once (lazily) and remembers what was
     uploaded so it can be cleaned up."""
 
-    def __init__(self, group, dry_run, notes):
+    def __init__(self, group, dry_run, notes, facts=None, preview=False):
         self.group = group
         self.dry_run = dry_run
         self.notes = notes
+        self.facts = facts          # content_facts dict (task #396), None = from products.csv
+        self.preview = preview      # --preview-texts: real texts in a dry run (nothing pushed)
         self.generated_any = False
         self._crops = None
         self._video = False
         self._rich = False
         self._size = False
+        self._annotation = False
+        self._label = False
+        self.text_failed = False    # the model was asked but no valid description came back
 
     def _source_images(self, record):
         return self.group.get("image_urls") or list((record or {}).get("images") or [])
@@ -565,28 +759,66 @@ class GroupMedia:
                     self._rich = None
         return self._rich
 
+    def _facts(self):
+        if self.facts is None:
+            from content_facts import ms_facts_from_specs
+            self.facts = ms_facts_from_specs(self.group.get("specs_json"))
+        return self.facts
+
+    def colour(self, record):
+        """The item's colour as we know it: the group colour plus the record's 10096 / 10097 values."""
+        parts = []
+        for text in [str(self.group.get("color") or "").strip()] + _attr_texts(record, ATTR_COLOUR) \
+                + _attr_texts(record, ATTR_COLOUR_NAME):
+            if text and text not in parts:
+                parts.append(text)
+        return " / ".join(parts) or None
+
     def long_annotation(self, record):
-        """300-480 character description from on-file facts (content_text), once per group."""
-        if getattr(self, "_annotation", False) is False:
-            if self.dry_run:
+        """300-480 character description from the source facts (content_text), once per article+colour
+        group. Dry run: a 360-character placeholder, no model call (unless --preview-texts)."""
+        if self._annotation is False:
+            if self.dry_run and not self.preview:
                 self._annotation = "Проверка " * 40
             else:
+                from content_facts import has_source_facts
                 translation = _load_translation(self.group["article"])
-                if not translation:
-                    self.notes.append("annotation: no translation on file")
+                facts = self._facts()
+                if not translation and not has_source_facts(facts):
+                    self.notes.append("annotation: no translation on file and no page facts")
                     self._annotation = None
                 else:
                     try:
                         from content_text import build_annotation
                         text, err = build_annotation(record.get("name") or self.group.get("name"),
-                                                          translation, self.group.get("specs_json"))
+                                                     translation, facts, colour=self.colour(record))
                         if err:
                             self.notes.append(f"annotation: {err}")
                         self._annotation = text
                     except Exception as e:
                         self.notes.append(f"annotation failed: {e}")
                         self._annotation = None
+                    self.text_failed = not self._annotation
         return self._annotation
+
+    def label(self):
+        """{"composition", "care"} (Russian Состав / Уход) from the source label, once per group; a part
+        is None when the source has none or no valid text was built. Dry run: no model call."""
+        if self._label is False:
+            empty = {"composition": None, "care": None}
+            facts = self._facts() or {}
+            if (self.dry_run and not self.preview) or not (facts.get("composition") or facts.get("care")):
+                self._label = empty
+            else:
+                try:
+                    from content_text import build_label
+                    label, notes = build_label(facts.get("composition"), facts.get("care"))
+                    self.notes.extend(notes or [])
+                    self._label = {**empty, **{k: v for k, v in (label or {}).items() if k in empty}}
+                except Exception as e:
+                    self.notes.append(f"label failed: {e}")
+                    self._label = empty
+        return self._label
 
     def size_table(self):
         if self._size is False:
@@ -617,10 +849,25 @@ def plan_group(group, snapshot, records, photo_default=TARGET_PHOTO_COUNT, photo
         if not record:
             continue
         actions = select_actions(snapshot.get(oid), record, group.get("_size_available", False),
-                                 photo_default, photo_cap, group.get("_media_ok", True))
+                                 photo_default, photo_cap, group.get("_media_ok", True),
+                                 facts_ok=group.get("_facts_ok", False))
         if actions:
             planned.append((oid, actions))
     return planned
+
+
+def checked_annotation(text, notes=None):
+    """The description as it may go into 4191: content_text.validate() (300-480 characters, Cyrillic, no
+    measurements, ...) passed and never over ANNOTATION_OK_MAX (500). None otherwise (nothing is sent)."""
+    from content_text import validate
+    try:
+        text = validate(text)
+    except ValueError as e:
+        note = f"annotation rejected before the push: {e}"
+        if notes is not None and note not in notes:
+            notes.append(note)
+        return None
+    return text if 0 < len(text) <= ANNOTATION_OK_MAX else None
 
 
 def build_offer_item(oid, actions, record, price_info, media, group, api_call):
@@ -667,10 +914,34 @@ def build_offer_item(oid, actions, record, price_info, media, group, api_call):
     if actions.get("annotation"):
         text = media.long_annotation(record)
         if text:
+            text = checked_annotation(text, media.notes)   # last guard: 300-480, never > 500
+            if not text:
+                media.text_failed = True
+        if text:
+            before, after = {}, {}
             overrides[ATTR_ANNOTATION] = text
-            applied["annotation"] = True
-    if not applied:
+            applied["annotation"] = True if media.dry_run and not media.preview else len(text)
+            before[str(ATTR_ANNOTATION)] = cm.attr_value(record, ATTR_ANNOTATION)
+            after[str(ATTR_ANNOTATION)] = text
+            # Состав / Уход from the source label, in the same push, only where the live value differs
+            import content_text
+            label = media.label() or {}
+            for key, attr_id, differs in (("composition", ATTR_COMPOSITION, content_text.composition_differs),
+                                          ("care", ATTR_CARE, content_text.care_differs)):
+                new = label.get(key)
+                if not new:
+                    continue
+                live = cm.attr_value(record, attr_id)
+                if differs(live, new):
+                    overrides[attr_id] = new
+                    applied[key] = new
+                    before[str(attr_id)] = live
+                    after[str(attr_id)] = new
+            applied["changes"] = {"before": before, "after": after}
+    if not any(k in applied for k in ACTION_KEYS):
         return None, {}
+    if ATTR_ANNOTATION in overrides and len(str(overrides[ATTR_ANNOTATION])) > ANNOTATION_OK_MAX:
+        raise ValueError(f"{oid}: description over {ANNOTATION_OK_MAX} characters -- not sent")
     item = cm.build_merged_import_item(record, price_info, attr_overrides=overrides,
                                        generated_images=generated)
     return item, applied
@@ -678,7 +949,9 @@ def build_offer_item(oid, actions, record, price_info, media, group, api_call):
 
 def process_group(group, ctx):
     """Plans, builds, pushes and verifies one group. Returns the group status:
-    "verified", "retry", "nothing_to_do", "no_quota" or "dry_run"."""
+    "verified", "retry", "nothing_to_do", "text_failed", "text_stopped", "offer_cap", "no_quota" or
+    "dry_run". Task #396: when a description may be rewritten (an offer under 300 characters, annotation
+    allowed by --only), the group's source facts are read first (products.csv, else the M&S page)."""
     api_call, dry_run = ctx["api_call"], ctx["dry_run"]
     snapshot, stats = ctx["snapshot"], ctx["stats"]
     today = ctx["today"]
@@ -686,20 +959,44 @@ def process_group(group, ctx):
     offer_ids = [o for o in group["offer_ids"] if cm.is_ms_offer_id(o)]
     records = cm.fetch_attributes(offer_ids, api_call=api_call)
     notes = []
-    media = GroupMedia(group, dry_run, notes)
     only = ctx.get("only")
+    no_text = bool(ctx.get("no_text"))
+    text_allowed = (not only or "annotation" in only) and not no_text
+    facts, facts_state = None, None
+    short = [o for o in offer_ids if records.get(o) and annotation_length(records[o]) < ANNOTATION_REWRITE_BELOW]
+    cap = ctx.get("offer_cap")
+    if (short and text_allowed and only == {"annotation"} and cap is not None
+            and stats["offers"] + stats["failed"] + len(short) > cap):
+        # descriptions only: the group can't fit under --limit-offers -- don't read its page for nothing
+        print(f"  {group['key']}: {len(short)} short description(s) would pass the --limit-offers {cap} cap "
+              f"-- skipped")
+        return "offer_cap"
+    if text_allowed and short:
+        facts, facts_state = group_facts(group)
+        if facts_state != "ok":
+            stats["groups_no_facts"] = stats.get("groups_no_facts", 0) + 1
+    from content_facts import describe_facts, has_source_facts
+    group["_facts_ok"] = facts_state == "ok" and has_source_facts(facts)
+    preview = bool(dry_run and ctx.get("preview_left", 0) > 0)
+    media = GroupMedia(group, dry_run, notes, facts=facts, preview=preview)
     group["_size_available"] = bool(media.size_table()) if not only or "size_table" in only else False
     group["_media_ok"] = ctx.get("media_ok", True)
     planned = plan_group(group, snapshot, records, ctx["photo_default"], ctx["photo_cap"])
     if only:  # --only: keep just those actions (e.g. descriptions only)
         planned = [(o, a) for o, a in ((o, {k: v for k, v in a.items() if k in only}) for o, a in planned) if a]
+    if no_text:  # MAX_TEXT_FAILURES reached: no more description attempts this run
+        wanted_text = any("annotation" in a for _, a in planned)
+        planned = [(o, a) for o, a in ((o, {k: v for k, v in a.items() if k != "annotation"}) for o, a in planned) if a]
+        if wanted_text and not planned:
+            return "text_stopped"   # not logged: the group is looked at again on the next run
 
     def log_group(status, extra=None):
         if dry_run:
             return
         entry = {"type": "group", "date": today.isoformat(), "ts": datetime.now().isoformat(timespec="seconds"),
                  "group": group["key"], "article": group["article"], "color": group["color"],
-                 "offers": len(planned), "status": status, "notes": notes}
+                 "offers": len(planned), "status": status, "notes": notes,
+                 "rule": CONTENT_RULE, "source_facts": facts_state}
         entry.update(extra or {})
         append_log(entry, ctx["log_path"])
 
@@ -707,7 +1004,6 @@ def process_group(group, ctx):
         log_group("nothing_to_do")
         return "nothing_to_do"
 
-    cap = ctx.get("offer_cap")
     if cap is not None and stats["offers"] + stats["failed"] + len(planned) > cap:
         print(f"  {group['key']}: {len(planned)} offer(s) would pass the --limit-offers {cap} cap -- skipped")
         return "offer_cap"
@@ -718,9 +1014,16 @@ def process_group(group, ctx):
         print(f"  {group['key']}: needs {len(planned)} update(s), only {available} allowed -- skipped")
         return "no_quota"
 
+    text_planned = sum(1 for _, a in planned if "annotation" in a)
+    stats["desc_candidates"] = stats.get("desc_candidates", 0) + text_planned
     prices = cm.fetch_prices([o for o, _ in planned], api_call=api_call)
     print(f"{group['key']} (min rating {_fmt_avg(group['min_rating'])}, "
           f"{len(planned)} offer(s)){' [DRY RUN]' if dry_run else ''}")
+    if facts_state is not None:
+        print(f"  source facts: {describe_facts(facts)} (page {facts_state})")
+    if preview and text_planned:
+        ctx["preview_left"] -= 1
+        _print_preview(media, records[next(o for o, a in planned if "annotation" in a)])
 
     all_ok = True
     pushed_ok = 0
@@ -736,6 +1039,14 @@ def process_group(group, ctx):
             item, applied = None, {}
             entry["errors"] = [str(e)]
         entry["actions"] = [k for k in ACTION_KEYS if k in applied]
+        if "annotation" in applied:
+            changes = applied.get("changes") or {}
+            text = (changes.get("after") or {}).get(str(ATTR_ANNOTATION)) or ""
+            entry["annotation_chars"] = len(text)
+            entry["composition_changed"] = bool(applied.get("composition"))
+            entry["care_changed"] = bool(applied.get("care"))
+            entry["before"] = changes.get("before") or {}
+            entry["after"] = changes.get("after") or {}
         if item is None:
             print(f"  {oid}: nothing buildable ({describe_actions(actions, record)})"
                   + (f" -- {entry['errors'][0]}" if entry["errors"] else ""))
@@ -776,6 +1087,10 @@ def process_group(group, ctx):
             all_ok = False
             break  # stop the group on the first rejection
 
+    for note in notes:
+        if note.startswith(("annotation", "label")):
+            print(f"  ! {note}")
+
     if dry_run:
         if pushed_ok:
             stats["groups"] += 1
@@ -788,6 +1103,10 @@ def process_group(group, ctx):
         stats["groups"] += 1
         log_group("verified", {"verified_offers": pushed_ok, "media_pending_cleanup": media.generated_any})
         return "verified"
+    if all_ok and text_planned and media.text_failed:
+        # a description was planned but no valid text could be built: tried again on the next run
+        log_group("text_failed")
+        return "text_failed"
     if all_ok:
         log_group("nothing_to_do")
         return "nothing_to_do"
@@ -795,11 +1114,32 @@ def process_group(group, ctx):
     return "retry"
 
 
+def _print_preview(media, record):
+    """--preview-texts: the real description and label of one group (dry run, nothing pushed)."""
+    from content_text import validate
+    text = media.long_annotation(record)
+    if text:
+        try:
+            validate(text)
+            verdict = "valid"
+        except ValueError as e:
+            verdict = f"INVALID: {e}"
+        print(f"  preview description ({len(text)} chars, {verdict}): {text}")
+    else:
+        print("  preview description: none built")
+    label = media.label() or {}
+    print(f"  preview composition (4604): {label.get('composition') or '(none: live value kept)'}")
+    print(f"  preview care (4655): {label.get('care') or '(none: live value kept)'}")
+
+
 def _count(stats, applied):
     stats["offers"] += 1
     for k in ACTION_KEYS:
         if k in applied:
             stats[k] += 1
+    for k in ("composition", "care"):
+        if applied.get(k):
+            stats[k] = stats.get(k, 0) + 1
 
 
 # ---------------------------------------------------------------------------
@@ -845,6 +1185,12 @@ def run(args, api_call=None, today=None, products_rows=None):
     today = today or date.today()
     started = time.monotonic()
     deadline = started + max(0.0, float(args.max_minutes)) * 60
+    reset_page_fetches()
+
+    def finish(stats, before_avg=None, after_avg=None):
+        print(format_descriptions_line(stats, args.dry_run))
+        print(format_done_line(stats, before_avg, after_avg))
+        return stats
 
     snapshot = ensure_snapshot(args.snapshot)
     log_entries = load_log(args.log)
@@ -864,12 +1210,10 @@ def run(args, api_call=None, today=None, products_rows=None):
               f"Nothing is pushed today: find out why first (content_improvement_log.jsonl, "
               f"content_rating_snapshot.json). Exit code 2.")
         stats["stopped"] = True
-        print(format_done_line(stats, before_avg, after_avg))
-        return stats
+        return finish(stats, before_avg, after_avg)
     if not snapshot:
         print("No rating snapshot -- nothing to do.")
-        print(format_done_line(stats, before_avg, after_avg))
-        return stats
+        return finish(stats, before_avg, after_avg)
 
     rows = products_rows if products_rows is not None else load_products(args.products)
     offer_to_group, group_info = build_offer_index(rows)
@@ -878,10 +1222,15 @@ def run(args, api_call=None, today=None, products_rows=None):
         live = cm.find_live_ms_offer_ids(api_call=api_call)
     except Exception as e:
         print(f"  ! could not list live offer_ids: {e} -- stopping")
-        print(format_done_line(stats, before_avg, after_avg))
-        return stats
+        return finish(stats, before_avg, after_avg)
 
     groups = build_groups(snapshot, offer_to_group, group_info, live)
+    test_ids = load_test_push_offer_ids(args.test_push_log)
+    if test_ids:   # the owner's 2026-12-14 test pushes (and their sibling sizes) are never touched
+        held = {g["key"] for g in groups if any(o in test_ids for o in g["offer_ids"])}
+        groups = [g for g in groups if g["key"] not in held]
+        print(f"{len(held)} group(s) with offers from {os.path.basename(args.test_push_log)} "
+              f"(the owner's test pushes) -- skipped")
     try:
         off_sale = cm.removed_from_sale([o for g in groups for o in g["offer_ids"]], api_call=api_call)
     except Exception as e:
@@ -897,7 +1246,7 @@ def run(args, api_call=None, today=None, products_rows=None):
     except Exception as e:
         print(f"  ! stock read failed ({e}) -- ranking without stock priority")
         stock = None
-    skip = cooldown_groups(log_entries, today, args.cooldown_days)
+    skip = cooldown_groups(log_entries, today, args.cooldown_days, min_rule=CONTENT_RULE)
     if args.only_offers:  # an explicit list (e.g. a repair): just these offers, cooldown doesn't apply
         want = load_offer_list(args.only_offers)
         groups = [dict(g, offer_ids=[o for o in g["offer_ids"] if o in want]) for g in groups]
@@ -918,11 +1267,13 @@ def run(args, api_call=None, today=None, products_rows=None):
     ctx = {"media_ok": media_ok, "api_call": api_call, "dry_run": args.dry_run, "snapshot": snapshot, "stats": stats,
            "today": today, "budget": budget, "log_path": args.log,
            "photo_default": args.photo_target, "photo_cap": MAX_PHOTO_COUNT,
-           "only": set(args.only) if args.only else None, "offer_cap": args.limit_offers}
+           "only": set(args.only) if args.only else None, "offer_cap": args.limit_offers,
+           "preview_left": args.preview_texts if args.dry_run else 0, "no_text": False}
     if args.only:
         print(f"Only: {', '.join(sorted(args.only))}")
 
     attempted = 0
+    text_failures = 0
     for group in ranked:
         if attempted >= args.limit_groups:
             break
@@ -935,19 +1286,26 @@ def run(args, api_call=None, today=None, products_rows=None):
         if budget.start_allowed - budget.used <= 0:
             print("daily_update share used up -- stopping.")
             break
+        if ctx["no_text"] and ctx["only"] == {"annotation"}:
+            break   # descriptions only, and no more description attempts this run
         try:
             status = process_group(group, ctx)
         except Exception as e:
             print(f"  ! {group['key']}: {e}")
             stats["failed"] += 1
             status = "error"
-        if status in ("verified", "retry", "dry_run", "error"):
+        if status in ("verified", "retry", "dry_run", "error", "text_failed"):
             attempted += 1
+        if status == "text_failed":
+            text_failures += 1
+            if text_failures >= MAX_TEXT_FAILURES and not ctx["no_text"]:
+                ctx["no_text"] = True
+                print(f"{text_failures} group(s) got no valid description -- no more description attempts "
+                      f"this run (they are tried again on the next run).")
 
     if args.dry_run:
         print("DRY RUN -- nothing uploaded or imported; counts above are planned, not pushed.")
-    print(format_done_line(stats, before_avg, after_avg))
-    return stats
+    return finish(stats, before_avg, after_avg)
 
 
 def load_offer_list(path):
@@ -984,10 +1342,17 @@ def parse_args(argv=None):
                     help="file with offer ids (JSON list or one per line): only these, cooldown ignored")
     ap.add_argument("--limit-offers", type=int, default=None,
                     help="max offers pushed (or failed) per run; a group that would pass it is skipped")
+    ap.add_argument("--preview-texts", type=int, default=0, metavar="N",
+                    help="dry run only: build the real description and Состав/Уход for the first N groups "
+                         "and print them with their length and check result (model calls, nothing pushed)")
     ap.add_argument("--snapshot", default=SNAPSHOT_FILE, help=argparse.SUPPRESS)
     ap.add_argument("--log", default=LOG_FILE, help=argparse.SUPPRESS)
     ap.add_argument("--products", default=PRODUCTS_CSV, help=argparse.SUPPRESS)
+    ap.add_argument("--test-push-log", default=TEST_PUSH_LOG, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    if args.preview_texts and not args.dry_run:
+        ap.error("--preview-texts needs --dry-run (it only prints, nothing is pushed)")
+    args.preview_texts = max(0, args.preview_texts)
     args.photo_target = max(1, min(args.photo_target, MAX_PHOTO_COUNT))
     args.update_share = max(0.0, min(args.update_share, CONTENT_UPDATE_SHARE))
     bad = [a for a in (args.only or []) if a not in ACTION_KEYS]

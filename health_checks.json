@@ -154,6 +154,13 @@
    "task": "OzonSales_DailyContent"
   },
   {
+   "id": "content-descriptions",
+   "name": "Content job rewrites short descriptions from the product page, within 100-500 characters",
+   "why": "Owner 2026-12-14 (task #395): Ozon descriptions must carry real facts from the M&S/H&M page. Fails when the 07:30 content job found short descriptions with page facts but rewrote none, or wrote a description over 500 characters (Ozon then scores the text 50 instead of 100, the 2026-12-02 incident).",
+   "run": "python health_content_check.py",
+   "timeout_s": 60
+  },
+  {
    "id": "windows-update-restart",
    "name": "Windows Update can't restart the PC while logged on",
    "why": "2026-12-09 Windows Update restarted the PC at 03:59 and killed the 03:00 new-products run: no new offers that day. The owner chose: never restart while logged on (the daily jobs only run while logged on).",

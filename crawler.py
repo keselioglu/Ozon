@@ -54,6 +54,27 @@ TAG_RE = re.compile(r"<[^>]+>")
 # "wrong URL" page and zero its offers.
 ARTICLE_CODE_SHAPE_RE = re.compile(r"T\d{5,9}[A-Z]{0,2}")
 
+# Page facts (task #396): the texts under the size picker, which the JSON-LD doesn't carry.
+#   <pz-expandable title="Ürün Açıklaması" ...> the description paragraph </pz-expandable>
+#   <div class="product-info__description"> the same paragraph (used when the block is missing)
+#   <pz-expandable title="Ürün Detayı" ...> boxes of lines: detail bullets ("Normal kesim<br>Bisiklet yaka"),
+#       "<name> - <sku>", the composition ("%100 merino kuzu yünü") and the care lines ("40°C'de yıkayınız")
+EXPANDABLE_RE = re.compile(r"<pz-expandable\b([^>]*)>(.*?)</pz-expandable>", re.DOTALL | re.IGNORECASE)
+TITLE_ATTR_RE = re.compile(r'''\btitle\s*=\s*(["'])(.*?)\1''', re.DOTALL)
+DESCRIPTION_DIV_RE = re.compile(
+    r'''<div\b[^>]*\bclass=["'](?:[^"']*\s)?product-info__description(?:\s[^"']*)?["'][^>]*>(.*?)</div>''',
+    re.DOTALL | re.IGNORECASE,
+)
+LINE_BREAK_RE = re.compile(r"<br\s*/?>|</?(?:p|li|div|ul|ol)\b[^>]*>", re.IGNORECASE)
+LI_RE = re.compile(r"<li\b[^>]*>(.*?)</li>", re.DOTALL | re.IGNORECASE)
+SKU_LINE_RE = re.compile(r"^.+\s[-–]\s*\d{6,}$")          # "Detaylı Kadın Tailored Ceket - 10000001435191"
+PERCENT_LINE_RE = re.compile(r"%\s*\d|\d\s*%")
+CARE_WORD_RE = re.compile(r"yıka|yika|ütü|kurut|ağart|temizle|°\s*c", re.IGNORECASE)
+PAGE_DESC_TITLE = "Ürün Açıklaması"
+PAGE_DETAILS_TITLE = "Ürün Detayı"
+PAGE_FACTS_MAX_STR = 1000
+PAGE_FACTS_MAX_LINES = 25
+
 scraper = cloudscraper.create_scraper()
 
 
@@ -123,6 +144,74 @@ def extract_ms_article_code(page_html):
     return None, None
 
 
+def _clean_text(fragment):
+    """HTML fragment -> one line: tags stripped, entities unescaped, whitespace collapsed."""
+    return re.sub(r"\s+", " ", unescape(TAG_RE.sub(" ", fragment or ""))).strip()
+
+
+def _html_lines(fragment):
+    """HTML fragment -> its non-empty text lines (split at <br>, <p>, <li>, <div> boundaries)."""
+    out = []
+    for part in LINE_BREAK_RE.split(fragment or ""):
+        text = _clean_text(part)
+        if text:
+            out.append(text[:PAGE_FACTS_MAX_STR])
+    return out
+
+
+def _title_key(attrs):
+    match = TITLE_ATTR_RE.search(attrs or "")
+    return _clean_text(match.group(2)).casefold() if match else ""
+
+
+def extract_page_facts(html):
+    """{specs key: value} for the page texts found (task #396), only the keys found; pure, never raises.
+    Keys (content_facts): MS_DESC_KEY (paragraph), MS_DETAILS_KEY (bullet lines), MS_COMPOSITION_KEY
+    (the %-line(s) of the detail block, joined with ' '), MS_CARE_KEY (lines after the composition, or
+    with a care word: yıka, ütü, kurut, ağart, temizle, °C). The '<name> - <sku>' line is skipped."""
+    try:
+        from content_facts import MS_CARE_KEY, MS_COMPOSITION_KEY, MS_DESC_KEY, MS_DETAILS_KEY
+        html = html if isinstance(html, str) else ""
+        desc_block, detail_block = None, None
+        for attrs, inner in EXPANDABLE_RE.findall(html):
+            title = _title_key(attrs)
+            if title == PAGE_DESC_TITLE.casefold() and desc_block is None:
+                desc_block = inner
+            elif title == PAGE_DETAILS_TITLE.casefold() and detail_block is None:
+                detail_block = inner
+        facts = {}
+        if desc_block is None:
+            match = DESCRIPTION_DIV_RE.search(html)
+            desc_block = match.group(1) if match else None
+        if desc_block is not None:
+            paragraph = " ".join(_html_lines(desc_block))[:PAGE_FACTS_MAX_STR].strip()
+            if paragraph:
+                facts[MS_DESC_KEY] = paragraph
+        if detail_block is not None:
+            li_items = {_clean_text(x) for x in LI_RE.findall(detail_block)}
+            details, composition, care = [], [], []
+            for line in _html_lines(detail_block):
+                if SKU_LINE_RE.match(line):
+                    continue
+                if PERCENT_LINE_RE.search(line):
+                    composition.append(line)
+                elif line in li_items:
+                    details.append(line)
+                elif composition or CARE_WORD_RE.search(line):
+                    care.append(line)
+                else:
+                    details.append(line)
+            if details:
+                facts[MS_DETAILS_KEY] = details[:PAGE_FACTS_MAX_LINES]
+            if composition:
+                facts[MS_COMPOSITION_KEY] = " ".join(composition)[:PAGE_FACTS_MAX_STR].strip()
+            if care:
+                facts[MS_CARE_KEY] = care[:PAGE_FACTS_MAX_LINES]
+        return facts
+    except Exception:
+        return {}
+
+
 def extract_product(url):
     response = scraper.get(url, timeout=20)
     response.raise_for_status()
@@ -145,6 +234,15 @@ def extract_product(url):
         value = prop.get("value", prop.get("unitText"))
         if name:
             specs[name] = value
+
+    # Task #396: the page texts (description paragraph, detail lines, composition, care) join specs_json.
+    # This also runs in the 01:00 stock and 05:00 price jobs, so any problem leaves specs as before.
+    try:
+        page_facts = {k: v for k, v in extract_page_facts(html).items() if k not in specs}
+        json.dumps(page_facts, ensure_ascii=False)
+        specs.update(page_facts)
+    except Exception:
+        pass
 
     images = product.get("image", [])
     if isinstance(images, str):

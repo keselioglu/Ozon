@@ -31,7 +31,7 @@ start-when-available, no parallel instance):
 | 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers (daily plan). Log ends with `Done. New products <date>: ...` (task #370) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
-| 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 150`: content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, only where Ozon's 100-500 condition is unmet (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). Exits 2 and pushes nothing if yesterday's batch lowered the rating |
+| 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 150`: content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the M&S page has real facts, written from the full page (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the M&S label where they differ; the log ends with `Descriptions (M&S): candidates N offer(s), rewritten M offer(s), ...` then `Done.` (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). Exits 2 and pushes nothing if yesterday's batch lowered the rating |
 | at sign-in + every 30 min 01:15-22:15 | `OzonSales_ResumeCutOffJobs` | `run_resume_cut_off_jobs.bat` | `resume_cut_off_jobs.py`: starts a job above again (`schtasks /run`) when a restart or sign-out cut off its log today, one at a time, only 01:00-21:59; also starts an H&M stock run again that H&M blocked (ABORT, exit code 2), 15 min after it ended (task #375; see "A job cut off by a restart or sign-out is started again" below). Log `resume_cut_off_jobs_YYYY-MM-DD.log` ends with `Done. N cut-off job(s) resumed, M skipped (date).` (`..., K blocked H&M run(s) started again, ...` when one was) |
 
 `daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
@@ -476,6 +476,15 @@ What the Ozon checks cover:
   resume helper started again the same morning (task #375) appends to the same day's log, so
   `log-hm-stock` passes on the retry's own `Done.` and `Finished with exit code 0` lines.
 - `log-content` also fails when the content job stopped itself because yesterday's batch lowered the rating.
+- `content-descriptions` (task #396, not pre_merge: it reads live logs): `health_content_check.py` (stdlib,
+  read-only, no Ozon, M&S or H&M call; `--date`, `--log-dir`, `--days 7`). (a) Today's
+  `content_daily_<date>.log`, per brand the last `Descriptions (M&S|H&M): candidates N offer(s), rewritten M
+  offer(s)` line: N > 0 and M == 0 is a PROBLEM (short descriptions with page facts found, none rewritten); no
+  log, a log from before the change ("run from before task #395 - not checked") or a `STOP:` line are notes.
+  (b) `content_improvement_log.jsonl`: verified, non-dry-run offer entries of the last 7 days with an int
+  `annotation_chars` over 500 or under 100 are a PROBLEM (first 5 offer_ids named); entries without the key are
+  ignored. Prints one line per part, the notes, the PROBLEM lines, then `Content descriptions OK` or `Content
+  descriptions: N problem(s)`; exit 1 on a problem.
 - `log-fix-errors` needs the fixer's `Done. N with Ozon errors` line and fails on a traceback.
 - `ms-identity` (task #346, not pre_merge: it checks live data): `health_ms_identity_check.py` reads the
   last valid line of `stock_update_history.jsonl` and `price_refresh_history.jsonl` (no Ozon or M&S call,
@@ -1148,6 +1157,52 @@ re-confirming which behavior is wanted.
   condition is unmet or the live description is outside 100-500. (2026-12-01/02 the job wrote 600-1500
   characters and cut 151 offers' rating by ~12.5 points; repaired the same day with `--only-offers`.)
   The rating levers that matter are media (weight 45: 8+ photos 60, video 40) and other attributes (30).
+- **Descriptions from the full M&S page** (owner 2026-12-14, task #396). Pick rule (`select_actions(...,
+  facts_ok=)`): as above, plus a live description under `ANNOTATION_REWRITE_BELOW` (300) characters when the
+  product's M&S page has real facts; a 300-500 one (e.g. 464) is never picked by this rule.
+  - **Page facts** (`content_facts.py`, pure): `crawler.extract_page_facts()` reads the page's "Ürün Açıklaması"
+    paragraph (else `div.product-info__description`) and the "Ürün Detayı" lines: detail bullets, the
+    composition (%-lines, e.g. '%64 polyester, %30 viskon ve %6 elastan ... Astarlama - %100 polyester') and
+    the care lines; the "<name> - <sku>" line is skipped. `extract_product()` adds them to `specs_json` under
+    `Ürün Açıklaması` / `Ürün Detayı` / `Kumaş İçeriği` / `Bakım Talimatları` (wrapped: any parse problem
+    leaves specs as before; it also runs in the 01:00 / 05:00 jobs; other columns unchanged).
+    `ms_facts_from_specs()` normalizes them (detail lines with a cm/mm measurement dropped); only a paragraph
+    or detail lines count as facts (`has_source_facts`), the JSON-LD properties alone don't.
+  - **Read on demand**: only for a group with an offer under 300 characters and annotation allowed by `--only`:
+    the products.csv `specs_json` if it already carries the page texts (rows crawled after task #396), else
+    `fetch_page_facts(url, article)` reads the group's M&S page (read-only, the page's article code must be
+    the group's: 'ok' / 'missing' / 'other_product' / 'unreadable', cached per run, 1-2 s apart, at most
+    `MAX_PAGE_FETCHES` (300) per run). The dry run prints "source facts: description, 5 detail line(s),
+    composition, 4 care line(s) (page ok)" per group. tests/conftest.py stubs it (no network in tests).
+  - **Text**: one per article+colour group, `build_annotation(name, translation, facts, colour=)` (colour =
+    group colour + the record's 10096/10097 values; the translation may be missing; when the page gives
+    composition / care, our translation's (often house-default, e.g. 30°C) material / care are not sent).
+    `validate(text, source_text)` also rejects any percentage not in what the model was sent, measurements
+    (см/мм), "рост ... 176" and "размер ... 42"; temperatures are written in words ('°C' has a Latin C).
+    The model aims for ~400 characters; a too-long answer is told how much to cut, and if both tries are only
+    too long the text is cut back to whole leading sentences (300-480, every check passed again; nothing added;
+    the 2026-12-14 preview had a 494-character answer twice). The text is validated again right before the
+    push; nothing over 500 is ever put in 4191.
+  - **Состав (4604) / Уход (4655)** in the same push: `build_label()` (one JSON call per group, one retry):
+    composition only with exactly the label's percentages (house style "Состав: полиэстер 64%, вискоза 30%,
+    эластан 6%; подкладка: полиэстер 100%"), care only with numbers from the label's care lines ('°C'
+    allowed), no extra sentences. Overridden only where `composition_differs` / `care_differs` say the live
+    value differs; a part that fails both tries leaves the live value. Only with a description rewrite.
+  - **Log**: offer entries add `annotation_chars`, `composition_changed`, `care_changed` and `before` /
+    `after` of the changed 4191/4604/4655 (undo); group entries add `"rule": 2` (`CONTENT_RULE`) and
+    `"source_facts"` (the page state, null when not needed). A group whose description could not be built (and
+    nothing else pushed) is `text_failed`: no cooldown, counted as attempted; after `MAX_TEXT_FAILURES` (10)
+    no more description attempts that run.
+  - **Cooldown**: `cooldown_groups(..., min_rule=CONTENT_RULE)`: a `nothing_to_do` only counts when tagged
+    rule >= 2 and its page wasn't 'unreadable' (the old untagged entries, every group on 2026-12-14, don't
+    block the first run); `verified` always counts. Without `min_rule` the behaviour is unchanged (H&M job).
+  - **Test groups**: every group holding an offer_id from `description_test_push_log.jsonl` (the owner's
+    2026-12-14 test pushes: jacket T59003241J grey, jumper T38007089 aubergine and 2 H&M articles) is skipped
+    and counted ("N group(s) with offers from description_test_push_log.jsonl ... skipped").
+  - **Summary**: before the unchanged Done line, `Descriptions (M&S): candidates N offer(s), rewritten M
+    offer(s), composition corrected C, care corrected R, groups without page facts G.` (`Descriptions (M&S,
+    dry run): ...` in a dry run). `--preview-texts N` (dry run only) prints the real text and label of the
+    first N groups with their length and check result (model calls, nothing pushed or logged).
 - **Safety brake**: if yesterday's verified batch lost more than `BATCH_DROP_STOP` (2.0) rating points on
   average, the run pushes nothing and exits 2 (the health check reports it). `--only-offers FILE` (a
   deliberate, listed repair) is exempt and ignores the cooldown.
