@@ -26,7 +26,7 @@ start-when-available, no parallel instance):
 
 | Time | Task | Launcher | What |
 |---|---|---|---|
-| 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock |
+| 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock; then writes `ms_stock_last_run.json` and rebuilds the products list (task #400, see "Product list") |
 | 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture |
 | 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Log ends with `Done. New products <date>: ...` (task #370) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
@@ -567,6 +567,17 @@ What the Ozon checks cover:
   job` and `Finished with exit code 0`, no traceback. Both fail until `python install_resume_task.py` has
   registered the task. The resume helper's own log check is the one `log` check that isn't in
   `resume_cut_off_jobs.JOBS` (the test that keeps them in step leaves it out).
+- `products-list` (task #400, not pre_merge: it reads live data): `health_products_check.py` (stdlib,
+  read-only, no Ozon, M&S or H&M call, no writes; `--register PATH`, `--live-ids PATH`). Fails when
+  `product_register.json` is missing or corrupt or its `built_at` is older than 26 h (or unreadable); when
+  a brand with live offers in `catalog_live_offer_ids.json` has 0 rows; when a brand's row count is outside
+  ±10% of its live groups computed from that file (M&S: each live offer's T-code or offer_id stem, H&M: each
+  live offer's 10-digit article; 2026-12-14: M&S 2,419 rows / 2,335 groups, H&M 1,792 / 1,792); or when the
+  tab's helpers `products_summary` / `products_rows` raise or return nothing for a brand with rows. A
+  missing live-ids file is a note (not compared); a brand without rows is a problem anyway. Prints one line
+  per brand, notes, `PROBLEM:` lines, then `Products list OK` or `Products list: N problem(s)`; exit 1 on a
+  problem. It is listed before `stock-levels` (the stock-levels tests keep that one last). It fails until
+  the list is first built (`python product_register.py`, or the 01:00 M&S stock job).
 
 ## Windows Update restarts (owner decision 2026-12-09, task #352)
 
@@ -746,7 +757,8 @@ task.
 
 **Ozon Sales app** (`planner_ui.pyw`, Desktop shortcut "Ozon Sales" via
 `install_desktop_shortcut.py`, see "Launching the app" below): a tabbed
-tkinter window with three tabs:
+tkinter window with four tabs (the fourth, **Products**, is described in "Product list
+(`product_register.py`) and Products tab" below):
 
 - **Overview**: account snapshot from `account_snapshot.json`. The 4am
   daily_run (step 15) and the 10:00 `MandsOzonDailyReport` job that used to
@@ -869,6 +881,9 @@ tkinter window with three tabs:
   override) and a collapsed **Daily plan allocations (offers)** section
   with the old per-category offer-allocation table and Spread evenly / By
   pool size.
+- **Products** (task #400, `ProductsTab`, after New Product Adding): every live
+  M&S and H&M product with its last stock check; see "Product list
+  (`product_register.py`) and Products tab".
 
 The app is read-only toward Ozon: only `/v4/product/info/limit`, plus the
 read-only `catalog_status.py` / `category_inventory.py` snapshots and
@@ -1087,6 +1102,88 @@ URL is a link that opens the product page in the browser
 recorded in the latest run". "Last" is Ozon's stock read just before the
 push and "Current" the value pushed in that run: the app never reads Ozon
 for this.
+
+## Product list (`product_register.py`) and Products tab
+
+Owner 2026-12-14 (task #400): one product list for both brands, the base for the app's **Products** tab and
+for later daily jobs, which add their own checks to the same rows instead of keeping a second list. Built
+from local files only: `product_register.py` (stdlib only, Tk-free, no playwright / pandas at import; public
+helpers never raise) never calls Ozon, M&S or H&M, and neither does the tab.
+
+- **File** `product_register.json` (gitignored), written atomically (`.tmp`, then `os.replace`) while
+  holding `product_register.lock` (`hm_chrome_lock.acquire(name, wait_s=60, path=<repo>/product_register.lock)`;
+  a lock whose pid is gone, that is over 3 h old (`STALE_S`) or was taken before the last boot is taken
+  over; a lock still held after 60 s -> the refresh reports "product_register.lock is held by another job").
+  Schema `{version: 1, built_at, live_sources: {brand: {source, built}}, products: {key: row}}`.
+- **Row key**: `H&M:<10-digit article>` (the owner's "H&M 10-digit article"; each colour has its own H&M
+  page), `M&S:<source URL>` (the page the 01:00 job reads) or `M&S:offer:<offer_id without its size token>`
+  for an M&S offer with no known URL. M&S URLs come from the 01:00 job's pages (`ms_stock_last_run.json`),
+  then `legacy_product_urls.csv` + `found_product_urls.csv` on top, then `products.csv` (T-code ->
+  `ms_article_code`, a 9+ digit token -> `parent_sku`), then the old list (same order as the job).
+- **Row fields**: `brand`; `code` (H&M: the article; M&S: the most common T-code `T\d{5,9}[A-Z]{0,2}` in its
+  offer_ids, else the offer_id stem); `group` (H&M: the 7-digit product = one H&M product page; M&S: the
+  code); `name` (M&S: `products.csv` by URL, csv module, a locked or missing file keeps the old names; H&M:
+  `hm_inventory.json` titles, ~70% of live articles); `category` (the H&M walk's label, else
+  `daily_plan.category_label_for_name(name)`, imported lazily, only for new or renamed rows); `url`;
+  `offers` (sorted live offer_ids); `first_seen`; `cost` `{try, date}` (the newest row among its offers in
+  the last 8 MB of `price_history.jsonl` (55 MB) / `hm_price_history.jsonl`; kept when none is found);
+  `checks` `{job: {...}}`.
+- **`checks["stock"]`** = `{last_at, result, via, job, last_good_at, pushed, ozon_stock, next_due, detail}`:
+  result `in_stock | few_left | sold_out | gone | size_not_matched | not_readable`, via `category_page |
+  product_page` (both nightly jobs: product_page), job `ms_nightly` / `hm_nightly`, `ozon_stock` =
+  `{offer_id: the last stock we pushed}` (an offer whose push failed keeps its earlier value),
+  `last_good_at` = the last check that read the source (not `not_readable`).
+- **Live offers** per brand (`refresh_from_local()`): the freshest live list, `catalog_live_offer_ids.json`
+  (`built`) or a job's own list, recorded in `live_sources` (today: the M&S 01:00 job's created offers on
+  the pages it read, stamped with `started_at`). New offers join (`first_seen`), rows with no live offer
+  leave; joined / left counts are returned. No list for a brand: its rows stay as they are.
+  `catalog_live_offer_ids.json` can't tell sku-0 offers apart, so a never-created offer can show there.
+- **M&S checks** from `ms_stock_last_run.json` (written by `refresh_live_stock.py` after its history line,
+  and on the "Nothing to push" path; gitignored, atomic: `{version 1, date, started_at, finished_at, pushed,
+  pages: {url: {offers, warning, read_failed}}, stock: {offer_id: the capped stock sent to the push},
+  failed_push, routing_skipped, unverifiable, wrong_url, unmatched}`): a page fetch error or no data ->
+  `not_readable`; only unverifiable offers -> `not_readable` (stock unchanged); otherwise from the pushed
+  stocks: any 2 -> `in_stock`, any 1 -> `few_left`, else `sold_out`; a failed or unrouted push -> `pushed`
+  false. `last_at` = the run's `finished_at`. Then the job calls `product_register.refresh_from_local()`
+  and prints `Products list: M&S N products (+a, -b), H&M M products (+c, -d); saved product_register.json`.
+  Both steps are wrapped: any error is one `WARNING: products list not updated: ...` line; the Done line,
+  the exit code and the history line are unchanged.
+- **H&M checks** from `hm_stock_last_run.json`, only when its `pushed` isn't false: per article from its
+  offers' decisions (any in_stock -> `in_stock`, any few_left -> `few_left`, all product/colour gone ->
+  `gone`, else `sold_out`); no decision and its product failed -> `not_readable`; requested (the article in
+  `hm_stock_reads_today.json`'s `arts`) but no decision -> `size_not_matched`; not read in that run ->
+  nothing. `last_at` = the product's `read_at` in `hm_stock_reads_today.json` when that file is for the same
+  day, else the file's `date`. **A check is imported only when it is newer than the row's
+  `checks.stock.last_at`**, so a later H&M job's check is never overwritten (re-importing a run is a no-op).
+- **next_due**: nightly mode = the next `nightly_at` after `last_at`; any other mode (`rolling`, for a later
+  job) = `last_at + cycle_hours`. A row never checked is due one cycle after `first_seen`.
+- **Settings**: `DEFAULT_SETTINGS` deep-merged with the optional gitignored `product_register_settings.json`
+  (unreadable / not an object / an invalid value -> the defaults). Per brand `stock = {mode "nightly",
+  cycle_hours 24, overdue_grace_hours 6, nightly_at "01:00" (M&S) / "02:00" (H&M)}`. Helpers `settings()`,
+  `cycle_hours(brand)`, `is_overdue(row, brand_settings, now)` = now > due + grace.
+- **The checks extension**: `record_check(reg, key, job, /, **fields)` adds or merges `checks[job]` of one
+  row without touching the other checks (`job` is positional-only, so a check may carry its own `job`
+  field); `due_rows(reg, job, now)` = the keys whose `job` check is missing or due (never checked first).
+  Later price / content / error jobs add `checks["price"]` and so on to the same rows, under the same lock
+  (`save(reg)` / `refresh_from_local`).
+- **CLI**: `python product_register.py` rebuilds and saves, printing one line per brand (rows, groups,
+  offers, live list, checks imported), notes, and `Products list: M&S N products (+a, -b), H&M M products
+  (+c, -d); saved product_register.json`; `--dry-run` prints only (`...; dry run, nothing saved`), takes no
+  lock and writes nothing; `--repo PATH`. 2026-12-14 dry run on the live folder: M&S 2,419 products (2,299
+  articles, 12,958 offers), H&M 1,792 colour articles (1,105 products, 7,158 offers), 1,738 H&M checks.
+- **Products tab** (`planner_ui.ProductsTab`, `TAB_NAMES` = Overview, Daily tasks, New Product Adding,
+  Products; `DEFAULT_TAB` unchanged): header (title, "list as of <built_at>" in the warning colour past
+  26 h or when missing, one **Refresh** button: `refresh_from_local` + reload on a worker thread through
+  `app.post`, never two at once), one summary line per brand (`summary_text(products_summary(...))`, e.g.
+  "H&M: 1,792 products (1,105 H&M products) · checked in the last 24 h N · within the cycle (24 h) N ·
+  overdue 0 · nightly 02:00"), filters (Brand All / M&S / H&M, Search over code / name / offer_id, Overdue
+  only, Sort Next due / Last check / Code), a Treeview Brand | Code | Name | Category | Sizes | Stock on
+  Ozon ("3 of 5 sizes in stock") | Last check | Result | Read via | Next due | Cost ("₺1,299.95
+  (2026-12-14)"), overdue rows highlighted, double-click opens the source URL, footnote "View only. The
+  stock jobs update this list; the app never calls Ozon for it." The pure helpers (`products_summary`,
+  `products_rows`, `summary_text`) live in `product_register.py` so the `products-list` health check uses
+  the same code; `planner_ui` exposes them under the same names, plus `products_list_asof` /
+  `products_sort_key` / `products_count_text`.
 
 ## Category/type mapping (`ozon_mapping.py`)
 

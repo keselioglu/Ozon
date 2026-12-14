@@ -454,7 +454,16 @@ def test_sizes_and_catalog_freshness_are_gone():
     for gone in ("size_rows", "freshness_rows", "SIZES_TOP_N", "on_toggle_sizes",
                  "_render_sizes", "_render_freshness", "CATALOG_MISSING_NOTE"):
         assert gone not in names, gone
-    strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    # task #400: the separate Products tab has its own 'Products' title and 'Sizes' column; the guard is
+    # about the Overview, so only that tab's class and its PRODUCTS_* / TAB_PRODUCTS constants are left out
+    products_tab = {id(n) for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "ProductsTab"
+                    for n in ast.walk(c)}
+    products_tab |= {id(n) for a in tree.body if isinstance(a, ast.Assign)
+                     and any(isinstance(t, ast.Name) and (t.id.startswith("PRODUCTS_") or t.id == "TAB_PRODUCTS")
+                             for t in a.targets)
+                     for n in ast.walk(a)}
+    strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+               and id(n) not in products_tab]
     assert not any("Catalog freshness" in s for s in strings)
     assert not any("Sizes" in s for s in strings)
     for word in ("Products", "Articles", "Unparsed"):

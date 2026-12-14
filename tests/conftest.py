@@ -84,6 +84,9 @@ def _no_real_unverifiable_files(monkeypatch, tmp_path):
         monkeypatch.setattr(refresh_live_stock, name, str(tmp_path / getattr(refresh_live_stock, name)))
     monkeypatch.setattr(refresh_live_stock, "UNVERIFIABLE_PAGES", [])
     monkeypatch.setattr(refresh_live_stock, "UNVERIFIABLE_REFETCHES", 0)
+    # Task #400: main() writes ms_stock_last_run.json and rebuilds the products list in that file's folder;
+    # both must land in tmp_path, never in the live folder (Dev Manager runs these tests there).
+    monkeypatch.setattr(refresh_live_stock, "MS_LAST_RUN_FILE", str(tmp_path / "ms_stock_last_run.json"))
 
 
 @pytest.fixture(autouse=True)

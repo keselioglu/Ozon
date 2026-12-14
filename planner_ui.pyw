@@ -42,6 +42,15 @@ Tabs, in order:
   * New Product Adding (opens first; class PrioritizationTab, alias
     NewProductAddingTab) -- the URL targets per brand x sub category from
     new_product_plan.json, plus the daily offer plan (daily_plan.json).
+  * Products (ProductsTab, task #400) -- every live M&S product page and H&M
+    colour article from product_register.json with its last stock check
+    (time, result, read via, next due), stock on Ozon and cost: 'list as of'
+    (warning colour past 26h), one summary line per brand, Brand / Search /
+    Overdue only / Sort filters (pure helpers products_rows /
+    products_summary from product_register.py), overdue rows highlighted,
+    double-click opens the product page. Refresh (its only button) rebuilds
+    the list from the local job files on a worker thread
+    (product_register.refresh_from_local: no Ozon, M&S or H&M call).
 
 Later tasks add or replace tabs through the module-level hook
 register_tab(name, builder), usable as a plain call or as a decorator;
@@ -115,6 +124,7 @@ if str(HERE) not in sys.path:
 import daily_plan  # noqa: E402  (pure logic + local JSON; never calls Ozon)
 import new_product_plan  # noqa: E402  (pure logic + local JSON; never calls Ozon)
 import new_sources  # noqa: E402  (offline: local JSON + TASKS.md; never fetches the URL)
+import product_register  # noqa: E402  (the Products tab's list: local job files only, never calls Ozon / M&S / H&M)
 import product_rules  # noqa: E402  (pure logic + local JSON; refresh_live_snapshot pages the Ozon product list via catalog_status, worker thread only)
 import task_status  # noqa: E402  (read-only: local JSON + a scheduler query, never changes a task)
 
@@ -1826,6 +1836,61 @@ def sources_warnings(snap):
     return out
 
 
+# --- Products tab (pure; task #400) -----------------------------------------------------
+# The list itself and its filters live in product_register.py (stdlib, also used by the
+# products-list health check); the tab only shows them. No Ozon, M&S or H&M call.
+
+PRODUCTS_BRANDS = ("All", MS, HM)
+PRODUCTS_SORTS = (("Next due", "next_due"), ("Last check", "last_check"), ("Code", "code"))
+PRODUCTS_TABLE_COLUMNS = (  # (key, heading, width)
+    ("brand", "Brand", 50), ("code", "Code", 95), ("name", "Name", 230), ("category", "Category", 95),
+    ("sizes", "Sizes", 45), ("stock", "Stock on Ozon", 140), ("last_check", "Last check", 115),
+    ("result", "Result", 110), ("via", "Read via", 95), ("next_due", "Next due", 115),
+    ("cost", "Cost", 150))
+PRODUCTS_FOOTNOTE = "View only. The stock jobs update this list; the app never calls Ozon for it."
+PRODUCTS_HINT = "Double-click a product to open its page on the M&S / H&M site."
+PRODUCTS_STALE_HOURS = product_register.STALE_HOURS
+PRODUCTS_NO_LIST_TEXT = "No products list yet: click Refresh (or wait for tonight's stock jobs)"
+PRODUCTS_CORRUPT_TEXT = "product_register.json is unreadable: click Refresh"
+PRODUCTS_SEARCH_DELAY_MS = 250
+
+products_summary = product_register.products_summary   # (reg, brand, now, cfg) -> counts for one brand
+products_rows = product_register.products_rows         # (reg, brand, search, overdue_only, sort, now, cfg)
+summary_text = product_register.summary_text           # (summary) -> one line per brand
+
+
+def products_sort_key(label):
+    """'Next due' -> 'next_due' (unknown labels -> 'next_due'). Pure."""
+    return dict(PRODUCTS_SORTS).get(label, "next_due")
+
+
+def products_list_asof(reg, status="ok", now=None):
+    """(text, stale) for the header: 'list as of 2026-12-14 02:36', stale past PRODUCTS_STALE_HOURS or
+    without a built_at; a missing / corrupt file gives its own text (stale). Pure, never raises."""
+    try:
+        if status == "missing" or (reg is None and status != "corrupt"):
+            return PRODUCTS_NO_LIST_TEXT, True
+        if status == "corrupt":
+            return PRODUCTS_CORRUPT_TEXT, True
+        built = product_register.parse_time((reg or {}).get("built_at"))
+        if built is None:
+            return "list as of ?", True
+        age = product_register.built_age_hours(reg, now)
+        text = f"list as of {built:%Y-%m-%d %H:%M}"
+        stale = age is None or age > PRODUCTS_STALE_HOURS
+        return (text + f" (older than {PRODUCTS_STALE_HOURS}h)" if stale else text), stale
+    except Exception:
+        return "list as of ?", True
+
+
+def products_count_text(shown, total):
+    """'4,211 products' or '12 of 4,211 products shown'. Pure."""
+    try:
+        return f"{total:,} products" if shown == total else f"{shown:,} of {total:,} products shown"
+    except Exception:
+        return ""
+
+
 # --- Tabs (pure registration hook; no tkinter at module level) --------------------
 
 APP_TITLE = "Ozon Sales"
@@ -1837,7 +1902,8 @@ TAB_OVERVIEW = "Overview"
 TAB_DAILY = "Daily tasks"
 TAB_PRIORITIZATION = "New Product Adding"
 TAB_NEW_PRODUCT_ADDING = TAB_PRIORITIZATION
-TAB_NAMES = (TAB_OVERVIEW, TAB_DAILY, TAB_PRIORITIZATION)
+TAB_PRODUCTS = "Products"  # task #400
+TAB_NAMES = (TAB_OVERVIEW, TAB_DAILY, TAB_PRIORITIZATION, TAB_PRODUCTS)
 DEFAULT_TAB = TAB_PRIORITIZATION  # New Product Adding opens first
 DAILY_REFRESH_MS = 60_000  # Daily tasks auto-refresh interval
 DAILY_FIRST_REFRESH_MS = 100
@@ -3792,6 +3858,195 @@ class NewProductRulesTab(_WidgetHelpers):
 
 
 register_tab(TAB_PRIORITIZATION, NewProductRulesTab)
+
+
+class ProductsTab(_WidgetHelpers):
+    """Products (task #400): every live M&S and H&M product from product_register.json with its last
+    stock check, one summary line per brand, filters (brand, search, overdue only, sort) and a table.
+    View only: Refresh (the tab's only button) rebuilds the list from the local job files
+    (product_register.refresh_from_local: no Ozon, M&S or H&M call) on a worker thread and hands the
+    result back through app.post; loads and refreshes never overlap (self.busy). Filtering and sorting
+    are the pure helpers products_rows / products_summary. Double-click opens the product's page."""
+
+    def __init__(self, app, parent):
+        self.app = app
+        self.tk, self.ttk = app.tk, app.ttk
+        self.dpi = app.dpi
+        self.busy = False
+        self.reg = None
+        self.status = None
+        self.cfg = None
+        self._urls = {}
+        self._search_after = None
+        tk, ttk = self.tk, self.ttk
+
+        outer = tk.Frame(parent, bg=BG)
+        outer.pack(fill="both", expand=True)
+        head = tk.Frame(outer, bg=BG)
+        head.pack(fill="x")
+        self.label(head, TAB_PRODUCTS, 14, bold=True).pack(side="left")
+        self.refresh_btn = self.button(head, "Refresh", self.refresh)
+        self.refresh_btn.pack(side="right")
+        self.asof_label = self.label(head, "loading the products list…", 9, MUTED)
+        self.asof_label.pack(side="right", padx=(0, 10))
+
+        box = tk.Frame(outer, bg=CARD, padx=12, pady=8)
+        box.pack(fill="x", pady=(10, 0))
+        self.summary_labels = {}
+        for brand in (MS, HM):
+            lbl = tk.Label(box, text=f"{brand}: …", bg=CARD, fg=FG, font=(FONT, 10), anchor="w", justify="left")
+            lbl.pack(anchor="w")
+            self.summary_labels[brand] = lbl
+
+        filters = tk.Frame(outer, bg=BG)
+        filters.pack(fill="x", pady=(8, 0))
+        self.brand_var = tk.StringVar(value="All")
+        self.search_var = tk.StringVar(value="")
+        self.overdue_var = tk.BooleanVar(value=False)
+        self.sort_var = tk.StringVar(value=PRODUCTS_SORTS[0][0])
+        self.label(filters, "Brand", 9, MUTED).pack(side="left")
+        brand_box = ttk.Combobox(filters, textvariable=self.brand_var, values=list(PRODUCTS_BRANDS),
+                                 state="readonly", width=6)
+        brand_box.pack(side="left", padx=(4, 14))
+        brand_box.bind("<<ComboboxSelected>>", lambda e: self._render_table())
+        self.label(filters, "Search", 9, MUTED).pack(side="left")
+        tk.Entry(filters, textvariable=self.search_var, width=28, bg="#3f3f3b", fg=FG, insertbackground=FG,
+                 relief="solid", bd=1, font=(FONT, 10)).pack(side="left", padx=(4, 14))
+        self.search_var.trace_add("write", lambda *a: self._search_changed())
+        tk.Checkbutton(filters, text="Overdue only", variable=self.overdue_var, command=self._render_table,
+                       bg=BG, fg=FG, selectcolor=CARD, activebackground=BG, activeforeground=FG,
+                       font=(FONT, 9), bd=0, highlightthickness=0).pack(side="left", padx=(0, 14))
+        self.label(filters, "Sort", 9, MUTED).pack(side="left")
+        sort_box = ttk.Combobox(filters, textvariable=self.sort_var, values=[s for s, _ in PRODUCTS_SORTS],
+                                state="readonly", width=10)
+        sort_box.pack(side="left", padx=(4, 14))
+        sort_box.bind("<<ComboboxSelected>>", lambda e: self._render_table())
+        self.count_label = self.label(filters, "", 9, MUTED)
+        self.count_label.pack(side="right")
+
+        table = tk.Frame(outer, bg=BG)
+        table.pack(fill="both", expand=True, pady=(6, 0))
+        self.tree = ttk.Treeview(table, columns=[c[0] for c in PRODUCTS_TABLE_COLUMNS], show="headings",
+                                 selectmode="browse")
+        for key, heading, width in PRODUCTS_TABLE_COLUMNS:
+            self.tree.heading(key, text=heading)
+            self.tree.column(key, width=self.px(width), anchor="e" if key == "sizes" else "w",
+                             stretch=key == "name")
+        self.tree.tag_configure("overdue", background="#4d2b29", foreground=FG)
+        ysb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=ysb.set)
+        ysb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Double-1>", self._open_product)
+
+        self.msg = self.label(outer, "", 9, MUTED, wraplength=self.px(1100))
+        self.msg.pack(anchor="w", pady=(6, 0))
+        self.label(outer, f"{PRODUCTS_FOOTNOTE} {PRODUCTS_HINT}", 8, MUTED,
+                   wraplength=self.px(1100)).pack(anchor="w", pady=(2, 0))
+
+        self.app.root.after(100, self._load)
+
+    # ---------- data (worker thread -> app.post -> UI thread) ----------
+    def _start(self, work):
+        """Runs work() on a daemon thread unless a load / refresh is already running."""
+        if self.busy:
+            return False
+        self.busy = True
+        self.refresh_btn.configure(state="disabled")
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def _load(self):
+        def work():  # worker thread: no Tk calls here
+            reg, status = product_register.load_with_status(str(HERE))
+            cfg = product_register.settings(str(HERE))
+            self.app.post(self._loaded, reg, status, cfg, None)
+        self._start(work)
+
+    def refresh(self):
+        """Refresh button: rebuild the list from the local job files, then show it."""
+        def work():  # worker thread: no Tk calls here
+            res = product_register.refresh_from_local(repo=str(HERE))
+            cfg = product_register.settings(str(HERE))
+            if res.get("ok"):
+                self.app.post(self._loaded, res.get("register"), "ok", cfg, res)
+            else:
+                reg, status = product_register.load_with_status(str(HERE))
+                self.app.post(self._loaded, reg, status, cfg, res)
+        if self._start(work):
+            self.asof_label.configure(text=f"refreshing from the local job files since {datetime.now():%H:%M}…",
+                                      fg=STATUS["running"])
+
+    def _loaded(self, reg, status, cfg, res):
+        try:
+            self.reg, self.status, self.cfg = reg, status, cfg
+            if res is None:
+                self.msg.configure(text="", fg=MUTED)
+            elif res.get("ok"):
+                notes = "; ".join(res.get("notes") or [])
+                self.msg.configure(text=f"Refreshed {datetime.now():%H:%M}: {product_register.result_line(res)}"
+                                        + (f" · {notes}" if notes else ""), fg=STATUS["good"])
+            else:
+                self.msg.configure(text=f"Refresh failed {datetime.now():%H:%M}: "
+                                        f"{product_register.result_line(res)}", fg=STATUS["critical"])
+            self.render()
+        except Exception as e:
+            print(f"Products render failed: {e}")
+        finally:
+            self.busy = False
+            self.refresh_btn.configure(state="normal")
+
+    # ---------- drawing (UI thread only) ----------
+    def render(self):
+        now = datetime.now()
+        text, stale = products_list_asof(self.reg, self.status, now)
+        self.asof_label.configure(text=text, fg=STATUS["warning"] if stale else MUTED)
+        for brand, lbl in self.summary_labels.items():
+            if self.reg is None:
+                lbl.configure(text=f"{brand}: —", fg=MUTED)
+                continue
+            s = products_summary(self.reg, brand, now, self.cfg)
+            lbl.configure(text=summary_text(s), fg=STATUS["warning"] if s.get("overdue") else FG)
+        self._render_table()
+
+    def _search_changed(self):
+        if self._search_after is not None:
+            try:
+                self.app.root.after_cancel(self._search_after)
+            except Exception:
+                pass
+        self._search_after = self.app.root.after(PRODUCTS_SEARCH_DELAY_MS, self._render_table)
+
+    def _render_table(self):
+        self._search_after = None
+        self.tree.delete(*self.tree.get_children())
+        self._urls = {}
+        if self.reg is None:
+            self.count_label.configure(text="")
+            return
+        brand = self.brand_var.get()
+        rows = products_rows(self.reg, brand, self.search_var.get(), bool(self.overdue_var.get()),
+                             products_sort_key(self.sort_var.get()), datetime.now(), self.cfg)
+        keys = [key for key, _h, _w in PRODUCTS_TABLE_COLUMNS]
+        for r in rows:
+            iid = self.tree.insert("", "end", values=tuple(r.get(k, "") for k in keys),
+                                   tags=("overdue",) if r.get("overdue") else ())
+            self._urls[iid] = r.get("url")
+        total = sum(1 for row in (self.reg.get("products") or {}).values()
+                    if isinstance(row, dict) and brand in ("All", row.get("brand")))
+        self.count_label.configure(text=products_count_text(len(rows), total))
+
+    def _open_product(self, event):
+        url = self._urls.get(self.tree.identify_row(event.y))
+        if url:
+            try:
+                import webbrowser
+                webbrowser.open(url)
+            except Exception as e:
+                print(f"could not open {url}: {e}")
+
+
+register_tab(TAB_PRODUCTS, ProductsTab)
 
 
 class OzonSalesApp(_WidgetHelpers):

@@ -67,8 +67,19 @@ the small-items warehouse, $60+ to the regular one (business instruction,
 2026-11-24, task #47; see that module). Routing is re-evaluated every run, not
 just once at upload, since a special-offer price change can move a product
 in or out of eligibility.
+
+Products list (task #400), additive: after the history line (and on the
+"Nothing to push" path) main() writes MS_LAST_RUN_FILE (ms_stock_last_run.json,
+gitignored, atomic): {version 1, date, started_at, finished_at, pushed, pages:
+{url: {offers, warning, read_failed}}, stock: {offer_id: the capped stock sent
+to the push}, failed_push, routing_skipped, unverifiable, wrong_url,
+unmatched}, then rebuilds the products list (product_register.
+refresh_from_local) from the local files. Any error there is one "WARNING:
+products list not updated: ..." line; the Done line, the exit code and the
+history line are unchanged.
 """
 import json
+import os
 import random
 import sys
 import time
@@ -126,6 +137,10 @@ UNVERIFIABLE_REFETCHES = 0
 UNVERIFIABLE_PAGES = []
 UNVERIFIABLE_LOG = "stock_refresh_unverifiable.jsonl"       # appended, one line per such page
 UNVERIFIABLE_SUMMARY_FILE = "unverifiable_offer_ids.txt"    # rewritten every run, empty when none
+# Task #400: this run's pages and stocks for the products list (product_register.py), rewritten every run.
+# The products list is rebuilt in the folder that holds this file.
+MS_LAST_RUN_FILE = "ms_stock_last_run.json"
+MS_LAST_RUN_VERSION = 1
 
 
 def _example_size(size_for, oid):
@@ -667,6 +682,51 @@ def write_unverifiable_files(pages, offer_ids, today=None):
         print(f"(summary) couldn't write {UNVERIFIABLE_SUMMARY_FILE}: {e}")
 
 
+def _sorted_ids(ids):
+    return sorted({str(i) for i in (ids or ()) if i is not None})
+
+
+def ms_last_run_payload(pages, stock, pushed, failed_push=(), routing_skipped=(), unverifiable=(),
+                        wrong_url=(), unmatched=(), started_at=None, now=None):
+    """MS_LAST_RUN_FILE content (task #400). pages: {url: {"offers", "warning", "read_failed"}}; stock:
+    {offer_id: the capped stock sent to the push} (routing-skipped offers left out); pushed: the push step
+    ran."""
+    now = now if isinstance(now, datetime) else datetime.now()
+    skipped = set(_sorted_ids(routing_skipped))
+    return {"version": MS_LAST_RUN_VERSION, "date": now.strftime("%Y-%m-%d"), "started_at": started_at,
+            "finished_at": now.isoformat(timespec="seconds"), "pushed": bool(pushed),
+            "pages": pages or {},
+            "stock": {o: s for o, s in sorted((stock or {}).items()) if o not in skipped},
+            "failed_push": _sorted_ids(failed_push), "routing_skipped": sorted(skipped),
+            "unverifiable": _sorted_ids(unverifiable), "wrong_url": _sorted_ids(wrong_url),
+            "unmatched": _sorted_ids(unmatched)}
+
+
+def write_ms_last_run(payload, path=None):
+    """Writes MS_LAST_RUN_FILE atomically (a .tmp file, then os.replace). Raises OSError on failure."""
+    target = path or MS_LAST_RUN_FILE
+    tmp = target + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False)
+    os.replace(tmp, target)
+
+
+def update_products_list(payload):
+    """Task #400: writes MS_LAST_RUN_FILE, then rebuilds the products list (product_register.py) from the
+    local files in that file's folder. Reporting only: any error is one "WARNING: products list not
+    updated: ..." line; never raises."""
+    try:
+        write_ms_last_run(payload)
+        import product_register
+        res = product_register.refresh_from_local(repo=os.path.dirname(os.path.abspath(MS_LAST_RUN_FILE)))
+        if not isinstance(res, dict) or not res.get("ok"):
+            print(f"WARNING: products list not updated: {(res or {}).get('error') or 'unknown error'}")
+            return
+        print(product_register.result_line(res))
+    except Exception as e:
+        print(f"WARNING: products list not updated: {type(e).__name__}: {e}")
+
+
 def main():
     global UNVERIFIABLE_REFETCHES
     SIZE_BY_OFFER_ID.clear()
@@ -690,6 +750,7 @@ def main():
     url_for_offer_id = {**pipeline_map, **legacy_map}
     print("Confirming which of those offer_ids are actually live right now...")
     known_offer_ids, total_live = fetch_live_offer_ids_matching(url_for_offer_id.keys())
+    live_read_at = datetime.now().isoformat(timespec="seconds")   # task #400: when the live list was read
     unknown_count = total_live - len(known_offer_ids) - len(NOT_CREATED_SKIPPED)
 
     print(f"{total_live} product(s) live on the account in total.")
@@ -713,10 +774,14 @@ def main():
     all_wrong_url = []
     fetch_failures = 0
     pages_failed = 0  # pages that errored or returned no data (their offer_ids were zeroed)
+    page_records = {}  # task #400: url -> {offers, warning, read_failed} for ms_stock_last_run.json
     for i, (url, offer_ids) in enumerate(offer_ids_by_url.items(), 1):
         print(f"[{i}/{len(offer_ids_by_url)}] {url} ({len(offer_ids)} offer_id(s))")
         updates, unmatched, wrong_url, warning = build_stock_updates_for_url(url, offer_ids)
-        if warning and (warning.startswith("fetch error") or warning == "no product data found on page"):
+        page_failed = bool(warning and (warning.startswith("fetch error")
+                                        or warning == "no product data found on page"))
+        page_records[url] = {"offers": sorted(offer_ids), "warning": warning, "read_failed": page_failed}
+        if page_failed:
             pages_failed += 1
         if warning:
             print(f"  ! {warning}")
@@ -797,7 +862,12 @@ def main():
             write_stock_summary(run_stats(routing_skipped=0, push_rows_ok=0, push_rows_failed=0,
                                           products_pushed_ok=0, products_push_failed=0, examples=[]),
                                 None, {}, set())
-        return print("Nothing to push.")
+        print("Nothing to push.")
+        # Task #400: the products list still learns which pages were read (nothing pushed).
+        update_products_list(ms_last_run_payload(
+            page_records, {}, pushed=False, unverifiable=unverifiable_ids, wrong_url=all_wrong_url,
+            unmatched=all_unmatched, started_at=live_read_at))
+        return None
 
     # Task #394: 2 or more on the M&S page -> 2, 1 -> 1, 0 -> 0; the comparison and examples use these.
     offer_id_to_stock, stock_capped = cap_stock_map({u["offer_id"]: u["stock"] for u in all_updates})
@@ -838,6 +908,12 @@ def main():
         products_push_failed=len(FAILED_OFFER_IDS),
         examples=examples,
     ), before, offer_id_to_stock, skipped_ids)
+
+    # Task #400: this run's pages and pushed stocks -> ms_stock_last_run.json -> the products list.
+    update_products_list(ms_last_run_payload(
+        page_records, offer_id_to_stock, pushed=True, failed_push=FAILED_OFFER_IDS,
+        routing_skipped=skipped_ids, unverifiable=unverifiable_ids, wrong_url=all_wrong_url,
+        unmatched=all_unmatched, started_at=live_read_at))
 
 
 if __name__ == "__main__":

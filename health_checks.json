@@ -204,6 +204,13 @@
    "task": "OzonSales_ResumeCutOffJobs"
   },
   {
+   "id": "products-list",
+   "name": "Products list (Products tab) is fresh and complete",
+   "why": "The owner's Products tab and later daily jobs work from this one list (task #400, 2026-12-14): every live M&S product page and H&M colour article with its last stock check. Fails when product_register.json is missing, corrupt or older than 26 h, when a brand with live offers has no rows or its row count is more than 10% off its live products, or when the tab's helpers fail.",
+   "run": "python health_products_check.py",
+   "timeout_s": 120
+  },
+  {
    "id": "stock-levels",
    "name": "Stock on Ozon is only 0, 1 or 2",
    "why": "Owner rule 2026-12-14 (task #394): every product shows at most 2 in stock (urgency); 2 or more at M&S/H&M -> 2, 1 -> 1, sold out -> 0. Fails when the latest M&S or H&M stock run pushed more than 2.",
