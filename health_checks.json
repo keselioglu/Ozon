@@ -83,6 +83,13 @@
    "timeout_s": 60
   },
   {
+   "id": "new-products-all-products",
+   "name": "New products job read the M&S and H&M all-products pages",
+   "why": "Since 2026-12-14 the new products come only from the M&S tum-urunler and H&M women view-all pages; if a site changes its layout or blocks us, that brand quietly gets no new products.",
+   "run": "python health_all_products_check.py",
+   "timeout_s": 60
+  },
+  {
    "id": "job-price",
    "name": "Price job (05:00) ran",
    "why": "Prices follow cost and the price ladder every day.",

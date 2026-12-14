@@ -37,6 +37,23 @@ def _no_moderation_wait(monkeypatch, tmp_path):
     if not hasattr(run_new_products, "_real_live_offer_ids_now"):
         run_new_products._real_live_offer_ids_now = run_new_products.live_offer_ids_now
     monkeypatch.setattr(run_new_products, "live_offer_ids_now", lambda: None)   # no Ozon paging
+    # 2026-12-14: step 0 reads the M&S and H&M all-products pages; never in tests (its own tests use the
+    # saved original)
+    if not hasattr(run_new_products, "_real_scan_listings"):
+        run_new_products._real_scan_listings = run_new_products.scan_listings
+    monkeypatch.setattr(run_new_products, "scan_listings", lambda *a, **k: [])
+
+
+@pytest.fixture(autouse=True)
+def _no_real_listing_file(monkeypatch, tmp_path):
+    """2026-12-14: product_rules.load_candidates prefers new_products_listing.json (the job's last read of
+    the all-products pages); a test must never read or write the live folder's file. An absolute path
+    wins over the repo argument, so every test sees an empty listing unless it writes one there."""
+    try:
+        import product_rules
+    except Exception:
+        return
+    monkeypatch.setattr(product_rules, "LISTING_FILE", str(tmp_path / "new_products_listing.json"))
 
 
 @pytest.fixture(autouse=True)

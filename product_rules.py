@@ -4,17 +4,23 @@ Owner design 2026-11-26:
   * one daily number of offers to add (the 15% reserve is extra and hidden -- daily_plan.reserve_for)
   * one min sale price (USD, Ozon price) and one max cost price (TL, M&S / H&M site price) for
     everything; 0 = no limit
-  * a priority per brand x category: never / low / medium (default) / high / top / urgent
+  * a priority per brand x category: urgent / medium (default) / never -- only these three since
+    2026-12-14 (owner: "in the category priority list only urgent, medium and never"); a saved
+    low / high / top from before reads as medium
 The job reads the LAST SAVED rules at run time and decides then; during the day the app shows
-the products these rules would add right now (cached data), and the plan changes as the rules
-change. On the websites the job may see something different (sold out, new prices) -- the
-reserve covers that.
+the products these rules would add right now, and the plan changes as the rules change. On the
+websites the job may see something different (sold out, new prices) -- the reserve covers that.
+
+The products (candidates) come from the job's last read of the two all-products pages
+(LISTING_FILE, written by run_new_products.scan_listings: M&S tum-urunler, H&M women view-all),
+minus what is on Ozon now. A brand missing from that file falls back to the older cached data
+(products.csv for M&S, hm_inventory.json for H&M).
 
 How the daily number is split: urgent categories take ALL their products first (up to the daily
-number); the rest is shared in proportion to the priority weight
-(never 0, low 1, medium 2, high 4, top 8), never more than a category has available (after
-the price limits); what a category can't use goes to the others by weight. Inside a category
-products are taken whole (all their in-stock sizes), in site order.
+number; several urgent categories that don't all fit share the day by their size); medium
+categories share the rest equally, never more than a category has available (after the price
+limits); what a category can't use goes to the other medium ones; never = nothing. Inside a
+category products are taken whole (all their in-stock sizes), in site order.
 """
 import json
 import math
@@ -23,9 +29,12 @@ import tempfile
 from datetime import datetime, timezone
 
 RULES_FILE = "new_product_rules.json"
-LEVELS = ("never", "low", "medium", "high", "top", "urgent")
+LISTING_FILE = "new_products_listing.json"   # the job's last read of the all-products pages
+LEVELS = ("urgent", "medium", "never")       # the app's dropdown order
 DEFAULT_LEVEL = "medium"
-WEIGHTS = {"never": 0, "low": 1, "medium": 2, "high": 4, "top": 8, "urgent": 16}
+# urgent is served first by allocate() (all of its products); the weight only orders and shares the rest
+WEIGHTS = {"never": 0, "medium": 1, "urgent": 2}
+OLD_LEVELS = {"low": "medium", "high": "medium", "top": "medium"}   # saved before 2026-12-14
 MAX_DAILY = 2000          # Ozon daily_create limit
 TRY_TO_USD = 0.083        # same as upload_to_ozon.TRY_TO_USD_RATE (both brands' first price)
 BRANDS = ("M&S", "H&M")
@@ -91,7 +100,8 @@ def load_rules(path=RULES_FILE):
             if k in data:
                 out[k] = data[k]
         if isinstance(data.get("priorities"), dict):
-            out["priorities"] = {k: v for k, v in data["priorities"].items() if v in LEVELS}
+            out["priorities"] = {k: OLD_LEVELS.get(v, v) for k, v in data["priorities"].items()
+                                 if OLD_LEVELS.get(v, v) in LEVELS}
         if data.get("updated_at"):
             out["updated_at"] = data["updated_at"]
     return out if not validate(out) else {**default_rules(), "priorities": out["priorities"]}
@@ -118,8 +128,14 @@ def save_rules(rules, path=RULES_FILE):
     return out, []
 
 
+def level(value):
+    """A saved priority -> one of LEVELS (an old low/high/top -> medium; unknown -> medium)."""
+    value = OLD_LEVELS.get(value, value)
+    return value if value in LEVELS else DEFAULT_LEVEL
+
+
 def priority_of(rules, brand, label):
-    return (rules.get("priorities") or {}).get(cat_key(brand, label), DEFAULT_LEVEL)
+    return level((rules.get("priorities") or {}).get(cat_key(brand, label), DEFAULT_LEVEL))
 
 
 # --- price limits ---------------------------------------------------------------------------
@@ -147,8 +163,10 @@ def price_block(cost_try, rules):
 # --- splitting the daily number -------------------------------------------------------------
 
 def allocate(total, available, levels):
-    """{cat: offers} -- total split by priority weight, capped by available[cat], leftovers to
-    the others by weight (largest remainder). Categories with weight 0 / nothing available get 0."""
+    """{cat: offers} -- urgent categories first (all their products), then the rest split by
+    priority weight (medium shares equally), capped by available[cat], leftovers to the others by
+    weight (largest remainder). Never / nothing available get 0."""
+    levels = {c: level(levels.get(c, DEFAULT_LEVEL)) for c in available}
     out = {c: 0 for c in available}
     left = max(0, int(total or 0))
     # urgent = every product of the category (owner 2026-11-26), before anything else; several
@@ -374,12 +392,49 @@ def refresh_live_snapshot(repo=".", max_age_hours=LIVE_SNAPSHOT_MAX_AGE_HOURS, n
         return ids, built, f"{type(e).__name__}: {e}"
 
 
+def load_listing(repo="."):
+    """LISTING_FILE -> {"M&S": {...}, "H&M": {...}} (a brand that was never read is missing); {} when
+    the file is missing or broken. Each brand: {read_at, source, pages_read, total_pages,
+    products_on_site, complete, stopped, skips, candidates: [...]}. Never raises."""
+    try:
+        with open(os.path.join(repo, LISTING_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {b: v for b, v in data.items() if b in BRANDS and isinstance(v, dict)
+            and isinstance(v.get("candidates"), list)}
+
+
+def save_listing(brands, repo="."):
+    """Writes the brands read now ({"M&S": {...}}) into LISTING_FILE atomically; a brand not read
+    this time keeps its earlier entry. -> the whole saved dict."""
+    data = load_listing(repo)
+    data.update({b: v for b, v in brands.items() if b in BRANDS})
+    data["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    path = os.path.join(repo, LISTING_FILE)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".listing", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, path)
+    return data
+
+
+def listing_info(repo="."):
+    """{brand: {"read_at", "complete", "products_on_site", "candidates"}} for the app's data label."""
+    return {b: {"read_at": v.get("read_at"), "complete": v.get("complete"),
+                "products_on_site": v.get("products_on_site"), "candidates": len(v.get("candidates") or [])}
+            for b, v in load_listing(repo).items()}
+
+
 def load_candidates(repo=".", products_csv="products.csv", live_offer_ids=None):
-    """Cached candidates for the plan preview (M&S products.csv + H&M hm_inventory.json), minus
-    the products already on Ozon. live_offer_ids: a fresh list from Ozon (the 03:00 job) --
-    else the catalog_live_offer_ids.json snapshot, plus the offers created today
-    (new_items_submitted.json). Real run 2026-11-27: the snapshot was from the day before, the
-    plan still counted ~800 offers uploaded that day and gave the whole 1000 to underwear."""
+    """Candidates for the plan (the app's preview and the 03:00 job), minus the products already on
+    Ozon. Per brand: the last read of its all-products page (LISTING_FILE) when there is one, else
+    the older cached data (M&S products.csv, H&M hm_inventory.json). live_offer_ids: a fresh list
+    from Ozon (the 03:00 job) -- else the catalog_live_offer_ids.json snapshot, plus the offers
+    created today (new_items_submitted.json). Real run 2026-11-27: the snapshot was from the day
+    before, the plan still counted ~800 offers uploaded that day and gave the whole 1000 to underwear."""
     import daily_plan
     live = list(live_offer_ids or [])
     if live_offer_ids is None:
@@ -393,15 +448,26 @@ def load_candidates(repo=".", products_csv="products.csv", live_offer_ids=None):
                 live += json.load(f).get("new_offer_ids") or []
         except (OSError, ValueError, AttributeError):
             pass
-    hm = None
-    try:
-        with open(os.path.join(repo, "hm_inventory.json"), encoding="utf-8") as f:
-            hm = json.load(f)
-    except (OSError, ValueError):
-        pass
-    ms = ms_candidates_from_csv(os.path.join(repo, products_csv), live_ms_tokens(live),
-                                daily_plan.category_label_for_name)
-    return ms + hm_candidates_from_inventory(hm, live_hm_tokens(live))
+    listing = load_listing(repo)
+    if "M&S" in listing:
+        import ms_listing
+        tokens = ms_listing.ozon_tokens(live)
+        ms = [c for c in listing["M&S"]["candidates"] if not ms_listing.on_ozon(c, tokens)]
+    else:
+        ms = ms_candidates_from_csv(os.path.join(repo, products_csv), live_ms_tokens(live),
+                                    daily_plan.category_label_for_name)
+    if "H&M" in listing:
+        arts = live_hm_tokens(live)
+        hm = [c for c in listing["H&M"]["candidates"] if str(c.get("article")) not in arts]
+    else:
+        inv = None
+        try:
+            with open(os.path.join(repo, "hm_inventory.json"), encoding="utf-8") as f:
+                inv = json.load(f)
+        except (OSError, ValueError):
+            pass
+        hm = hm_candidates_from_inventory(inv, live_hm_tokens(live))
+    return ms + hm
 
 
 def plan_day_from_rules(rules, candidates):

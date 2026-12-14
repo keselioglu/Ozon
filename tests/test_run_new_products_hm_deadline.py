@@ -107,12 +107,19 @@ def test_constants_and_signature():
     assert rnp.HM_BLOCK_STREAK == 10 and rnp.HM_PART_MAX_MINUTES == 60
 
 
-def test_hm_sections_in_label_order_each_once():
+def test_hm_sections_in_label_order_each_once(monkeypatch):
+    # 2026-12-14 (owner): every category reads the women's all-products section, once
+    assert rnp.hm_sections(["Top", "T-Shirt", "Jacket"]) == ["/tr_tr/kadin/urune-gore-satin-al/view-all.html"]
+    assert rnp.hm_sections(sorted(rnp.HM_SECTIONS_FOR)) == [rnp.HM_ALL_PRODUCTS_PATH]
+    assert rnp.hm_sections([]) == [] and rnp.hm_sections(["Nope"]) == []
+    # several sections: label order, each once
+    monkeypatch.setitem(rnp.HM_SECTIONS_FOR, "Top", ["ust"])
+    monkeypatch.setitem(rnp.HM_SECTIONS_FOR, "T-Shirt", ["ust"])
+    monkeypatch.setitem(rnp.HM_SECTIONS_FOR, "Jacket", ["ceket-kaban", "blazer-yelek"])
     assert rnp.hm_sections(["Top", "T-Shirt", "Jacket"]) == [
         "/tr_tr/kadin/urune-gore-satin-al/ust.html",
         "/tr_tr/kadin/urune-gore-satin-al/ceket-kaban.html",
         "/tr_tr/kadin/urune-gore-satin-al/blazer-yelek.html"]
-    assert rnp.hm_sections([]) == [] and rnp.hm_sections(["Nope"]) == []
 
 
 # --- hm_candidates: the run's 2h30m mark ----------------------------------------------------------

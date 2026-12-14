@@ -3456,6 +3456,22 @@ PRODUCT_COLUMNS = (("level", "Priority", 70), ("brand", "Brand", 55), ("category
                    ("offers", "Offers", 55))
 
 
+def candidates_source_text(listing, n_ms, n_hm, ms_when="?", hm_when="?"):
+    """Where the tab's products come from, per brand (2026-12-14): the 03:00 job's last read of the brand's
+    all-products page (product_rules.listing_info) -- "· not complete" when it stopped early -- else the
+    older cached data (M&S crawl / H&M site read). Pure, never raises."""
+    parts = []
+    for brand, n, old in ((MS, n_ms, f"crawl {ms_when}"), (HM, n_hm, f"site read {hm_when}")):
+        info = (listing or {}).get(brand) if isinstance(listing, dict) else None
+        if isinstance(info, dict) and info.get("read_at"):
+            when = _text(info.get("read_at"))[:16].replace("T", " ")
+            src = f"all products read {when}" + ("" if info.get("complete") else " · not complete")
+        else:
+            src = old
+        parts.append(f"{n:,} {brand} ({src})")
+    return " · ".join(parts)
+
+
 def live_list_text(built, count, err=None, now=None, stale_hours=26):
     """Task #202: data-label text + colour for the 'already on Ozon' list. Pure, never raises."""
     now = now or datetime.now()
@@ -3530,7 +3546,8 @@ class NewProductRulesTab(_WidgetHelpers):
         body.columnconfigure(0, weight=2, uniform="b")
         body.columnconfigure(1, weight=3, uniform="b")
         body.rowconfigure(1, weight=1)
-        self.label(body, "Categories -- priority decides each one's share of the day", 10, FG, True).grid(
+        self.label(body, "Categories -- urgent: all of it first · medium: share the rest · never: none", 10, FG,
+                   True).grid(
             row=0, column=0, sticky="w")
         self.products_title = self.label(body, "Planned products", 10, FG, True)
         self.products_title.grid(row=0, column=1, sticky="w", padx=(12, 0))
@@ -3560,8 +3577,7 @@ class NewProductRulesTab(_WidgetHelpers):
             self.tree.heading(key, text=heading)
             self.tree.column(key, width=self.px(width), anchor="e" if key in ("cost", "sale", "offers") else "w",
                              stretch=key == "name")
-        for lvl, color in (("urgent", STATUS["critical"]), ("top", STATUS["serious"]), ("high", STATUS["warning"])):
-            self.tree.tag_configure(lvl, foreground=color)
+        self.tree.tag_configure("urgent", foreground=STATUS["critical"])   # urgent / medium / never since 2026-12-14
         psb = ttk.Scrollbar(right, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=psb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -3622,10 +3638,14 @@ class NewProductRulesTab(_WidgetHelpers):
             ms_when = datetime.fromtimestamp((HERE / "products.csv").stat().st_mtime).strftime("%Y-%m-%d %H:%M")
         except OSError:
             ms_when = "?"
+        try:
+            listing = product_rules.listing_info(str(HERE))
+        except Exception:
+            listing = {}
         n_ms = sum(1 for c in cands if c["brand"] == MS)
         text, fg = live_list_text(*(live or (None, None, None)))
-        self.data_label.configure(text=(f"product data: {n_ms:,} M&S (crawl {ms_when}) · {len(cands) - n_ms:,} H&M "
-                                        f"(site read {hm_when}) · {text}") if not err
+        self.data_label.configure(text=(f"product data: {candidates_source_text(listing, n_ms, len(cands) - n_ms, ms_when, hm_when)}"
+                                        f" · {text}") if not err
                                   else f"product data failed: {err}", fg=fg if not err else STATUS["critical"])
         self.replan()
 

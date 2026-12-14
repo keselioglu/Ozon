@@ -28,7 +28,7 @@ start-when-available, no parallel instance):
 |---|---|---|---|
 | 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock |
 | 02:00 | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture |
-| 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers (daily plan). Log ends with `Done. New products <date>: ...` (task #370) |
+| 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Log ends with `Done. New products <date>: ...` (task #370) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 150`: content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the M&S page has real facts, written from the full page (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the M&S label where they differ; the log ends with `Descriptions (M&S): candidates N offer(s), rewritten M offer(s), ...` then `Done.` (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). Exits 2 and pushes nothing if yesterday's batch lowered the rating |
@@ -291,6 +291,47 @@ Rules shared by the jobs (2026-11-30):
 - **One code version per run.** `run_new_products.py` imports all its lazily-used modules at start
   (`PRELOAD`), because this folder is the live install and Dev Manager merges into it. An H&M
   failure (including an import error) never stops the M&S part.
+- **New products come from the two all-products pages; priorities are urgent / medium / never**
+  (owner, 2026-12-14: "here are all products in MS ... use this url for MS and in the category priority
+  list only urgent, medium and never ... For HM view-all"). Before, M&S came from `products.csv` plus a
+  walk of ~430 site sections per category (67 min a night; it found ~230 products a night and all of them
+  failed at build: ~170 were archived on Ozon, "offer_id already exists"), and H&M from per-category
+  sections (`HM_SECTIONS_FOR`: elbise, ust, ic-camasir, ...).
+  - **Step 0, `scan_listings()`** (before `targets_for_today`): reads every page of M&S
+    https://www.marksandspencer.com.tr/tum-urunler/ (`ms_listing.py`: 40 cards a page, ~236 pages, ~10 min;
+    a card gives url, parent SKU, article code, colour, name, sale price and the sizes in stock) and of H&M
+    women `/tr_tr/kadin/urune-gore-satin-al/view-all.html` (`hm_scan()`, 36 a page, ~277 pages, same
+    `HMBlockStop` rules). Listing pages only. A product is a candidate when it is not on Ozon (M&S: article
+    code or SKU in any offer_id, archived ones too, `ozon_offer_ids_incl_archived()` +
+    `ms_listing.ozon_tokens()`; H&M: `hm_inventory.live_hm_articles()` plus the archived H&M offer ids),
+    has a category we list and a size in stock. Ozon's `/v3/product/list` visibility "ALL" leaves out
+    archived offers (2026-12-14: 20,188 vs 45,358 archived), so `ozon_offer_ids_incl_archived()` reads
+    "ALL" and "ARCHIVED"; with only "ALL", ~140 creates a night failed "offer_id already exists". Saved to gitignored `new_products_listing.json` (`product_rules.save_listing()`, per brand
+    `{read_at, source, pages_read, total_pages, products_read, complete, stopped, skips, candidates}`; a brand
+    that can't be read keeps its last entry and the run goes on). Skipped when nothing can be created today
+    (`day_has_room()`). report/history `listing` (per brand, candidates as a count), `ms_listing_error`,
+    `hm_listing_error`; Telegram "all products read: ..." plus a line when a read is incomplete or failed
+    (`listing_text()`). If H&M blocks the read (or the run is past 2h30m), `hm_stopped` is set and the H&M
+    product reads are skipped, so a run still sends at most 20 blocked H&M reads.
+  - **The plan** (`product_rules.load_candidates`, used by the job and the app) takes each brand's
+    candidates from `new_products_listing.json` (minus what went on Ozon since), else the older cached data
+    (`products.csv`, `hm_inventory.json`). `product_rules.LEVELS = ("urgent", "medium", "never")`:
+    urgent categories get all their products first (several urgent ones that don't fit share the day by
+    size), medium ones share the rest equally, never gets nothing. A saved low / high / top reads as medium
+    (`OLD_LEVELS`) and can't be saved any more.
+  - **Product reads.** `ms_candidates()` re-reads the planned M&S candidates' pages in site order, urgent
+    categories first, until share + reserve x `MS_OVERSHOOT` (1.5, was 3.0) is covered, at most
+    `MAX_MS_PAGES_PER_LABEL` (400) a category; no M&S product read after `MS_READ_UNTIL_S` (1h30m from the
+    run start; report `ms_stopped`). The section walk (`ms_sections`, `iter_new_products_in_category`) is
+    no longer used by the job. `hm_candidates()` reads the view-all section (every label in
+    `HM_SECTIONS_FOR` maps to it; `HM_PAGES_PER_SECTION` 400) through `CachedListing`, so step 0's pages
+    are not read again, in passes by priority (urgent labels first); `sections_not_read` counts (pass,
+    section) reads.
+  - **Health check** `new-products-all-products` (`health_all_products_check.py`): each brand read in the
+    last 30 h, complete, at least 2,000 products; OK on a `nothing_planned` day.
+  - Tests: `tests/test_new_products_all_products.py`, `tests/test_health_all_products_check.py`; conftest
+    stubs `scan_listings` (the real one is `run_new_products._real_scan_listings`) and points
+    `product_rules.LISTING_FILE` at a tmp file.
 - **A cut-off new-products run is recoverable** (task #350). On 2026-12-09 at 03:59 Windows Update
   restarted the PC during the 03:00 run: no `Done.`, no offers, a dead pid in `new_products.lock`
   that blocked any re-run for 6 h, and `new_products_status.json` stuck on "running". Now

@@ -20,13 +20,37 @@ def test_owner_defaults_when_nothing_saved(tmp_path):
     assert (r["daily_offers"], r["min_sale_usd"], r["max_cost_try"]) == (500, 15, 8000)
 
 
-def test_allocate_by_weight_and_caps():
-    a = pr.allocate(30, {"A": 100, "B": 100, "C": 100}, {"A": "top", "B": "medium", "C": "never"})
-    assert a["C"] == 0 and a["A"] == 24 and a["B"] == 6          # 8:2
-    a = pr.allocate(30, {"A": 5, "B": 100}, {"A": "urgent", "B": "low"})
-    assert a == {"A": 5, "B": 25}                                 # A capped, rest to B
+def test_only_three_levels():
+    # owner 2026-12-14: "in the category priority list only urgent, medium and never"
+    assert pr.LEVELS == ("urgent", "medium", "never") and pr.DEFAULT_LEVEL == "medium"
+    assert pr.WEIGHTS["urgent"] > pr.WEIGHTS["medium"] > pr.WEIGHTS["never"] == 0
+
+
+def test_allocate_medium_shares_equally_never_gets_nothing():
+    a = pr.allocate(30, {"A": 100, "B": 100, "C": 100}, {"A": "medium", "B": "medium", "C": "never"})
+    assert a == {"A": 15, "B": 15, "C": 0}
+    a = pr.allocate(30, {"A": 5, "B": 100}, {"A": "urgent", "B": "medium"})
+    assert a == {"A": 5, "B": 25}                                 # urgent: all of A first, rest to B
+    a = pr.allocate(30, {"A": 4, "B": 100, "C": 100}, {})          # all medium: A capped, its leftover shared
+    assert a == {"A": 4, "B": 13, "C": 13}
     assert pr.allocate(10, {"A": 3}, {})["A"] == 3                # default medium, capped
     assert sum(pr.allocate(0, {"A": 9}, {}).values()) == 0
+    assert pr.allocate(10, {"A": 9}, {"A": "never"}) == {"A": 0}
+
+
+def test_old_levels_read_as_medium(tmp_path):
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps({"version": 1, "daily_offers": 10, "min_sale_usd": 0, "max_cost_try": 0,
+                                "priorities": {"M&S/Top": "top", "M&S/Dress": "low", "M&S/Socks": "high",
+                                               "M&S/Skirt": "never", "M&S/Pajama": "urgent", "M&S/Bra": "x"}}),
+                    encoding="utf-8")
+    r = pr.load_rules(str(path))
+    assert r["priorities"] == {"M&S/Top": "medium", "M&S/Dress": "medium", "M&S/Socks": "medium",
+                               "M&S/Skirt": "never", "M&S/Pajama": "urgent"}
+    assert pr.priority_of(r, "M&S", "Top") == "medium" and pr.priority_of(r, "M&S", "Pajama") == "urgent"
+    assert pr.priority_of({"priorities": {"M&S/Top": "top"}}, "M&S", "Top") == "medium"
+    assert pr.allocate(10, {"A": 50, "B": 50}, {"A": "top", "B": "low"}) == {"A": 5, "B": 5}
+    assert pr.save_rules(dict(r, priorities={"M&S/Top": "top"}), str(path))[1]   # can't be saved any more
 
 
 def test_price_block():
@@ -43,22 +67,25 @@ def test_build_plan_whole_products_priorities_and_gap_fill():
              cand("M&S", "Underwear", 4, 1000, "u3"),
              cand("H&M", "Dress", 3, 500, "d1"), cand("H&M", "Dress", 3, 500, "d2"),
              cand("H&M", "Socks", 2, 100, "s1")]
-    r = rules(daily_offers=10, priorities={"M&S/Underwear": "top", "H&M/Socks": "never"})
+    r = rules(daily_offers=10, priorities={"M&S/Underwear": "urgent", "H&M/Socks": "never"})
     p = pr.build_plan(r, cands)
     keys = [x["key"] for x in p["products"]]
     assert "s1" not in keys                             # never
     assert p["total"] <= 10
-    assert keys[0] == "u1"                              # top first
+    assert keys[0] == "u1"                              # urgent first
     assert p["categories"][0]["label"] == "Underwear"   # ordered by priority
-    assert p["total"] == 8      # underwear share 8 (2 products); dress share 2 < one 3-size product; never over
+    assert p["categories"][-1]["label"] == "Socks"      # never last, still listed (the owner can raise it)
+    # urgent underwear wants all 12 > 10: share 10 -> two whole 4-size products; dress gets 0, then the gap
+    # of 2 is filled by no whole product (dress has 3 sizes); never over
+    assert p["total"] == 8
 
 
 def test_gap_from_whole_products_is_filled_by_other_categories():
     cands = [cand("M&S", "Underwear", 3, 1000, "u1"), cand("M&S", "Underwear", 3, 1000, "u2"),
              cand("H&M", "Dress", 2, 500, "d1"), cand("H&M", "Dress", 2, 500, "d2"), cand("H&M", "Dress", 2, 500, "d3")]
-    p = pr.build_plan(rules(daily_offers=10, priorities={"M&S/Underwear": "top"}), cands)
-    # underwear share 8 -> 6 (two 3-size products), dress share 2 -> 2; gap 2 filled by another dress
-    assert p["total"] == 10 and [x["key"] for x in p["products"]] == ["u1", "u2", "d1", "d2"]
+    p = pr.build_plan(rules(daily_offers=9, priorities={}), cands)
+    # all medium: 9 -> dress 5 (two 2-size products = 4), underwear 4 (one 3-size product); gap 2 filled by d3
+    assert p["total"] == 9 and [x["key"] for x in p["products"]] == ["d1", "d2", "d3", "u1"]
 
 
 def test_price_limits_filter_plan_and_report_blocked():
@@ -98,8 +125,8 @@ def test_live_ms_tokens_and_csv_candidates(tmp_path):
 
 
 def test_urgent_takes_every_product_of_its_category_first():
-    a = pr.allocate(100, {"U": 40, "T": 500, "M": 500}, {"U": "urgent", "T": "top"})
-    assert a["U"] == 40 and a["T"] + a["M"] == 60 and a["T"] == 48   # rest 8:2
+    a = pr.allocate(100, {"U": 40, "T": 500, "M": 500}, {"U": "urgent"})
+    assert a["U"] == 40 and a["T"] == a["M"] == 30                    # rest shared by the medium ones
     a = pr.allocate(30, {"U": 40, "V": 20, "M": 500}, {"U": "urgent", "V": "urgent"})
     assert a == {"U": 20, "V": 10, "M": 0}                            # urgents share the day by size
     cands = [cand("M&S", "Underwear", 2, 500, f"u{i}") for i in range(5)] + [cand("H&M", "Dress", 2, 500, "d")]

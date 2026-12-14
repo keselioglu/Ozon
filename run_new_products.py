@@ -9,11 +9,20 @@ total 0 -> the job does nothing. The plan and the Ozon daily_create quota are ha
 whole products (all their in-stock sizes) are taken or left, never half a product.
 
 Steps (each logged; any failure stops before the upload and is reported):
-  1. plan + quota -> what is left to create today, per brand x category
-  2. M&S: walk the M&S site sections of the planned categories (category_inventory.json),
-     products not on Ozon -> crawl each page fresh (today's price and stock)
-  3. H&M: read the planned H&M sections live (hm_site, same Chrome profile as the 02:00 H&M
-     stock job) -> products not on Ozon, in H&M's own ranking order -> product page details.
+  0. (2026-12-14, owner: "use this url for MS ... For HM view-all") read the two all-products pages
+     whole -- M&S https://www.marksandspencer.com.tr/tum-urunler/ (ms_listing.py, ~236 pages) and H&M
+     women https://www2.hm.com/tr_tr/kadin/urune-gore-satin-al/view-all.html (~277 pages, hm_site) --
+     listing pages only, no product page. Products not on Ozon (archived ones count as on Ozon), with a
+     category we list and a size in stock, are saved to new_products_listing.json (scan_listings):
+     the plan's candidates, for this run and for the app. Skipped when nothing may be created today.
+  1. plan + quota -> what is left to create today, per brand x category: urgent categories take all
+     their products first, medium ones share the rest, never ones get nothing (product_rules)
+  2. M&S: the planned categories' products from step 0, urgent categories first, in site order ->
+     each product page crawled fresh (today's price and stock) until the category's share is covered;
+     M&S product reads end MS_READ_UNTIL_S after the run started
+  3. H&M: the planned categories' products from the view-all pages read in step 0 (not read again),
+     urgent categories first, in H&M's own ranking order -> product page details (hm_site, same
+     Chrome profile as the 02:00 H&M stock job).
      When H&M blocks us (403/429, never retried by hm_site), the H&M part stops for the day (task
      #367): HM_BLOCK_STREAK blocked reads in a row -> one fresh session; HM_BLOCK_STREAK more -> stop.
      Also stops after HM_PART_MAX_MINUTES. What was found is kept; report hm_stopped / hm_blocked_reads.
@@ -73,12 +82,17 @@ LOCK_FILE = "new_products.lock"
 LOCK_STALE_S = 6 * 3600    # a lock this old is never a live run (the job's time limit is shorter)
 INTERRUPTED_NOTE = "cut off before it finished (PC restart or process killed); no result recorded"
 OVERSHOOT = 1.5            # look at this many more offers than needed (checks drop some)
-MS_OVERSHOOT = 3.0         # M&S loses more at build (already on Ozon, unmapped size/colour)
-MAX_MS_PAGES_PER_LABEL = 60  # product pages fetched per M&S category at most
+# M&S: was 3.0 while the candidates came from products.csv, where ~170 offers a night were archived on
+# Ozon and failed at build; the all-products candidates leave out archived offers too (2026-12-14)
+MS_OVERSHOOT = 1.5
+MAX_MS_PAGES_PER_LABEL = 400  # product pages fetched per M&S category at most (was 60 with the section walk)
+MS_READ_UNTIL_S = 5400        # M&S product reads end 1h30m after the run started (H&M and the upload follow)
+MS_SCAN_MAX_S = 2700          # the M&S all-products read stops after 45 min (normally ~10 min)
 # Listing pages (36 products each) read per H&M section at most; a section stops as soon as the
-# categories it supplies are covered. Was 6 -- test run 2026-11-27 14:06 came up 4 short (96/100)
-# once the first 6 pages were already on Ozon from the morning's 500.
-HM_PAGES_PER_SECTION = 25
+# categories it supplies are covered. Was 6, then 25 for the per-category sections; the one view-all
+# section had 277 pages on 2026-12-14.
+HM_PAGES_PER_SECTION = 400
+HM_ALL_PRODUCTS_NAME = "view-all"   # /tr_tr/kadin/urune-gore-satin-al/view-all.html: every women's product
 # Task #367: 2026-12-09 14:54-00:11 and 2026-12-10 from 04:07 the H&M part kept reading while H&M
 # answered 403 (~1,800 / 1,400 products, 3 requests each); the 02:00 H&M stock job was then blocked.
 HM_BLOCK_STREAK = 10        # blocked reads in a row -> one fresh session; again -> stop the H&M part
@@ -92,12 +106,15 @@ HM_READ_UNTIL_S = 9000      # 2h30m
 # right after a new session); the Telegram message adds "H&M stopped early: <this>" (task #370)
 HM_PRODUCT_PAGES_BLOCKED = "H&M product pages answered 403 even after a new session - H&M part stopped"
 IMPORT_WAIT_S = 900
-HM_SECTIONS_FOR = {
-    "Dress": ["elbise"], "Trousers": ["pantolon", "jean"], "Skirt": ["etek"], "Blouse": ["gomlek-bluz"],
-    "Top": ["ust"], "T-Shirt": ["ust"], "Tank Top": ["ust"], "Sweater": ["hirka-kazak"],
-    "Jacket": ["ceket-kaban", "blazer-yelek"], "Underwear": ["ic-camasir"], "Underwear Set": ["ic-camasir"],
-    "Pajama": ["ev-kiyafetleri", "gecelik"], "Socks": ["corap-kulotlu-corap"],
-}
+# Every category is read from the one all-products section since 2026-12-14 (owner); before, each had its
+# own sections (elbise, pantolon + jean, ust, ic-camasir, ...).
+HM_SECTIONS_FOR = {lbl: [HM_ALL_PRODUCTS_NAME] for lbl in (
+    "Dress", "Trousers", "Skirt", "Blouse", "Top", "T-Shirt", "Tank Top", "Sweater", "Jacket", "Underwear",
+    "Underwear Set", "Pajama", "Socks")}
+HM_ALL_PRODUCTS_PATH = f"/tr_tr/kadin/urune-gore-satin-al/{HM_ALL_PRODUCTS_NAME}.html"
+# The H&M all-products pages read by scan_listings() this run: {(path, page): (hits, total_pages)}.
+# hm_candidates() gets them through CachedListing, so no page is read twice.
+_HM_PAGES = {}
 PLACEHOLDER_TRANSLATION = {"name": "Проверка", "description": "Проверка", "material_id": None,
                            "material_text": "Проверка", "material_composition": "Состав: проверка",
                            "care_text": "Проверка", "hashtags": "#a #b #c #d #e"}
@@ -243,22 +260,31 @@ def ms_sections(label):
                                        float(s.get("priority") or 9999)))
 
 
-def ms_candidates(labels, want, remaining, report):
-    """-> {label: [ {url, name, rows} ... ]} freshly crawled, not on Ozon, in priority order."""
+def ms_candidates(labels, want, remaining, report, deadline=None, clock=time.monotonic):
+    """-> {label: [ {url, name, rows} ... ]} freshly crawled, not on Ozon, in site order.
+    Since 2026-12-14 the products are the plan's candidates (remaining["cached"]): the M&S all-products
+    page read by scan_listings(), or products.csv when it could not be read. Each product page is read
+    now (today's price and stock) until the category's share + reserve x MS_OVERSHOOT is covered, at most
+    MAX_MS_PAGES_PER_LABEL pages a category. Categories in priority order (urgent first). No product page
+    is read once clock() reaches `deadline` (the run's MS_READ_UNTIL_S mark; None = none); report
+    ms_stopped says which categories were cut short. The section walk (ms_sections) is no longer used."""
     import category_priority as cp
     import crawler
     if not labels:
         return {}
+    labels = sorted(labels, key=lambda lbl: -_weight(remaining, "M&S", lbl))   # stable: urgent first
     log(f"M&S: categories {labels}; reading live M&S offers on Ozon...")
     live = cp.fetch_live_ms_identifiers()
-    seen = set(crawler.load_line_set("product_urls.txt"))  # already queued/crawled -> same as daily discovery
     out = {}
+    cut = []
     for label in labels:
         goal = needed("M&S", label, want, remaining) * MS_OVERSHOOT
         got, fetched, picked = 0, 0, []
-        # 1) the crawled products the app's plan shows (products.csv, not on Ozon), page re-read now
         for c in (remaining.get("cached") or {}).get(("M&S", label), []):
             if got >= goal or fetched >= MAX_MS_PAGES_PER_LABEL:
+                break
+            if deadline is not None and clock() >= deadline:
+                cut.append(label)
                 break
             fetched += 1
             try:
@@ -266,34 +292,19 @@ def ms_candidates(labels, want, remaining, report):
             except Exception as e:
                 log(f"    ! could not re-read {c['url']}: {e}")
                 continue
-            seen.add(c["url"])
             if not rows or cp.product_already_live(rows[0].get("ms_article_code"), rows[0].get("parent_sku"), live):
                 continue
             n = sum(1 for r in rows if (r.get("stock_count") or 0) > 0)
             if n and price_ok(rows[0].get("price"), remaining):
                 picked.append({"url": c["url"], "name": rows[0].get("name") or c["name"], "rows": rows})
                 got += n
-        if picked:
-            log(f"  M&S {label}: {len(picked)} crawled product(s) still in stock (~{got} offer(s))")
-        # 2) new products from the site sections
-        for sec in ms_sections(label):
-            if got >= goal or fetched >= MAX_MS_PAGES_PER_LABEL:
-                break
-            log(f"  M&S {label}: section {sec.get('name')} ({sec.get('url')})")
-            for item in cp.iter_new_products_in_category(sec["url"], live, seen):
-                seen.add(item["url"])
-                if daily_plan.category_label_for_name(item["name"]) == label and item["offers"] > 0:
-                    fetched += 1  # only real product-page fetches count; the name check is free
-                    rows = crawler.extract_product(item["url"]) or []
-                    if any((r.get("stock_count") or 0) > 0 for r in rows) and rows and \
-                            price_ok(rows[0].get("price"), remaining):
-                        picked.append({"url": item["url"], "name": item["name"], "rows": rows})
-                        got += item["offers"]
-                if got >= goal or fetched >= MAX_MS_PAGES_PER_LABEL:
-                    break
         log(f"  M&S {label}: {len(picked)} product(s) found (~{got} offer(s)), {fetched} page(s) checked")
         report["ms_found"][label] = {"products": len(picked), "offers_est": got}
         out[label] = picked
+    if cut:
+        log(f"  M&S: product reads stopped at the {hm_limit_text(MS_READ_UNTIL_S)} mark; short: {cut}")
+        report["ms_stopped"] = {"reason": "run_time_limit", "categories": cut,
+                                "at": datetime.now().strftime("%H:%M:%S")}
     return out
 
 
@@ -451,7 +462,12 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
     stand-in without the attribute behaves as before.
     Task #370: report["hm_reads"] = {product_reads, failed, failed_403, session_resets}: product page reads
     started, those that raised, those answered 403, and the new H&M sessions (#367's HMBlockStop fresh
-    sessions + #372's hm.renewals during these reads; 0 for a stand-in without `renewals`)."""
+    sessions + #372's hm.renewals during these reads; 0 for a stand-in without `renewals`).
+    2026-12-14: every category reads the one all-products section (HM_SECTIONS_FOR); `hm` is a CachedListing
+    in the real run, so the pages scan_listings() already read are not read again. With the owner's rules the
+    categories are read in passes by priority (urgent ones first, then medium), so a block or a time limit
+    costs the medium ones first; without rules (tests, daily_plan.json) one pass as before.
+    sections_not_read counts the (pass, section) reads not done."""
     import hm_catalog as hc
     import hm_inventory as hi
     from hm_site import HMBlocked
@@ -461,24 +477,28 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
     reads = {"product_reads": 0, "failed": 0, "failed_403": 0}
     renew0 = hm_renewals(hm)   # task #370: #372's renewals before these reads (open_home()'s not counted)
     live = hi.live_hm_articles()
-    sections = hm_sections(labels)
+    weights = sorted({_weight(remaining, "H&M", lbl) for lbl in labels}, reverse=True)
+    passes = [[lbl for lbl in labels if _weight(remaining, "H&M", lbl) == w] for w in weights]
+    work = [(n, plabels, path) for n, plabels in enumerate(passes) for path in hm_sections(plabels)]
     goal = {lbl: needed("H&M", lbl, want, remaining) * OVERSHOOT for lbl in labels}
     got = Counter()
     out = defaultdict(list)
-    seen = set()
+    seen = set()       # (pass, article): each article once per pass
+    counted = set()    # articles whose skip reason is counted (once, whatever the passes)
     skips = Counter()
     # labels each section can supply: a section is read only while one of them is still short
     serves = {p: [l for l in labels if p in {f"/tr_tr/kadin/urune-gore-satin-al/{n}.html"
-                                             for n in HM_SECTIONS_FOR.get(l, [])}] for p in sections}
+                                             for n in HM_SECTIONS_FOR.get(l, [])}] for _n, _l, p in work}
     sections_not_read = 0
     pages_blocked = False    # task #372: hm.product_pages_blocked -> no further H&M read
-    for i, path in enumerate(sections):
+    for i, (pass_no, plabels, path) in enumerate(work):
         if guard.time_up():
-            sections_not_read = len(sections) - i
+            sections_not_read = len(work) - i
             break
+        short = [lbl for lbl in serves[path] if lbl in plabels] or plabels
         page, total = 1, 1
         while page <= min(total, HM_PAGES_PER_SECTION):
-            if all(got[l] >= goal[l] for l in serves[path] or labels):
+            if all(got[l] >= goal[l] for l in short):
                 break
             if guard.time_up():
                 break
@@ -496,18 +516,20 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
             page += 1
             for h in hits:
                 rec = hc.summarize_hit(h)
-                if rec["article"] in seen:
+                if (pass_no, rec["article"]) in seen:
                     continue
-                seen.add(rec["article"])
+                seen.add((pass_no, rec["article"]))
                 why = hc.skip_reason(rec, live)
                 if not why and not price_ok(rec.get("price_try"), remaining):
                     why = "outside the price limits"
                 label = daily_plan.category_label_for_type(rec["type_id"]) if not why else None
                 if why or label not in goal:
-                    skips[why or "category not planned"] += 1
+                    if rec["article"] not in counted:
+                        counted.add(rec["article"])
+                        skips[why or "category not planned"] += 1
                     continue
-                if got[label] >= goal[label]:
-                    continue
+                if label not in plabels or got[label] >= goal[label]:
+                    continue   # another pass's category, or this one is covered
                 if guard.time_up():
                     break
                 blocked = False
@@ -543,9 +565,10 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
                 got[label] += len(hc.sellable_sizes(rec))
             if guard.stopped or pages_blocked:
                 break
-        log(f"  H&M {path.rsplit('/', 1)[-1]}: read up to page {page - 1}/{total}")
+        log(f"  H&M {path.rsplit('/', 1)[-1]}: read up to page {page - 1}/{total}"
+            + (f" (pass {pass_no + 1}/{len(passes)}: {', '.join(plabels)})" if len(passes) > 1 else ""))
         if guard.stopped:
-            sections_not_read = len(sections) - i
+            sections_not_read = len(work) - i
             break
         if pages_blocked:
             break
@@ -562,6 +585,227 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
         report["hm_found"][lbl] = {"products": len(out[lbl]), "offers_est": got[lbl]}
     report["hm_skips"] = dict(skips)
     return out
+
+
+# --- 0. the all-products pages (2026-12-14) ---------------------------------------------------
+
+class CachedListing:
+    """An H&M browser whose listing(path, page) answers from the pages scan_listings() read this run
+    (no second read of a page); everything else (product reads, sessions, flags) is the browser's own."""
+
+    def __init__(self, hm, pages):
+        self._hm, self._pages = hm, pages
+
+    def listing(self, path, page=1):
+        hit = self._pages.get((path, page))
+        return hit if hit is not None else self._hm.listing(path, page)
+
+    def __getattr__(self, name):
+        return getattr(self._hm, name)
+
+
+def ozon_offer_ids_incl_archived():
+    """Every offer_id on the account, archived ones too (/v3/product/list, read-only): an archived
+    offer_id can't be created again ("offer_id already exists on Ozon"), ~170 M&S offers a night until
+    2026-12-14 because products.csv kept offering them. visibility "ALL" leaves the archived ones out
+    (2026-12-14: 20,188 in ALL, 45,358 more in ARCHIVED, none in both), so both lists are read."""
+    from ozon_client import call
+    ids = []
+    for visibility in ("ALL", "ARCHIVED"):
+        last = ""
+        while True:
+            params = {"filter": {"visibility": visibility}, "limit": 1000}
+            if last:
+                params["last_id"] = last
+            res = call("/v3/product/list", params)["result"]
+            ids += [i["offer_id"] for i in res["items"]]
+            last = res.get("last_id")
+            if not last or not res["items"]:
+                break
+    return ids
+
+
+def day_has_room(today=None, test=False):
+    """False only when nothing at all can be created today (offers per day 0, today's number already
+    created, or no Ozon quota left), so the all-products pages are not read for nothing. Any error -> True
+    (targets_for_today decides properly)."""
+    if test:
+        return True
+    try:
+        import product_rules as pr
+        from upload_to_ozon import check_quota
+        today = today or daily_plan.utc_today()
+        total = (pr.load_rules()["daily_offers"] if pr.rules_exist()
+                 else daily_plan.plan_for_date(daily_plan.load_plan(), today)["total"])
+        if not total:
+            return False
+        created, _by_cat = daily_plan.created_today(today=today)
+        if created >= total:
+            return False
+        q = check_quota()
+        if q:
+            dc = q.get("daily_create", {})
+            if dc.get("limit", 0) - dc.get("usage", 0) <= 0:
+                return False
+    except Exception as e:
+        log(f"  (could not check today's room before reading the sites: {type(e).__name__}: {e})")
+    return True
+
+
+def hm_scan(hm, deadline=None, clock=time.monotonic, also_on_ozon=()):
+    """Reads every page of the H&M women all-products listing (HM_ALL_PRODUCTS_PATH), listing pages only.
+    Same stop rules as hm_candidates (HMBlockStop: 403/429 streaks, HM_PART_MAX_MINUTES, `deadline`); an
+    unreadable page is skipped. An article in hm_inventory.live_hm_articles() or in `also_on_ozon` (the
+    archived H&M articles, which that list leaves out) is not a candidate.
+    -> (pages {(path, page): (hits, total)}, candidates in H&M's order,
+    stats {pages_read, pages_failed, total_pages, products_read, complete, stopped, skips})."""
+    import hm_catalog as hc
+    import hm_inventory as hi
+    from hm_site import HMBlocked
+    guard = HMBlockStop(hm, clock=clock, log=log, deadline=deadline)
+    live = set(hi.live_hm_articles()) | set(also_on_ozon)
+    path = HM_ALL_PRODUCTS_PATH
+    pages, cands, seen, skips = {}, [], set(), Counter()
+    st = {"pages_read": 0, "pages_failed": 0, "total_pages": None, "products_read": 0, "complete": False,
+          "stopped": None}
+    page, total = 1, 1
+    while page <= min(total, HM_PAGES_PER_SECTION):
+        if guard.time_up():
+            break
+        try:
+            hits, total = hm.listing(path, page)
+        except Exception as e:
+            log(f"  ! H&M all products page {page} unreadable: {str(e)[:160]}")
+            st["pages_failed"] += 1
+            if isinstance(e, HMBlocked) and guard.read_blocked(getattr(e, "status", None)):
+                break
+            if st["total_pages"] is None:
+                break          # page 1 unreadable: no page count
+            page += 1
+            continue
+        guard.read_ok()
+        if not hits and not total:
+            log(f"  ! H&M all products page {page}: no product listing")
+            st["pages_failed"] += 1
+            st["stopped"] = "no product listing"
+            break
+        pages[(path, page)] = (hits, total)
+        st["pages_read"] += 1
+        st["total_pages"] = total
+        for h in hits:
+            rec = hc.summarize_hit(h)
+            if rec["article"] in seen:
+                continue
+            seen.add(rec["article"])
+            why = hc.skip_reason(rec, live)
+            label = None if why else daily_plan.category_label_for_type(rec["type_id"])
+            if why or not label:
+                skips[why or "category not listed"] += 1
+                continue
+            cands.append({"brand": "H&M", "key": rec["article"], "article": rec["article"],
+                          "url": f"https://www2.hm.com/tr_tr/productpage.{rec['article']}.html",
+                          "name": rec.get("title") or "", "label": label, "cost_try": rec.get("price_try"),
+                          "offers": len(hc.sellable_sizes(rec))})
+        if page % 25 == 0:
+            log(f"  H&M all products: page {page}/{total}, {len(cands)} candidate(s) so far")
+        page += 1
+    st["products_read"] = len(seen)
+    st["complete"] = st["total_pages"] is not None and page > st["total_pages"] and not guard.stopped
+    if guard.stopped:
+        st["complete"] = False
+        st["stopped"] = guard.reason
+        st["blocked_reads"] = guard.blocked_reads
+        log(f"  H&M all products: stopped ({guard.reason}) after page {page - 1}")
+    st["skips"] = dict(skips)
+    return pages, cands, st
+
+
+def scan_listings(report, started, today=None, test=False):
+    """Step 0: read the M&S and H&M all-products pages (listing pages only) and save the plan's
+    candidates to product_rules.LISTING_FILE, which targets_for_today (product_rules.load_candidates)
+    and the app read. A brand that can't be read keeps its last saved entry, and the run goes on
+    (with that, or with the older cached data). report["listing"] = per-brand numbers without the
+    candidates; the H&M pages stay in _HM_PAGES for hm_candidates. Never raises.
+    -> the brands read now (["M&S", "H&M"])."""
+    import product_rules as pr
+    _HM_PAGES.clear()
+    if not day_has_room(today, test):
+        log("Nothing can be created today -- the all-products pages are not read")
+        return []
+    brands = {}
+    now = lambda: datetime.now().isoformat(timespec="seconds")   # noqa: E731
+    try:
+        ids = ozon_offer_ids_incl_archived()
+    except Exception as e:
+        log(f"! Ozon offer list (with archived) not read: {type(e).__name__}: {str(e)[:200]}")
+        ids = None
+    try:
+        import crawler
+        import ms_listing
+        if ids is None:
+            raise RuntimeError("no Ozon offer list to tell new products from listed ones")
+        log(f"M&S: reading the all-products page {ms_listing.ALL_PRODUCTS_URL} ...")
+        t0 = time.time()
+        tokens = ms_listing.ozon_tokens(ids)
+
+        def get(url):
+            r = crawler.scraper.get(url, timeout=30)
+            r.raise_for_status()
+            return r.text
+
+        cards, st = ms_listing.scan(get, log=log, deadline=time.monotonic() + MS_SCAN_MAX_S)
+        if not st["pages_read"]:
+            # nothing read: the last saved M&S entry stays (never replaced by an empty one)
+            raise RuntimeError(f"no page read ({st['stopped'] or 'no products on the page'})")
+        cands, skips = ms_listing.candidates(cards, tokens, daily_plan.category_label_for_name)
+        brands["M&S"] = dict(st, read_at=now(), source=ms_listing.ALL_PRODUCTS_URL, products_read=len(cards),
+                             skips=skips, minutes=round((time.time() - t0) / 60, 1), candidates=cands)
+        log(f"M&S all products: {len(cards)} product(s) on {st['pages_read']}/{st['total_pages'] or '?'} page(s) "
+            f"in {brands['M&S']['minutes']} min -> {len(cands)} candidate(s) "
+            f"(~{sum(c['offers'] for c in cands)} offer(s)); skipped {skips}"
+            + ("" if st["complete"] else f"; NOT complete ({st['stopped']})"))
+    except Exception as e:
+        log(f"! M&S all-products page not read: {type(e).__name__}: {str(e)[:200]}")
+        report["ms_listing_error"] = f"{type(e).__name__}: {str(e)[:300]}"
+    hm_left = started.timestamp() + HM_READ_UNTIL_S - time.time()
+    try:
+        from hm_site import HMBrowser
+        if hm_left <= 0:
+            raise RuntimeError(f"the run is already {hm_limit_text()} old")
+        hm_deadline = time.monotonic() + hm_left
+        port_wait = max(1, int(min(1800, hm_left)))
+        if not wait_for_hm_port(max_wait_s=port_wait):
+            raise RuntimeError(f"H&M Chrome port still busy after {max(1, round(port_wait / 60))} min")
+        left = hm_deadline - time.monotonic()
+        log(f"H&M: reading the all-products page {HM_ALL_PRODUCTS_PATH} ...")
+        t0 = time.time()
+        with HMBrowser(lock_wait_s=max(60, int(min(hm_chrome_lock.WAIT_S, max(1, left))))) as hm:
+            import product_rules as _pr
+            pages, cands, st = hm_scan(hm, deadline=hm_deadline, also_on_ozon=_pr.live_hm_tokens(ids or []))
+        _HM_PAGES.update(pages)
+        if st["stopped"] in ("blocked", "run_time_limit"):
+            # H&M is blocking us (or the run is out of H&M time): the H&M product reads are skipped too, so a
+            # run never sends more than #367's 20 blocked reads (the new-products-hm-flood check)
+            report["hm_stopped"] = {"reason": st["stopped"], "blocked_reads": st.get("blocked_reads", 0),
+                                    "sections_not_read": 1, "at": datetime.now().strftime("%H:%M:%S")}
+        if st["pages_read"]:
+            brands["H&M"] = dict(st, read_at=now(), source="https://www2.hm.com" + HM_ALL_PRODUCTS_PATH,
+                                 minutes=round((time.time() - t0) / 60, 1), candidates=cands)
+        log(f"H&M all products: {st['products_read']} product(s) on {st['pages_read']}/{st['total_pages'] or '?'} "
+            f"page(s) in {round((time.time() - t0) / 60, 1)} min -> {len(cands)} candidate(s) "
+            f"(~{sum(c['offers'] for c in cands)} offer(s)); skipped {st['skips']}"
+            + ("" if st["complete"] else f"; NOT complete ({st['stopped'] or 'unreadable pages'})"))
+    except Exception as e:
+        log(f"! H&M all-products page not read: {type(e).__name__}: {str(e)[:200]}")
+        report["hm_listing_error"] = f"{type(e).__name__}: {str(e)[:300]}"
+    report["listing"] = {b: {k: v for k, v in d.items() if k != "candidates"} | {"candidates": len(d["candidates"])}
+                         for b, d in brands.items()}
+    if brands:
+        try:
+            pr.save_listing(brands)
+        except Exception as e:
+            log(f"! {pr.LISTING_FILE} not saved: {type(e).__name__}: {e}")
+    return sorted(brands)
 
 
 # --- 4-6. pick, translate, build -------------------------------------------------------------
@@ -870,6 +1114,9 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None):
         report["test_offers"] = test_offers
     if not dry_run:
         write_json(STATUS_FILE, report)
+    # step 0 (2026-12-14): the all-products pages -> new_products_listing.json, the plan's candidates
+    _HM_PAGES.clear()
+    scan_listings(report, started, today, bool(test_products or test_offers))
     remaining, want, open_brands = targets_for_today(today, test_products, test_offers)
     report["plan"] = {"total": remaining["plan_total"], "left": remaining["total"],
                       "created_before": remaining["created_before"], "quota_left": remaining["quota_left"],
@@ -881,13 +1128,17 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None):
     ms_labels = labels_for("M&S", want, open_brands)
     hm_labels = labels_for("H&M", want, open_brands)
 
-    ms_found = ms_candidates(ms_labels, want, remaining, report)
+    ms_deadline = time.monotonic() + (started.timestamp() + MS_READ_UNTIL_S - time.time())
+    ms_found = ms_candidates(ms_labels, want, remaining, report, ms_deadline)
     hm_found = {}
     # Task #369: H&M reading ends HM_READ_UNTIL_S after the run started, so the job ends inside its
     # 4 h Task Scheduler limit; the port and lock waits come out of the same time.
     hm_left = started.timestamp() + HM_READ_UNTIL_S - time.time()
     if hm_labels and hm_left <= 0:
         hm_skipped_for_time(report, hm_labels)
+    elif hm_labels and isinstance(report.get("hm_stopped"), dict):
+        # step 0's H&M read was stopped (blocked / out of time): no H&M product reads this run
+        log(f"H&M skipped: the all-products read stopped ({report['hm_stopped'].get('reason')})")
     elif hm_labels:
         try:
             # Inside the try (2026-11-30: an ImportError here killed the M&S part of the day too).
@@ -902,6 +1153,8 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None):
             else:
                 log(f"H&M: categories {hm_labels}")
                 with HMBrowser(lock_wait_s=max(60, int(min(hm_chrome_lock.WAIT_S, left)))) as hm:
+                    if _HM_PAGES:   # the all-products pages read in step 0 are not read again
+                        hm = CachedListing(hm, dict(_HM_PAGES))
                     hm_found = hm_candidates(hm_labels, want, remaining, report, hm, deadline=hm_deadline)
         except Exception as e:
             # H&M down must not cost the M&S part of the day (the reserve/other categories fill in).
@@ -1150,7 +1403,7 @@ def rejected_after_import(offer_ids):
 # already-loaded old margin_pricing.py.
 PRELOAD = ("margin_pricing", "ozon_client", "upload_to_ozon", "catalog_status", "warehouse_routing",
            "ozon_translations", "refresh_hm_stock", "hm_site", "hm_chrome_lock", "auto_translate",
-           "variant_aspects")
+           "variant_aspects", "ms_listing", "product_rules", "hm_catalog", "hm_inventory")
 
 
 def preload_modules(names=PRELOAD):
@@ -1243,6 +1496,31 @@ def hm_stopped_text(stopped):
             f"{k} section(s) not read")
 
 
+def listing_text(report):
+    """Telegram lines for step 0 (the all-products pages): what each brand gave, and a warning when a
+    page could not be read whole or at all; plus the M&S product reads' time stop. Never raises."""
+    try:
+        out = ""
+        listing = report.get("listing") or {}
+        if listing:
+            out += "\nall products read: " + ", ".join(
+                f"{b} {d.get('candidates', 0):,} new product(s) of {d.get('products_read', 0):,}"
+                for b, d in sorted(listing.items()))
+        for b, d in sorted(listing.items()):
+            if not d.get("complete"):
+                out += (f"\n{b} all-products page read only {d.get('pages_read', 0)}/{d.get('total_pages') or '?'} "
+                        f"pages ({d.get('stopped') or 'unreadable pages'})")
+        for b, key in (("M&S", "ms_listing_error"), ("H&M", "hm_listing_error")):
+            if report.get(key):
+                out += f"\n{b} all-products page not read: {str(report[key])[:200]}"
+        if isinstance(report.get("ms_stopped"), dict):
+            out += (f"\nM&S product reads stopped at the {hm_limit_text(MS_READ_UNTIL_S)} mark, short: "
+                    f"{', '.join(report['ms_stopped'].get('categories') or [])}")
+        return out
+    except Exception:
+        return ""
+
+
 # report["hm_stopped"]["reason"] -> the Done line's words (task #370); #369's run-time limit and #367's
 # 60 min limit are both "time limit" there (the log and Telegram name which one).
 HM_STOP_REASONS = {"blocked": "blocked: H&M answered 403", "time_limit": "time limit",
@@ -1333,6 +1611,7 @@ def main(argv=None):
                     f"not imported: {len(report.get('failed') or {})}")
             if report.get("hm_error"):
                 text += f"\nH&M skipped: {report['hm_error'][:200]}"
+            text += listing_text(report)
             stopped_text = hm_stopped_text(report.get("hm_stopped"))
             text += stopped_text
             if report.get("hm_blocked") and not stopped_text:

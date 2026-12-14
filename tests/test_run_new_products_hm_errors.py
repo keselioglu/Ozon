@@ -40,6 +40,10 @@ def _setup(monkeypatch):
     monkeypatch.setattr(hm_catalog, "sellable_sizes", lambda rec: [1])
     monkeypatch.setattr(rnp, "needed", lambda *a: 100)
     monkeypatch.setattr(rnp, "price_ok", lambda *a: True)
+    # these tests were written for the per-category sections (before 2026-12-14 every category reads the one
+    # view-all section); they test the error handling, so they keep their own sections
+    monkeypatch.setitem(rnp.HM_SECTIONS_FOR, "Underwear", ["ic-camasir"])
+    monkeypatch.setitem(rnp.HM_SECTIONS_FOR, "Pajama", ["ev-kiyafetleri", "gecelik"])
 
 
 def test_unreadable_listing_page_skips_section_not_run(monkeypatch):

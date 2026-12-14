@@ -741,3 +741,14 @@ def test_set_icon_uses_assets():
     assert ("iconphoto", True) in root.calls and app._icon_img is not None
     if ui.sys.platform == "win32":
         assert ("iconbitmap", {"default": str(ui.APP_ICON_ICO)}) in root.calls
+
+
+def test_candidates_source_text_names_the_all_products_read():
+    # 2026-12-14: the tab's products come from the 03:00 job's read of the all-products pages
+    listing = {"M&S": {"read_at": "2026-12-15T03:12:44", "complete": True},
+               "H&M": {"read_at": "2026-12-15T03:21:05", "complete": False}}
+    assert ui.candidates_source_text(listing, 3400, 612, "2026-12-14 10:00", "2026-12-01 09:00") == (
+        "3,400 M&S (all products read 2026-12-15 03:12) · 612 H&M (all products read 2026-12-15 03:21 · not complete)")
+    assert ui.candidates_source_text({}, 5, 6, "2026-12-14 10:00", "2026-12-01 09:00") == (
+        "5 M&S (crawl 2026-12-14 10:00) · 6 H&M (site read 2026-12-01 09:00)")
+    assert ui.candidates_source_text(None, 0, 0) == "0 M&S (crawl ?) · 0 H&M (site read ?)"
