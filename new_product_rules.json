@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "daily_offers": 500,
+  "daily_offers": 2000,
   "min_sale_usd": 15,
   "max_cost_try": 8000,
   "priorities": {
-    "H&M/Underwear": "top",
-    "H&M/Underwear Set": "top",
-    "M&S/Underwear": "top",
-    "M&S/Underwear Set": "top"
+    "M&S/Pajama": "urgent",
+    "M&S/Underwear Set": "urgent",
+    "Women/M&S/Shirt": "medium",
+    "Women/M&S/Shorts": "medium"
   },
-  "updated_at": "2026-11-27T07:09:31+00:00"
+  "updated_at": "2026-12-15T12:50:14+00:00"
 }
