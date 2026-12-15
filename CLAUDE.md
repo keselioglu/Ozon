@@ -31,7 +31,7 @@ start-when-available, no parallel instance):
 | 02:00 (retired at go-live, task #401) | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | **Disabled by `python install_hm_rolling_task.py --go-live`** (until then it still runs nightly); now a manual full read. `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture, and (task #397) the H&M page facts for the content job's descriptions in `hm_product_facts.json`, from the pages it already reads (no extra H&M request; log line `H&M product facts saved for N article(s) (M with attributes) -> hm_product_facts.json`); then `product_register.py` rebuilds the products list (task #400; the end line keeps refresh_hm_stock.py's exit code) |
 | every 30 min, 24 h (00:05, 00:35, ...) | `OzonSales_HMRollingStock` | `hidden_launch.pyw` -> `run_hm_rolling_stock.bat [dryrun\|apply]` | `hm_rolling_stock.py` (task #401): H&M stock around the clock, every live H&M product at least once every 72 h, nothing on screen. Each run reads its share of H&M's women's category pages (all of them every 24 h, ~6 pages) and product pages only for products still unseen at their 72 h deadline (max 20 a run, 20 min); pushes 2/1/0 for what it read (no 20% abort), writes H&M cost rows with `at` and the products list's checks. Registered in dry-run mode by `python install_hm_rolling_task.py` (pushes nothing; `--cross-check 3`), with `--apply` after `--go-live`. Log `hm_rolling_stock_YYYY-MM-DD.log`, last line `Done. H&M rolling stock check YYYY-MM-DD HH:MM: due G, via category page S, via product page R, not read N; pushed K offer(s).` (see "H&M stock around the clock") |
 | 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Each new product's description is 300-480 characters, written from the full source page facts (M&S: description paragraph, detail bullets, composition, care; H&M: description, composition, care, colour, product attributes; task #398, see "New products' descriptions"). Log ends with `Done. New products <date>: ...` (task #370) |
-| 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
+| 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply` (ladder + Elastic Boosting campaign price, owner 2026-12-15), `price_verify.py` (every offer read back from Ozon), `archive_pending.py`, `price_management.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 100 --max-minutes 100`, then (task #397) `improve_content_hm.py --only annotation --limit-offers 50 --max-minutes 50` (150 offers a day in all, inside the task's PT3H limit; both parts always run, same log): content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the source page has real facts, written from them (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the source label where they differ. M&S facts: the M&S page; H&M facts: `hm_product_facts.json` from the H&M stock job's product-page reads (the 02:00 job until task #401's go-live, then `hm_rolling_stock.py`; the H&M part never opens H&M). Each part's log ends with `Descriptions (M&S): ...` / `Descriptions (H&M): candidates N offer(s), rewritten M offer(s), ...` then its `Done.` line (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). A part whose brand's batch lowered the rating yesterday pushes nothing (`STOP:`, exit 2); the .bat exits with the first non-zero code of the two and writes one `Finished with exit code N` line |
 | 05:45 | `OzonSales_DailyLookalikeMerge` | `hidden_launch.pyw` -> `run_lookalike_merge.bat [dryrun\|apply]` | `lookalike_merge.py` (task #407): single-colour Ozon pages of the same design in another colour (another source article) are put on one page, photo-checked by Claude vision; at most 30 pages a day and 20% of the remaining daily_update; earlier days' merges Ozon refused or split are reverted. Log `lookalike_merge_YYYY-MM-DD.log` ends with `Done. Lookalike merge <date>: candidates N pair(s), judged J (yes Y, no X), merged M page(s) (K offer(s)), refused R, reverted V.` (see "Lookalike colour merge") |
@@ -769,6 +769,11 @@ What the Ozon checks cover:
   the first 5 offer_ids. No `checked_on` anywhere (before the calendar-day rule) passes with a note; a
   missing or unreadable file fails. Ends with `Price ladder OK` or `Price ladder: N problem(s)`; exit 1 on
   a problem. See "The 14 days are calendar days" under "Daily price job".
+- `price-verify` (owner 2026-12-15: "i want to see results all good for every product, no mistake or forgotten
+  product", not pre_merge: live data): `health_price_verify_check.py` (no Ozon call; `--history`, `--date`) reads
+  the newest line of `price_verify_history.jsonl` for today: fails when there is none or its `problems` > 0
+  (types named; the offers are in `price_verify_<date>.json`); the offers the job doesn't price are a note with
+  their reasons. See "Elastic Boosting campaign price" under "Daily price job".
 - `price-management` (owner 2026-12-15, not pre_merge: live data): `health_price_management_check.py` (read-only,
   no Ozon call; `--file PATH`) fails when `price_management.json` is missing / unreadable, older than 26 h, misses
   a row of `price_management.ROWS`, counts 0 ladder offers, or the tab's helpers (`price_mgmt_cells`,
@@ -1730,6 +1735,37 @@ M no older than 84 h." and "Products with an H&M cost no older than 84 h: X% (ne
 old costs in the plan. M&S is unchanged ("captured today"). tests/conftest.py stubs
 `margin_pricing.hm_cost_times` (the real one stays as `_real_hm_cost_times`), so tests never read the
 live file. Health check `hm-rolling-stock` part (c) guards it.
+
+**Elastic Boosting campaign price** (owner 2026-12-15, `elastic_campaign.py`). Ozon's unified price logic
+(October 2026): one price per product; the v1 `/v1/actions/products/activate` answers 400 "blocked due to
+unified price logic". In the Elastic Boosting campaign a product takes part while its price is at or below the
+shallow price (`price_min_elastic`, 15% boost), up to 55% at the deep price (`price_max_elastic`); Ozon works
+them out from its own reference, not our price. Rule per offer (cost = today's cost in USD, limit = cost / 0.48):
+deep > 2.3 x cost -> deep; else shallow > limit -> shallow; else not entered; a campaign price at or above the
+ladder price -> the ladder price ("own", owner: "use own price"). The job pushes min(ladder price, campaign
+price) via `/v1/product/import/prices` (old_price = first price, min_price = limit as before; the ladder state
+is unchanged), then enters every deep / shallow / own product with `/v1/actions/products/update`
+(`action_price {amount, currency "USD"}`, no stock, 100 a call; "Product update has no changes" = already
+there). Reads: `/v2/actions/products` and `/v2/actions/candidates` (limit <= 100, `last_id` paging, 0.25 s
+between calls: Ozon answers 429 per second); a list shorter than its `total` twice, or any read error, raises
+and nothing is pushed. The campaign = the ELASTIC_BOOSTING one with the most products (1977747). Dry run
+prints the counts and 8 examples per brand. Outputs (additive): `by_brand[b]["elastic"]` = `{deep, shallow,
+own, none, not_eligible, lowered, sent, active, deactivated, no_change, rejected, deactivated_ids}` (lists as
+counts), top-level `elastic_campaign`; gitignored `price_plan.json` = `{date, built_at, campaign, offers:
+{offer_id: {price, old_price, min_price, kind, product_id, campaign, campaign_rejected?, campaign_removed?}},
+not_priced: {offer_id: reason}}` (every live offer is in one of the two: not an M&S/H&M offer, sku 0, no cost,
+cost too old, non-USD, brand skipped, price push refused). 2026-12-15 dry run: M&S deep 5,575, shallow 780,
+own 5,517, none 6, not in the lists 2,047; H&M deep 4,124, shallow 317, own 3,007, none 67, not in the lists
+241; no price goes up, 2 H&M sizes drop 53% (the rest <= 50%). First live run 2026-12-16 05:00.
+**`price_verify.py`** (step 3b of the .bat, read-only, never a traceback): compares `price_plan.json` with
+`/v5/product/info/prices` and `/v2/actions/products`: price, old_price (0 accepted when it isn't above the
+price), min_price (all within $0.01), planned-in-campaign products in it, and no live offer missing from the
+plan; differing offers re-read up to 3 times 120 s apart (Ozon applies prices within minutes). Prints the
+counts, the not-priced reasons, up to 10 offers per problem, last line `Price check OK: ...` / `Price check: N
+problem(s) ...` (exit 0 / 1; 2 = no plan for today or a read error). `price_verify_<date>.json` (every offer
+per problem, not-priced offers per reason), `price_verify_history.jsonl` (`date, at, priced, checked, gone,
+campaign_planned, campaign_in, kinds, not_priced, not_priced_reasons, problem_<type>, problems`). Check
+`price-verify`. Tests: `tests/test_elastic_campaign.py`.
 
 **Days per step: 14 / 7 / 7** (owner 2026-12-15, `STEP_DAYS_BY_STAGE`, `step_days(stage)`): 4x for 14 unsold
 in-stock days, 3x for 7, 2.7x for 7, then 2.43x for good (before: 14 at every step). `STEP_DAYS` (14) still

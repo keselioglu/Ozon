@@ -93,6 +93,7 @@ skipped_brands and hm_pushed give the per-brand detail.
 import argparse
 import json
 import math
+import os
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -101,6 +102,7 @@ if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+import elastic_campaign as ec  # owner 2026-12-15: Elastic Boosting campaign price rule
 import margin_pricing  # load_hm_costs / todays_hm_cost_offer_ids / hm_cost_times via the module (tests patch them)
 import product_register  # the H&M stock cycle (task #401): an H&M cost may be cycle + 12 h old
 from margin_pricing import HM_RE, fetch_usd_try_rate, get_real_stock, load_ms_prices, PRICE_HISTORY_FILE
@@ -121,6 +123,7 @@ MIN_FRESH_SHARE = 0.80
 STATE_FILE = "price_update_state.json"
 LADDER_FILE = "price_ladder_state.json"
 HISTORY_FILE = "price_update_history.jsonl"
+PLAN_FILE = "price_plan.json"           # owner 2026-12-15: what was pushed per offer, checked by price_verify.py
 CANCELLED_STATUSES = {"cancelled"}
 EPS = 0.01
 
@@ -206,6 +209,12 @@ def step(entry, today, in_stock, last_sale):
         e.update(stage=e["stage"] + 1, stage_since=today, in_stock_days=0)
         return e, "drop"
     return e, None
+
+
+def read_elastic_campaign():
+    """(campaign, product_id -> record) of the Elastic Boosting campaign, or (None, {}) when there is none.
+    Raises on a failed or incomplete read: then nothing is pushed (like a failed stock / sales read)."""
+    return ec.load(call)
 
 
 def created_day(value):
@@ -368,29 +377,40 @@ def _push(updates):
 
 
 def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, show=0, created=None,
-               old_cost=None):
+               old_cost=None, elastic=None):
     """Ladder plan for one brand's live offers. Returns a dict with the counters,
     the Ozon payloads, the pending ladder entries, change flags and example rows.
     created: offer_id -> Ozon created_at on H&M's ladder start (H&M only, see
     hm_start_entry), else None; "start" then counts the START_KINDS (else None).
     old_cost (task #401, H&M): offer_ids whose cost is older than the brand's max age:
-    left out of the plan (not pushed, ladder unchanged), counted as skipped_old_cost."""
+    left out of the plan (not pushed, ladder unchanged), counted as skipped_old_cost.
+    elastic (owner 2026-12-15): product_id -> Elastic Boosting record (elastic_campaign.read_campaign), or None
+    when there is no campaign: the pushed price = min(ladder price, campaign price) (elastic_campaign.final_price);
+    "c" counts the kinds, "campaign" lists (product_id, offer_id, price, kind) to enter at that price.
+    "skipped" = offer_id -> why it is not priced (for price_plan.json / price_verify.py)."""
     drop_keys = {1: "drop_to_3x", 2: "drop_to_2_7x", 3: "drop_to_2_43x"}
     s = {k: 0 for k in LADDER_COUNTERS}
     start = {k: 0 for k in START_KINDS} if created is not None and brand == "H&M" else None
     updates, pending, examples, rows = [], {}, [], []
+    c = {k: 0 for k in ec.KINDS} if elastic is not None else None
+    if c is not None:
+        c["lowered"] = 0
+    campaign, camp_examples, skipped, planned = [], [], {}, {}
     changed = {}  # offer_id -> (price_changed, limit_changed) vs. Ozon's current values; metrics only
     for item in live:
         oid = item["offer_id"]
         if oid not in costs:
             s["skipped_no_cost"] += 1
+            skipped[oid] = f"no {COST_LABEL[brand]}"
             continue
         if old_cost and oid in old_cost:
             s["skipped_old_cost"] += 1
+            skipped[oid] = f"{COST_LABEL[brand]} too old"
             continue
         p = item.get("price", {})
         if p.get("currency_code") != "USD":
             s["skipped_non_usd"] += 1
+            skipped[oid] = "price not in USD"
             continue
         cost_usd = costs[oid][0] / rate
         new_min = floor_price(cost_usd)
@@ -423,6 +443,18 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
             # Price never goes below the campaign limit: hold it AT the limit.
             new_price = new_min
             s["held_at_campaign_limit"] += 1
+        kind = None
+        if c is not None:
+            ladder_new = new_price
+            kind, new_price, camp_price = ec.final_price(ladder_new, elastic.get(item.get("product_id")),
+                                                         cost_usd, new_min)
+            c[kind] += 1
+            if new_price < ladder_new - EPS:
+                c["lowered"] += 1
+            if camp_price is not None:
+                campaign.append((item.get("product_id"), oid, new_price, kind))
+            if kind in ("deep", "shallow") and len(camp_examples) < 8:
+                camp_examples.append((oid, kind, round(cost_usd, 2), ladder_new, new_price, new_min))
         new_old = max(entry["first_price"], new_price)  # Ozon rejects old_price < price
         if event == "new":
             s["new_at_4x"] += 1
@@ -442,13 +474,17 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
         updates.append({"offer_id": oid, "price": f"{new_price:.2f}", "old_price": f"{new_old:.2f}",
                         "min_price": f"{new_min:.2f}", "currency_code": "USD"})
         changed[oid] = (round(new_price, 2) != round(cur[0], 2), round(new_min, 2) != round(cur[2], 2))
+        planned[oid] = {"price": round(new_price, 2), "old_price": round(new_old, 2), "min_price": round(new_min, 2),
+                        "kind": kind, "product_id": item.get("product_id"),
+                        "campaign": True if kind in ("deep", "shallow", "own") else None}
         row = (oid, event, round(cost_usd, 2), cur[0], new_price, new_min, costs[oid][0])
         if event in ("new", "drop") and len(examples) < 8:
             examples.append(row)
         if len(rows) < max(show, 0):
             rows.append(row)
     return {"s": s, "updates": updates, "pending": pending, "changed": changed,
-            "examples": examples, "rows": rows, "start": start}
+            "examples": examples, "rows": rows, "start": start, "c": c, "campaign": campaign,
+            "camp_examples": camp_examples, "skipped": skipped, "planned": planned}
 
 
 def print_plan(brand, bp, show_rows=False):
@@ -470,6 +506,18 @@ def print_plan(brand, bp, show_rows=False):
               f"{COST_LABEL[brand]} older than {bp['cost_max_age_hours']:g} h, {s['skipped_non_usd']:,} non-USD")
     else:
         print(f"  skipped: {s['skipped_no_cost']:,} no {COST_LABEL[brand]}, {s['skipped_non_usd']:,} non-USD")
+    c = bp.get("c")
+    if c is not None:
+        print("Elastic Boosting campaign (owner 2026-12-15: deep if > 2.3x cost, else shallow if > limit; "
+              "never above the ladder price):")
+        print(f"  deep price (55% boost)        {c['deep']:,}")
+        print(f"  shallow price (15% boost)     {c['shallow']:,}")
+        print(f"  own price (campaign price above it) {c['own']:,}")
+        print(f"  not entered (rule gives no price)   {c['none']:,}")
+        print(f"  not in the campaign's lists         {c['not_eligible']:,}")
+        print(f"  price lowered below the ladder      {c['lowered']:,}")
+        for e in bp.get("camp_examples") or []:
+            print(f"  {e[0]} [{e[1]}]: cost ${e[2]} · ladder {e[3]} -> campaign {e[4]} · limit {e[5]}")
     print(f"\n{len(bp['updates']):,} {brand} product(s) will be pushed (all of them, every day, "
           f"so Ozon re-checks campaigns). Examples:")
     for e in bp["examples"]:
@@ -525,12 +573,15 @@ def main():
     not_created = fetch_not_created_offer_ids()
     live = {b: [] for b in BRANDS}
     skipped_not_created = {b: 0 for b in BRANDS}
+    not_priced = {}   # offer_id -> why this job doesn't price it (price_plan.json; owner: no forgotten product)
     for i in fetch_all_prices():
         b = brand_of(i.get("offer_id", ""))
         if not b:
+            not_priced[i.get("offer_id")] = "not an M&S or H&M offer"
             continue
         if i.get("offer_id") in not_created:
             skipped_not_created[b] += 1
+            not_priced[i.get("offer_id")] = "never created on Ozon (sku 0)"
             continue
         live[b].append(i)
     print(f"{len(live['M&S']):,} live M&S-family product(s).")
@@ -594,11 +645,22 @@ def main():
     stock = get_real_stock([i["offer_id"] for b in active for i in with_cost[b] if i["offer_id"] in ladder])
     sales = last_sale_dates()
     print(f"{len(sales):,} offer_id(s) ordered in that window.")
+    camp, elastic = None, None
+    if active:
+        print("Reading the Elastic Boosting campaign (enrolled products and candidates)...")
+        camp, elastic = read_elastic_campaign()
+        if camp:
+            n_in = sum(1 for r in elastic.values() if r.get("enrolled"))
+            print(f"Campaign {camp['id']} {camp.get('title', '')}: {n_in:,} enrolled, "
+                  f"{len(elastic) - n_in:,} candidate(s).")
+        else:
+            elastic = None
+            print("No Elastic Boosting campaign active: ladder prices only.")
 
     plan = {b: plan_brand(b, live[b], costs[b], rate, ladder, seeding, stock, sales, today,
                           show=args.show if b == "H&M" else 0,
                           created=created if b == "H&M" else None,
-                          old_cost=hm_old if b == "H&M" else None) for b in active}
+                          old_cost=hm_old if b == "H&M" else None, elastic=elastic) for b in active}
     if "H&M" in plan:
         plan["H&M"]["cost_max_age_hours"] = hm_max_age
     for b in BRANDS:
@@ -622,11 +684,28 @@ def main():
         return exit_code
 
     by_brand = {}
+    plan_offers = {}
+    for b in BRANDS:
+        if b not in push_brands:
+            why = (f"{b} skipped today: {skipped_brands[b]}" if b in skipped_brands
+                   else f"{b} not pushed (--exclude-hm)")
+            for i in live[b]:
+                not_priced[i["offer_id"]] = why
     for b in push_brands:
         updates = plan[b]["updates"]
         if updates:
             print(f"\nPushing {len(updates):,} {b} update(s) in batches of {BATCH_SIZE}...")
         ok, failed, failed_ids = _push(updates)
+        cres = None
+        if camp and plan[b]["campaign"]:
+            items = [(pid, price) for pid, oid, price, _ in plan[b]["campaign"] if pid and oid not in failed_ids]
+            print(f"Entering {len(items):,} {b} product(s) in the Elastic Boosting campaign at their price...")
+            cres = ec.push(call, camp["id"], items)
+            print(f"  campaign: sent {cres['sent']:,}, newly entered {cres['active']:,}, already at that price "
+                  f"{cres['no_change']:,}, removed by Ozon {cres['deactivated']:,}, rejected {len(cres['rejected']):,}")
+            for pid, reason in list(cres["rejected"].items())[:5]:
+                print(f"  REJECTED product {pid}: {reason}")
+        plan[b]["cres"] = cres
         # Only remember ladder changes Ozon actually accepted; failures retry tomorrow.
         for oid, entry in plan[b]["pending"].items():
             if oid not in failed_ids:
@@ -643,8 +722,31 @@ def main():
             by_brand[b]["ladder_start"] = dict(plan[b]["start"])   # additive: H&M start day only (planned counts)
         if b == "H&M":
             by_brand[b]["cost_max_age_hours"] = hm_max_age          # additive (task #401)
+        if plan[b].get("c") is not None:                            # additive (owner 2026-12-15)
+            by_brand[b]["elastic"] = {**plan[b]["c"], **({k: (len(v) if isinstance(v, (dict, list)) else v)
+                                                         for k, v in (cres or {}).items()})}
+        # price_plan.json: what was sent per offer, for price_verify.py
+        rejected = (cres or {}).get("rejected") or {}
+        removed = set((cres or {}).get("deactivated_ids") or [])
+        for oid, row in plan[b]["planned"].items():
+            if oid in failed_ids:
+                not_priced[oid] = "Ozon refused the price push"
+                continue
+            row = dict(row)
+            if row["product_id"] in rejected:
+                row["campaign_rejected"] = rejected[row["product_id"]]
+            if row["product_id"] in removed:
+                row["campaign_removed"] = True
+            plan_offers[oid] = row
+        for oid, why in plan[b]["skipped"].items():
+            not_priced[oid] = why
     with open(LADDER_FILE, "w", encoding="utf-8") as f:
         json.dump(ladder, f)
+    with open(PLAN_FILE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"date": today, "built_at": datetime.now().isoformat(timespec="seconds"),
+                   "campaign": {"id": camp["id"], "title": camp.get("title")} if camp else None,
+                   "offers": plan_offers, "not_priced": not_priced}, f, ensure_ascii=False)
+    os.replace(PLAN_FILE + ".tmp", PLAN_FILE)
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump({"last_rate": rate, "last_run": datetime.now().isoformat(timespec="seconds")}, f)
 
@@ -666,7 +768,8 @@ def main():
            "skipped_no_ms_price": skipped_no_ms_price, "skipped_non_usd": total("skipped_non_usd"),
            "price_changed_ok": price_changed_ok, "limit_changed_ok": limit_changed_ok,
            "by_brand": by_brand, "skipped_brands": skipped_brands, "hm_pushed": "H&M" in by_brand,
-           "skipped_not_created": skipped_not_created}
+           "skipped_not_created": skipped_not_created,
+           "elastic_campaign": camp["id"] if camp else None}
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
     return exit_code

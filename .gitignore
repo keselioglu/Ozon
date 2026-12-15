@@ -118,3 +118,7 @@ product_list_*.log
 # price_management.py (owner 2026-12-15): the app's Price Management table
 price_management.json
 price_management.json.tmp
+# price job (owner 2026-12-15): what was pushed per offer, and the nightly check of it
+price_plan.json
+price_plan.json.tmp
+price_verify_*.json

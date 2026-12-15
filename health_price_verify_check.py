@@ -1,0 +1,75 @@
+"""
+Health check `price-verify` (owner 2026-12-15: "i want to see results all good for every product, no mistake
+or forgotten product"): did tonight's price check (price_verify.py, run by run_price_update.bat after the 05:00
+push) find every priced offer on Ozon as sent, every planned offer in the Elastic Boosting campaign, and no
+forgotten live offer?
+
+Reads the newest line of price_verify_history.jsonl (no Ozon call, no writes; --history PATH, --date). Fails
+when there is no line for today, or its `problems` > 0 (the types are named; the offers are in
+price_verify_<date>.json). The offers the job does not price (no cost, cost too old, ...) are listed as a note
+with their reasons. Last line `Price verify OK` or `Price verify: N problem(s)`; exit 1 on a problem.
+"""
+import argparse
+import json
+import sys
+from datetime import date
+
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+HISTORY = "price_verify_history.jsonl"
+TYPES = ("price", "old_price", "min_price", "campaign_missing", "campaign_rejected", "forgotten")
+
+
+def newest(path, day):
+    rec = None
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and r.get("date") == day:
+                    rec = r
+    except OSError:
+        return None
+    return rec
+
+
+def check(rec, day):
+    """-> (lines, notes, problems). Pure."""
+    if rec is None:
+        return [], [], [f"no price check for {day} in {HISTORY} (the 05:00 price job's price_verify.py step "
+                        f"did not run or could not read Ozon - see price_update_daily_{day}.log)"]
+    lines = [f"{day} {rec.get('at', '')[11:16]}: priced {rec.get('priced', 0):,}, checked {rec.get('checked', 0):,}, "
+             f"in the campaign {rec.get('campaign_in', 0):,} of {rec.get('campaign_planned', 0):,} planned"]
+    notes = []
+    if rec.get("not_priced"):
+        notes.append(f"not priced by the job: {rec['not_priced']:,} - "
+                     + ", ".join(f"{n:,} {why}" for why, n in (rec.get("not_priced_reasons") or {}).items()))
+    problems = [f"{rec.get('problem_' + t, 0):,} offer(s): {t.replace('_', ' ')}" for t in TYPES
+                if rec.get("problem_" + t)]
+    if rec.get("problems") and not problems:
+        problems.append(f"{rec['problems']:,} problem(s)")
+    if problems:
+        problems = [p + f" (details in price_verify_{day}.json)" for p in problems]
+    return lines, notes, problems
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    ap.add_argument("--history", default=HISTORY)
+    ap.add_argument("--date", default=date.today().isoformat())
+    args = ap.parse_args(argv)
+    lines, notes, problems = check(newest(args.history, args.date), args.date)
+    for x in lines + notes:
+        print(x)
+    for p in problems:
+        print(f"PROBLEM: {p}")
+    print("Price verify OK" if not problems else f"Price verify: {len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
