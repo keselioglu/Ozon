@@ -169,6 +169,7 @@ BG, CARD, FG, MUTED, LINE = "#1c1c1a", "#262624", "#ecebe7", "#a09f9a", "#3a3a37
 STATUS = {"good": "#3fa66a", "warning": "#d9a43a", "serious": "#e07b39", "critical": "#e5534b", "running": "#4c8bf5"}
 FONT = "Segoe UI"
 DIM = "#6b6a66"
+LINK = "#6ea8fe"   # the category table's clickable URLs
 POLL_MS = 100
 
 COLUMNS = [  # (key, heading, width)
@@ -778,7 +779,6 @@ TASK_DISPLAY_NAMES = {
     "OzonSales_DailyNewProducts": "New products upload",
     "OzonSales_DailyFixProductErrors": "Fix product errors",
     "OzonSales_DailyContent": "Content development",
-    "OzonSales_ResumeCutOffJobs": "Resume cut-off jobs",
     "OzonSales_HMRollingStock": "H&M stock (every 30 min)",   # task #401
 }
 _TASK_DISPLAY_FOLDED = {k.casefold(): v for k, v in TASK_DISPLAY_NAMES.items()}
@@ -3576,6 +3576,86 @@ def rules_category_rows(plan, labels=None):
     return rows
 
 
+# owner 2026-12-15: the New Product Adding categories are the Excel list -- (key, heading, width in chars)
+CATEGORY_TABLE_COLUMNS = (("department", "Department", 11), ("category", "Category", 20), ("brand", "Brand", 5),
+                          ("ozon_type", "Ozon category", 20), ("products", "Products", 8), ("offers", "Offers", 7),
+                          ("offers_in_stock", "Offers w stock>0", 9), ("live", "Ozon live", 8),
+                          ("live_in_stock", "Ozon live in stock", 9), ("priority", "Priority", 9),
+                          ("planned", "Planned", 7), ("url", "Category URL", 26), ("examples", "Examples", 60))
+CATEGORY_NUM_KEYS = ("products", "offers", "offers_in_stock", "live", "live_in_stock")
+
+
+def category_table_rows(table, labels=None):
+    """The rows of the category table: the local product list's table (site_products.json, one row per
+    department x category x brand), plus a Women row for every brand x job category it lacks, so every
+    priority the job uses can always be set. Missing / broken table -> just those rows. Pure, never raises."""
+    import site_categories
+    rows = [dict(r) for r in (table or []) if isinstance(r, dict) and r.get("key")]
+    have = {r["key"] for r in rows}
+    labels = labels or sorted(set(daily_plan.CATEGORY_LABELS.values()))
+    for brand in (MS, HM):
+        for lbl in labels:
+            key = product_rules.cat_key(brand, lbl)
+            if key not in have:
+                rows.append({"department": site_categories.WOMEN, "category": lbl, "brand": brand,
+                             "ozon_type": lbl, "supported": True, "key": key, "products": 0, "offers": 0,
+                             "offers_in_stock": 0, "live": 0, "live_in_stock": 0, "url": "", "examples": []})
+    return rows
+
+
+def filter_sort_category_rows(rows, levels, planned=None, dep="All", brand="All", prio="All", text="",
+                              addable=False, sort_col=None, reverse=False):
+    """rows {key: row} (in the list's own order) -> the keys to show. Filters: department, brand, priority
+    (levels {key: level}), text (in category / Ozon category / examples / department, case-insensitive),
+    addable (supported rows only). sort_col: a CATEGORY_TABLE_COLUMNS key ("priority" urgent first,
+    "planned" from planned {key: n}), numbers numerically, text case-insensitively; None = the list's order.
+    Pure, never raises."""
+    t = (text or "").strip().casefold()
+    planned = planned or {}
+    keys = []
+    for k, r in (rows or {}).items():
+        if dep not in ("All", "", None) and r.get("department") != dep:
+            continue
+        if brand not in ("All", "", None) and r.get("brand") != brand:
+            continue
+        if prio not in ("All", "", None) and levels.get(k) != prio:
+            continue
+        if addable and not r.get("supported"):
+            continue
+        if t and t not in " ".join([_text(r.get("category")), _text(r.get("ozon_type")), _text(r.get("department")),
+                                     category_cell_text(r, "examples")]).casefold():
+            continue
+        keys.append(k)
+    if sort_col:
+        def val(k):
+            r = rows[k]
+            if sort_col == "priority":
+                return -product_rules.WEIGHTS.get(levels.get(k), 0)
+            if sort_col == "planned":
+                return planned.get(k) or 0
+            v = r.get(sort_col)
+            if sort_col in CATEGORY_NUM_KEYS:
+                return v if isinstance(v, (int, float)) else 0
+            return category_cell_text(r, sort_col).casefold()
+        try:
+            keys.sort(key=val, reverse=reverse)
+        except Exception:
+            pass
+    return keys
+
+
+def category_cell_text(row, key):
+    """Display text of one cell (numbers with thousands separators, URL without https://www.)."""
+    v = row.get(key)
+    if key in CATEGORY_NUM_KEYS:
+        return f"{v:,}" if isinstance(v, int) and v else ("0" if v == 0 else "")
+    if key == "url":
+        return _text(v).replace("https://", "").replace("www.", "").replace("www2.", "")
+    if key == "examples":
+        return " | ".join(v) if isinstance(v, list) else _text(v)
+    return _text(v)
+
+
 def parse_rules_inputs(daily, min_sale, max_cost):
     """Entry texts -> (partial rules dict, errors). Empty = 0 (= no limit for the prices)."""
     out, errs = {}, []
@@ -3690,22 +3770,55 @@ class NewProductRulesTab(_WidgetHelpers):
 
         body = tk.Frame(outer, bg=BG)
         body.pack(fill="both", expand=True, pady=(8, 0))
-        body.columnconfigure(0, weight=2, uniform="b")
-        body.columnconfigure(1, weight=3, uniform="b")
-        body.rowconfigure(1, weight=1)
-        self.label(body, "Categories -- urgent: all of it first · medium: share the rest · never: none", 10, FG,
-                   True).grid(
-            row=0, column=0, sticky="w")
+        # owner 2026-12-15: the category table is the Excel list (every department x category x brand of the
+        # local product list, site_products.json) on the full width, the planned products under it
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(1, weight=3)
+        body.rowconfigure(3, weight=2)
+        self.cat_title = self.label(body, "Categories -- urgent: all of it first · medium: share the rest · never: "
+                                          "none · only Women rows in the job's categories can be added now", 10, FG,
+                                    True)
+        self.cat_title.grid(row=0, column=0, sticky="w")
         self.products_title = self.label(body, "Planned products", 10, FG, True)
-        self.products_title.grid(row=0, column=1, sticky="w", padx=(12, 0))
+        self.products_title.grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.table = None          # site_products.json's table (None until loaded)
+        self.table_built = None
 
-        # categories (scrollable grid: brand, category, available, priority dropdown, planned)
+        # categories (scrollable grid: the CATEGORY_TABLE_COLUMNS, a priority dropdown per row)
         left = tk.Frame(body, bg=CARD)
         left.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
+        # filters (owner 2026-12-15: "sortable and filterable"); a header click sorts, again reverses
+        fb = tk.Frame(left, bg=CARD, padx=8, pady=4)
+        fb.pack(side="top", fill="x")
+        self.f_dep = tk.StringVar(value="All")
+        self.f_brand = tk.StringVar(value="All")
+        self.f_prio = tk.StringVar(value="All")
+        self.f_text = tk.StringVar(value="")
+        self.f_addable = tk.BooleanVar(value=False)
+        import site_categories
+        for text, var, values in (("Department", self.f_dep, ("All",) + site_categories.DEPARTMENTS),
+                                  ("Brand", self.f_brand, ("All", MS, HM)),
+                                  ("Priority", self.f_prio, ("All",) + tuple(product_rules.LEVELS))):
+            tk.Label(fb, text=text, bg=CARD, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=(0, 4))
+            cb = ttk.Combobox(fb, textvariable=var, values=list(values), state="readonly", width=12)
+            cb.pack(side="left", padx=(0, 12))
+            var.trace_add("write", lambda *a: self._regrid_categories())
+        tk.Label(fb, text="Search", bg=CARD, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=(0, 4))
+        tk.Entry(fb, textvariable=self.f_text, width=22, bg="#3f3f3b", fg=FG, insertbackground=FG, relief="solid",
+                 bd=1).pack(side="left", padx=(0, 12))
+        self.f_text.trace_add("write", lambda *a: self._regrid_categories())
+        tk.Checkbutton(fb, text="Can be added now", variable=self.f_addable, bg=CARD, fg=FG, selectcolor=CARD,
+                       activebackground=CARD, activeforeground=FG,
+                       command=self._regrid_categories).pack(side="left")
+        self.f_count = tk.Label(fb, text="", bg=CARD, fg=MUTED, font=(FONT, 9))
+        self.f_count.pack(side="right")
+        self.sort_col, self.sort_rev = None, False
         self.cat_canvas = tk.Canvas(left, bg=CARD, highlightthickness=0, bd=0)
         sb = ttk.Scrollbar(left, orient="vertical", command=self.cat_canvas.yview)
-        self.cat_canvas.configure(yscrollcommand=sb.set)
+        hsb = ttk.Scrollbar(left, orient="horizontal", command=self.cat_canvas.xview)
+        self.cat_canvas.configure(yscrollcommand=sb.set, xscrollcommand=hsb.set)
         sb.pack(side="right", fill="y")
+        hsb.pack(side="bottom", fill="x")
         self.cat_canvas.pack(side="left", fill="both", expand=True)
         self.cat_grid = tk.Frame(self.cat_canvas, bg=CARD, padx=8, pady=6)
         self._cat_win = self.cat_canvas.create_window((0, 0), window=self.cat_grid, anchor="nw")
@@ -3717,7 +3830,7 @@ class NewProductRulesTab(_WidgetHelpers):
 
         # planned products
         right = tk.Frame(body, bg=BG)
-        right.grid(row=1, column=1, sticky="nsew", padx=(12, 0), pady=(4, 0))
+        right.grid(row=3, column=0, sticky="nsew", pady=(4, 0))
         self.tree = ttk.Treeview(right, columns=[c[0] for c in PRODUCT_COLUMNS], show="headings",
                                  selectmode="browse")
         for key, heading, width in PRODUCT_COLUMNS:
@@ -3770,15 +3883,27 @@ class NewProductRulesTab(_WidgetHelpers):
             else:
                 err = None
             q = read_quota()
-            self.app.post(self._data_loaded, cands, q, err, live)
+            try:   # owner 2026-12-15: the Excel-style category table from the local product list
+                import site_products
+                saved = site_products.load(str(HERE))
+                table = (saved.get("table"), saved.get("built_at"))
+            except Exception:
+                table = (None, None)
+            self.app.post(self._data_loaded, cands, q, err, table, live)
         threading.Thread(target=work, daemon=True).start()
 
     def _periodic_reload(self):
         self._load_data()
         self.app.root.after(15 * 60_000, self._periodic_reload)
 
-    def _data_loaded(self, cands, quota, err, live=None):
+    def _data_loaded(self, cands, quota, err, table=(None, None), live=None):
         self.candidates, self.quota = cands, quota
+        if table[0] and table[1] != self.table_built:
+            self.table, self.table_built = table
+            self._build_category_rows()
+            self.cat_title.configure(text=f"Categories ({len(self.cat_widgets)} rows, product list {table[1][:16].replace('T', ' ')}) "
+                                          "-- urgent: all of it first · medium: share the rest · never: none · only Women "
+                                          "rows of the job's categories (black) can be added now")
         inv = load_json(HERE / HM_INVENTORY_FILE, {}) or {}
         hm_when = _text(inv.get("walked_at"))[:16].replace("T", " ") or "?"
         try:
@@ -3800,7 +3925,8 @@ class NewProductRulesTab(_WidgetHelpers):
     def _current_rules(self):
         vals, errs = parse_rules_inputs(self.daily_var.get(), self.min_var.get(), self.max_var.get())
         rules = dict(self.rules, **vals)
-        rules["priorities"] = {k: v.get() for k, v in self.level_vars.items()}
+        # rows not drawn (yet) keep their saved priority
+        rules["priorities"] = dict(self.rules.get("priorities") or {}, **{k: v.get() for k, v in self.level_vars.items()})
         return rules, errs + (product_rules.validate(rules) if not errs else [])
 
     def replan(self):
@@ -3846,54 +3972,113 @@ class NewProductRulesTab(_WidgetHelpers):
         tk, ttk = self.tk, self.ttk
         for w in self.cat_grid.winfo_children():
             w.destroy()
-        for c, (text, width) in enumerate((("Brand", 6), ("Category", 13), ("Available", 9),
-                                           ("Priority", 10), ("Planned", 8))):
-            tk.Label(self.cat_grid, text=text, bg=CARD, fg=MUTED, font=(FONT, 9, "bold"), width=width,
-                     anchor="w").grid(row=0, column=c, sticky="w", padx=(0, 6), pady=(0, 4))
+        self.cat_headers = {}
+        for c, (key, text, width) in enumerate(CATEGORY_TABLE_COLUMNS):
+            h = tk.Label(self.cat_grid, text=text, bg=CARD, fg=MUTED, font=(FONT, 9, "bold"), width=width,
+                         anchor="w", wraplength=self.px(width * 8), cursor="hand2")
+            h.grid(row=0, column=c, sticky="sw", padx=(0, 6), pady=(0, 4))
+            h.bind("<Button-1>", lambda e, k=key: self._sort_by(k))
+            self.cat_headers[key] = (h, text)
         self._loading = True
-        for i, r in enumerate(rules_category_rows(None), start=1):
-            key = product_rules.cat_key(r["brand"], r["label"])
-            lbl_b = tk.Label(self.cat_grid, text=r["brand"], bg=CARD, fg=FG, font=(FONT, 10), anchor="w")
-            lbl_c = tk.Label(self.cat_grid, text=r["label"], bg=CARD, fg=FG, font=(FONT, 10), anchor="w")
-            lbl_a = tk.Label(self.cat_grid, text="…", bg=CARD, fg=MUTED, font=(FONT, 10), anchor="e", width=7)
-            var = tk.StringVar(value=product_rules.priority_of(self.rules, r["brand"], r["label"]))
-            box = ttk.Combobox(self.cat_grid, textvariable=var, values=list(product_rules.LEVELS),
-                               state="readonly", width=8)
-            # the wheel scrolls the list -- it must never change a priority by accident
-            box.bind("<MouseWheel>", lambda e: (self._on_wheel(e), "break")[1])
-            lbl_p = tk.Label(self.cat_grid, text="", bg=CARD, fg=FG, font=(FONT, 10, "bold"), anchor="e", width=6)
-            var.trace_add("write", lambda *a: self._level_changed())
-            self.level_vars[key] = var
-            self.cat_cells[key] = (lbl_b, lbl_c, lbl_a, lbl_p)
-            self.cat_widgets[key] = (lbl_b, lbl_c, lbl_a, box, lbl_p)
+        self.level_vars, self.cat_cells, self.cat_widgets, self.cat_rows = {}, {}, {}, {}
+        for r in category_table_rows(self.table):
+            key = r["key"]
+            if key in self.cat_widgets:
+                continue
+            cells = []
+            for col, _text_, width in CATEGORY_TABLE_COLUMNS:
+                if col == "priority":
+                    var = tk.StringVar(value=product_rules.priority_of_key(self.rules, key))
+                    w = ttk.Combobox(self.cat_grid, textvariable=var, values=list(product_rules.LEVELS),
+                                     state="readonly", width=width - 1)
+                    # the wheel scrolls the list -- it must never change a priority by accident
+                    w.bind("<MouseWheel>", lambda e: (self._on_wheel(e), "break")[1])
+                    var.trace_add("write", lambda *a: self._level_changed())
+                    self.level_vars[key] = var
+                elif col == "url":
+                    url = r.get("url") or ""
+                    w = tk.Label(self.cat_grid, text=category_cell_text(r, col), bg=CARD, fg=LINK if url else DIM,
+                                 font=(FONT, 9, "underline" if url else ""), anchor="w", width=width,
+                                 cursor="hand2" if url else "")
+                    if url:
+                        w.bind("<Button-1>", lambda e, u=url: __import__("webbrowser").open(u))
+                else:
+                    num = col in CATEGORY_NUM_KEYS or col == "planned"
+                    w = tk.Label(self.cat_grid, text=category_cell_text(r, col), bg=CARD,
+                                 fg=MUTED if col == "examples" else FG, font=(FONT, 9 if col == "examples" else 10),
+                                 anchor="e" if num else "w", width=width)
+                cells.append(w)
+            self.cat_rows[key] = r
+            self.cat_widgets[key] = cells
+            self.cat_cells[key] = cells
         self._regrid_categories()
         self._loading = False
 
+    def _sort_by(self, col):
+        """Header click: sort by that column; the same header again reverses; a third time back to the list's
+        own order."""
+        if self.sort_col == col and self.sort_rev:
+            self.sort_col, self.sort_rev = None, False
+        elif self.sort_col == col:
+            self.sort_rev = True
+        else:
+            self.sort_col, self.sort_rev = col, col in CATEGORY_NUM_KEYS or col == "planned"
+        for key, (h, text) in getattr(self, "cat_headers", {}).items():
+            h.configure(text=text + ((" ▼" if self.sort_rev else " ▲") if key == self.sort_col else ""))
+        self._regrid_categories()
+
     def _regrid_categories(self):
-        """Rows sorted by priority (urgent first, never last), then brand, then category."""
-        order = sorted(self.cat_widgets, key=lambda k: (-product_rules.WEIGHTS[self.level_vars[k].get()],
-                                                        0 if k.startswith(MS) else 1, k))
-        for i, key in enumerate(order, start=1):
-            for c, w in enumerate(self.cat_widgets[key]):
-                w.grid(row=i, column=c, sticky="w", padx=(0, 6), pady=1)
+        """The rows the filters keep, sorted by the clicked header (else the list's own order: Women, Men,
+        Kids, ... like the Excel); hidden rows are grid_remove'd. A priority change doesn't move rows unless
+        the table is sorted or filtered by priority."""
+        if not hasattr(self, "cat_rows"):
+            return
+        levels = {k: v.get() for k, v in self.level_vars.items()}
+        planned = {k: (self._planned or {}).get(k, 0) for k in self.cat_rows} if hasattr(self, "_planned") else {}
+        keys = filter_sort_category_rows(
+            self.cat_rows, levels, planned, dep=self.f_dep.get(), brand=self.f_brand.get(),
+            prio=self.f_prio.get(), text=self.f_text.get(), addable=self.f_addable.get(),
+            sort_col=self.sort_col, reverse=self.sort_rev) if hasattr(self, "f_dep") else list(self.cat_widgets)
+        shown = set(keys)
+        for key, cells in self.cat_widgets.items():
+            if key not in shown:
+                for w in cells:
+                    w.grid_remove()
+        for i, key in enumerate(keys, start=1):
+            cells = self.cat_widgets[key]
+            for c, w in enumerate(cells):
+                w.grid(row=i, column=c, sticky="ew" if c != len(cells) - 1 else "w", padx=(0, 6), pady=1)
+        if hasattr(self, "f_count"):
+            self.f_count.configure(text=f"{len(keys)} of {len(self.cat_widgets)} rows")
+        try:
+            self.cat_canvas.yview_moveto(0)
+        except Exception:
+            pass
 
     def _level_changed(self):
         if self._loading:
             return
-        self._regrid_categories()
+        self._render_categories()
+        if self.sort_col == "priority" or self.f_prio.get() != "All":
+            self._regrid_categories()
         self._changed()
 
     def _render_categories(self):
-        rows = {product_rules.cat_key(r["brand"], r["label"]): r for r in rules_category_rows(self.plan)}
-        for key, (lb, lc, la, lp) in self.cat_cells.items():
-            r = rows.get(key) or {}
+        plan = {product_rules.cat_key(r["brand"], r["label"]): r for r in rules_category_rows(self.plan)}
+        pcol = [c[0] for c in CATEGORY_TABLE_COLUMNS].index("planned")
+        for key, cells in self.cat_cells.items():
+            row = self.cat_rows.get(key) or {}
+            p = plan.get(key) if row.get("supported") else None
             never = self.level_vars[key].get() == "never"
-            color = DIM if never or not r.get("available") else FG
-            lb.configure(fg=color)
-            lc.configure(fg=color)
-            la.configure(text=f"{r.get('available', 0):,}" if r.get("available") else "--")
-            lp.configure(text=str(r.get("planned") or "") if r.get("planned") else "",
-                         fg=STATUS["good"] if r.get("planned") else FG)
+            for col, w in zip((c[0] for c in CATEGORY_TABLE_COLUMNS), cells):
+                if col in ("priority", "url", "examples"):
+                    continue
+                w.configure(fg=DIM if never or not row.get("supported") else FG)
+            planned = (p or {}).get("planned")
+            self._planned = getattr(self, "_planned", {})
+            self._planned[key] = planned or 0
+            cells[pcol].configure(text=f"{planned:,}" if planned else ("" if row.get("supported") else "n/a"),
+                                  fg=STATUS["good"] if planned else DIM)
 
     def _render_products(self):
         self.tree.delete(*self.tree.get_children())

@@ -26,6 +26,7 @@ start-when-available, no parallel instance):
 
 | Time | Task | Launcher | What |
 |---|---|---|---|
+| 00:15 | `OzonSales_ProductList` | `hidden_launch.pyw` -> `run_product_list.bat` | `site_products.py` (owner 2026-12-15): the local product list of the M&S all-products page and 6 H&M all-products pages (listing pages only), the job's candidates in `new_products_listing.json` and the app's category table; see "Local product list". Log `product_list_YYYY-MM-DD.log`, last line `Done. Product list <date>: ...` |
 | 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock; then writes `ms_stock_last_run.json` and rebuilds the products list (task #400, see "Product list") |
 | 02:00 (retired at go-live, task #401) | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | **Disabled by `python install_hm_rolling_task.py --go-live`** (until then it still runs nightly); now a manual full read. `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture, and (task #397) the H&M page facts for the content job's descriptions in `hm_product_facts.json`, from the pages it already reads (no extra H&M request; log line `H&M product facts saved for N article(s) (M with attributes) -> hm_product_facts.json`); then `product_register.py` rebuilds the products list (task #400; the end line keeps refresh_hm_stock.py's exit code) |
 | every 30 min, 24 h (00:05, 00:35, ...) | `OzonSales_HMRollingStock` | `hidden_launch.pyw` -> `run_hm_rolling_stock.bat [dryrun\|apply]` | `hm_rolling_stock.py` (task #401): H&M stock around the clock, every live H&M product at least once every 72 h, nothing on screen. Each run reads its share of H&M's women's category pages (all of them every 24 h, ~6 pages) and product pages only for products still unseen at their 72 h deadline (max 20 a run, 20 min); pushes 2/1/0 for what it read (no 20% abort), writes H&M cost rows with `at` and the products list's checks. Registered in dry-run mode by `python install_hm_rolling_task.py` (pushes nothing; `--cross-check 3`), with `--apply` after `--go-live`. Log `hm_rolling_stock_YYYY-MM-DD.log`, last line `Done. H&M rolling stock check YYYY-MM-DD HH:MM: due G, via category page S, via product page R, not read N; pushed K offer(s).` (see "H&M stock around the clock") |
@@ -34,13 +35,13 @@ start-when-available, no parallel instance):
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 100 --max-minutes 100`, then (task #397) `improve_content_hm.py --only annotation --limit-offers 50 --max-minutes 50` (150 offers a day in all, inside the task's PT3H limit; both parts always run, same log): content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the source page has real facts, written from them (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the source label where they differ. M&S facts: the M&S page; H&M facts: `hm_product_facts.json` from the H&M stock job's product-page reads (the 02:00 job until task #401's go-live, then `hm_rolling_stock.py`; the H&M part never opens H&M). Each part's log ends with `Descriptions (M&S): ...` / `Descriptions (H&M): candidates N offer(s), rewritten M offer(s), ...` then its `Done.` line (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). A part whose brand's batch lowered the rating yesterday pushes nothing (`STOP:`, exit 2); the .bat exits with the first non-zero code of the two and writes one `Finished with exit code N` line |
 | 05:45 | `OzonSales_DailyLookalikeMerge` | `hidden_launch.pyw` -> `run_lookalike_merge.bat [dryrun\|apply]` | `lookalike_merge.py` (task #407): single-colour Ozon pages of the same design in another colour (another source article) are put on one page, photo-checked by Claude vision; at most 30 pages a day and 20% of the remaining daily_update; earlier days' merges Ozon refused or split are reverted. Log `lookalike_merge_YYYY-MM-DD.log` ends with `Done. Lookalike merge <date>: candidates N pair(s), judged J (yes Y, no X), merged M page(s) (K offer(s)), refused R, reverted V.` (see "Lookalike colour merge") |
-| at sign-in + every 30 min 01:15-22:15 | `OzonSales_ResumeCutOffJobs` | `run_resume_cut_off_jobs.bat` | `resume_cut_off_jobs.py`: starts a job above again (`schtasks /run`) when a restart or sign-out cut off its log today, one at a time, only 01:00-21:59; until task #401 it also started an H&M stock run again that H&M blocked (ABORT, exit code 2); the 02:00 job left its `JOBS` (see "A job cut off by a restart or sign-out is started again" below). Log `resume_cut_off_jobs_YYYY-MM-DD.log` ends with `Done. N cut-off job(s) resumed, M skipped (date).` (`..., K blocked H&M run(s) started again, ...` when one was) |
 
 `daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
 quota top-up/fill, today's stock check) are **retired**: not scheduled on this PC and not wanted.
 The section below describes that legacy pipeline.
-`OzonSales_ResumeCutOffJobs` (tasks #351/#353, Dev Manager #348/#347) is an addition to the owner's
-2026-11-30 list, added after the 2026-12-09 03:59 Windows Update restart; it runs no work of its own.
+`OzonSales_ResumeCutOffJobs` (tasks #351/#353, the same-day re-run of a job cut off by a restart) was
+**removed 2026-12-15** at the owner's request: a job cut off by a restart or sign-out now just waits for its
+next scheduled run.
 `OzonSales_HMRollingStock` (task #401, owner 2026-12-14) replaces the 02:00 `OzonSales_DailyHMStockUpdate`
 burst, which H&M blocked most mornings since 2026-12-08.
 
@@ -370,6 +371,17 @@ Rules shared by the jobs (2026-11-30):
     `/enable`); `--dry-run` prints the XML and the commands, registers nothing. Its only scheduler writes.
     Owner: `python install_hm_rolling_task.py` (dry-run day), next day after `python hm_rolling_stock.py
     --day-summary` shows the coverage and the cross-check: `python install_hm_rolling_task.py --go-live`.
+  - **Quiet hours** (owner 2026-12-15: "add the quiet window"): settings `quiet_hours` `{from "02:30", until
+    "06:00"}` (local; over midnight when from > until; `null` in `product_register_settings.json` = off;
+    `product_register.quiet_minutes()` -> `(150, 360)`, validated). A run starting then is skipped at once, before
+    the run lock and any Ozon / H&M call: `Done. H&M rolling stock check YYYY-MM-DD HH:MM skipped (quiet hours
+    02:30-06:00: the 03:00 new products job has H&M to itself).` plus a history line, so `hm-rolling-stock` (a)
+    stays green. `hm_rolling_schedule.in_quiet()` / `out_of_quiet()`: `least_loaded()` never picks a window whose
+    start is quiet (plan_slots, a first check) and `next_due_after_check()` moves a quiet next_due to the until
+    time. `pages_per_run(..., quiet)` leaves the skipped runs out for a pass of 24 h or more (277 pages: 41
+    runs, 7 pages a run instead of 6), so the category pass still takes a day. `--ignore-quiet-hours` runs anyway
+    (manual). On 2026-12-15 the 163 groups already planned in the quiet
+    hours were re-planned once by hand (0 left). Tests: `tests/test_hm_rolling_quiet_hours.py`.
   - **Known limits**: H&M facts (task #397) are refreshed only by product-page reads, so a product always seen
     on category pages keeps its facts until they age out (30 days) and isn't re-read for them unless it falls
     due; the 01:00 M&S job and this job both merge-save `warehouse_assignments.json` (a small race if they
@@ -578,58 +590,51 @@ Rules shared by the jobs (2026-11-30):
   and counts the page in `urls_unverifiable` (not in `urls_failed`). A page whose code belongs to a
   DIFFERENT product is still "wrong URL" → stock 0, as before. The `ms-identity` health check
   alarms above 50.
-- **A job cut off by a restart or sign-out is started again** (task #353, Dev Manager #347). On
-  2026-12-09 a Windows Update restart at 03:59 killed the 03:00 new products job (last result
-  0x40010004, which `task_status` now shows as "Stopped by a restart or sign-out"; its log has no end
-  line). "Start when available" only covers missed starts. `resume_cut_off_jobs.py`
-  (`run_resume_cut_off_jobs.bat`, log `resume_cut_off_jobs_YYYY-MM-DD.log`) reads the last 64 KB of
-  today's log (local date) of each job in `JOBS`. These are the same task/glob pairs as the enabled `log-*`
-  checks, and a test keeps them in step. Task #401: `OzonSales_DailyHMStockUpdate` left `JOBS` (the 02:00
-  job is disabled at go-live; `OzonSales_HMRollingStock`'s next run simply follows a cut-off one, so it
-  isn't in `JOBS` either) and `RETRY_WHEN_BLOCKED` is empty: the blocked-run logic below is kept, unused. `log_state()`: no or blank log = `not_run`; last non-blank
-  line = the .bat's own `[<date> H:MM:SS,cc] Finished with exit code N` or `[...] SKIPPED:` line
-  (`END_LINE_RE`, needs centiseconds, so Python's `[03:00:22]` lines never match) = `finished`;
-  anything else = `cut_off`. A cut-off job is started again with `schtasks /run /tn <task>`, the only
-  scheduler write. It runs in `JOBS` order, one at a time: the helper waits for each run
-  (`POLL_S` 30 s, `START_GRACE_S` 120 s, `WAIT_MAX_S` 4.5 h) and looks at the next job again before
-  starting it. A cut-off job is skipped when the task is missing, disabled, running, its last result
-  is 0x41306 (ended by hand or by its time limit), it was already resumed `MAX_RESUMES_PER_DAY`
-  (2) times today (`resume_cut_off_jobs_history.jsonl`, one line per real run), or the local time is
-  outside 01:00-21:59 (`RESUME_FROM_HOUR` / `RESUME_UNTIL_HOUR`, task #351: a later start, e.g. a
-  new-products run of several hours, would still hold its lock when the next day's jobs start; the look
-  before a later start uses the run's start time plus the time waited). `--dry-run` (optionally
-  `--date`) starts nothing and writes nothing. Exit 1 if the scheduler query or a start failed. Output:
-  one line per job, then `Done. N cut-off job(s) resumed, M skipped (YYYY-MM-DD).` (`Done (dry run).
-  ...` with `--dry-run`).
-  **A blocked H&M stock run** (task #375; unused since task #401, see above): `job_log_state()` (used by
-  `read_states()` and the look before a later start; plain `log_state()` and `wait_for_finish()` are
-  unchanged) gives a job in `RETRY_WHEN_BLOCKED` (`OzonSales_DailyHMStockUpdate` until task #401) the state `blocked` when its last non-blank
-  line is the .bat's `Finished with exit code 2` and a line starting `ABORT:` comes after the last .bat
-  start line (`[...] Starting ...`; the whole tail when there is none), with `ended_at` = that end line's
-  `HH:MM:SS` (None if unreadable: no gap). Exit code 2 without an ABORT line, or any other job, stays
-  `finished`. A blocked job goes through the same skips as a cut-off one (missing, disabled, running,
-  0x41306, outside 01:00-21:59, and the cap: cut-off resumes and blocked retries share
-  `MAX_RESUMES_PER_DAY` (2) through the history's `resumed` list), plus a gap: it is skipped until
-  `BLOCKED_RETRY_GAP_MIN` (15) min after `ended_at` ("H&M blocked it at 03:28; trying again from 03:43").
-  Then `schtasks /run` (still the only scheduler write), reason "H&M blocked the reads (ABORT, exit code
-  2): reading the rest again", output line `H&M stock (OzonSales_DailyHMStockUpdate): blocked by H&M, last
-  log line "..." -> started again` (dry run: `would start again`). refresh_hm_stock.py then reads only the
-  products not read fine earlier today (see the H&M bullet). The Done line is unchanged when no blocked run
-  was started; with K > 0: `Done. N cut-off job(s) resumed, K blocked H&M run(s) started again, M skipped
-  (date).` (N = cut-off resumes only; dry run `... would be resumed, K blocked H&M run(s) would be started
-  again, ...`), which still matches `^Done\. \d+ cut-off job`. The history line adds `retried_blocked`
-  (tasks; they are also in `resumed`); job entries keep their keys, with state `blocked`.
-  **The scheduled task** (task #351, Dev Manager #348):
-  `OzonSales_ResumeCutOffJobs`, registered or refreshed (no administrator) by `python
-  install_resume_task.py` (`--repo PATH`, default the live `C:\Git\mands-product-crawl`; `--dry-run`
-  prints the XML; it only runs `schtasks /create /tn OzonSales_ResumeCutOffJobs /xml <tmp> /f` and a
-  read-only query, never touches another task, never elevates). Current user, InteractiveToken,
-  LeastPrivilege; triggers: the current user's sign-in (2 min delay) and daily 01:15 repeating every
-  30 min for 21 h (to 22:15); start when available; IgnoreNew (ticks are skipped while one run waits
-  for a resumed job); time limit PT10H (two `WAIT_MAX_S` waits fit); runs on battery. Undo: `schtasks
-  /delete /tn OzonSales_ResumeCutOffJobs /f`. The app's Daily tasks card is "Resume cut-off jobs"
-  (dashes, no metrics); planner_ui / task_status never import the helper or the installer. Checks
-  `job-resume-cut-off` / `log-resume-cut-off` (Health checks).
+- **A job cut off by a restart or sign-out is not re-run** (owner 2026-12-15; the resumer of tasks #351/#353
+  was removed). Its log has no end line and its `log-*` check fails that day; the next scheduled run picks up.
+  `task_status` still shows last result 0x40010004 as "Stopped by a restart or sign-out".
+
+## Local product list (`site_products.py`, `site_categories.py`, owner 2026-12-15)
+
+Owner: "map everything in the urls", the category list as one table in New Product Adding with priority urgent /
+medium / never, and "make a list of products and keep local so daily job doesnt look for what to add".
+- **Sources** (listing pages only): M&S `tum-urunler/` and H&M `SOURCES_HM` = women view-all, men view-all, women /
+  men `aksesuar/hepsini-incele`, women / men `spor/hepsini-incele` (2026-12-15: 7,399 M&S and 12,983 H&M
+  products, ~25 min, H&M not blocked). Ozon read-only: offer ids ALL + ARCHIVED, `/v3/product/info/list` for
+  live / live-in-stock per brand x type_id.
+- **Categories** (`site_categories.classify`): a product the upload's cascade knows (`daily_plan.CATEGORY_LABELS`)
+  keeps that label; Kids (`KIDS_RE`: çocuk, bebek, yaş, ...) and Men (H&M products only on `/erkek/` pages) are their
+  own departments; every other kind gets a category / Ozon category from `RULES` (first match, Turkish + English
+  words; "(to confirm)" = no Ozon type looked up yet). Only **supported** = Women + a job label can be added by the
+  03:00 job; everything else is shown so the owner can prioritise what to build next. Kids products are no longer
+  candidates (before, "Çocuk T-shirt" counted as a women's T-Shirt).
+- **Files** (gitignored): `site_products.json` `{version, built_at, finished_at, sources {url: {pages_read,
+  total_pages, products, complete, stopped}}, ozon, table [rows], products [one per product]}`,
+  `site_products_hm_pages.json` (women view-all pages as read, for the job's `CachedListing`), and the same
+  `new_products_listing.json` entry the job's own scan wrote (`via` "site_products.py"), so the app's plan
+  preview and `new-products-all-products` work unchanged. A brand that can't be read keeps its last products.
+- **Table row**: department, category, brand, Ozon category, products, offers (all sizes), offers_in_stock, live,
+  live_in_stock (Ozon numbers on the Women row of that type_id, the job's own category first; an Ozon type with
+  live offers but no site product gets an "on Ozon only" row), url (the listing page most of its products came
+  from), examples, key. Order: Women, Men, Kids, Shoes, Accessories, Beauty, Home, Pets, then offers in stock.
+- **Priorities**: key `<brand>/<label>` for supported rows (unchanged), `<department>/<brand>/<category>` for the
+  others (`site_categories.row_key`); `product_rules.default_level(key)` = medium / never, `save_rules` keeps every
+  value that differs from its key's default, `priority_of_key`. Only supported rows reach `build_plan`.
+- **The 03:00 job**: `scan_listings()` first checks `site_products.listing_is_fresh()` (built < 30 h ago, M&S and
+  H&M women view-all complete): then no site is read to find products (log "Products from the local product
+  list ..."), `_HM_PAGES` = the saved pages, report `listing` from `new_products_listing.json` plus
+  `listing_source`. Otherwise (missing, old, incomplete, error) the old scan runs (now also without kids). The
+  picked products' own pages are still read (today's price, stock, details).
+- **App** (New Product Adding): the category table is `CATEGORY_TABLE_COLUMNS` (the owner's Excel headings + Priority
+  + Planned), full width with both scrollbars, the planned products under it; rows from `category_table_rows()`
+  (the saved table plus any missing supported row), fixed order (a priority change doesn't move rows), the URL
+  opens the listing page, unsupported rows dimmed with Planned "n/a". Loaded on the worker thread with the
+  candidates; rows not drawn keep their saved priority.
+- **CLI**: `python site_products.py` (the job), `--table` (table again from the saved products, no site / Ozon
+  call, after a `RULES` change), `--excel PATH` (the table as .xlsx with the priorities, clickable URLs).
+- **Task**: `OzonSales_ProductList` daily 00:15 (hidden, PT2H, IgnoreNew, start when available), `python
+  install_product_list_task.py` (`--dry-run`); undo `schtasks /delete /tn OzonSales_ProductList /f`. A missing list only means the 03:00 job reads the sites itself. Checks `job-product-list`, `log-product-list`, `new-products-all-products`.
+- Tests: `tests/test_site_products.py`.
 
 ## Lookalike colour merge (`lookalike_merge.py`, task #407)
 
@@ -671,8 +676,7 @@ pairs only those 2 were one design): `lookalike_fixtures.json` keeps the 8 pairs
   these merges.
 - **Task** `OzonSales_DailyLookalikeMerge`, daily 05:45 (after the 03:00 new products, before the 06:30 error
   fixer), hidden (pythonw `hidden_launch.pyw` -> `run_lookalike_merge.bat`), registered by `python
-  install_lookalike_task.py` (dry-run mode) / `--go-live` (apply); PT1H, IgnoreNew, start when available. It
-  is in `resume_cut_off_jobs.JOBS`. Checks `job-lookalike-merge` / `log-lookalike-merge`.
+  install_lookalike_task.py` (dry-run mode) / `--go-live` (apply); PT1H, IgnoreNew, start when available. Checks `job-lookalike-merge` / `log-lookalike-merge`.
 - Tests: `tests/test_lookalike_merge.py` (Ozon and Claude faked).
 
 ## Health checks
@@ -768,11 +772,6 @@ What the Ozon checks cover:
   windows_update_policy.py --check`, see "Windows Update restarts" below. It fails until the owner has run
   `apply_windows_update_policy.bat` as administrator once: that is expected, never weaken or disable it.
 
-- `job-resume-cut-off` / `log-resume-cut-off` (task #351, not pre_merge): `OzonSales_ResumeCutOffJobs` ran
-  in the last 26 h with result 0, and today's `resume_cut_off_jobs_{date}.log` has `^Done\. \d+ cut-off
-  job` and `Finished with exit code 0`, no traceback. Both fail until `python install_resume_task.py` has
-  registered the task. The resume helper's own log check is the one `log` check that isn't in
-  `resume_cut_off_jobs.JOBS` (the test that keeps them in step leaves it out).
 - `job-lookalike-merge` / `log-lookalike-merge` (task #407, not pre_merge): `OzonSales_DailyLookalikeMerge` ran
   in the last 26 h with result 0, and today's `lookalike_merge_{date}.log` has `^Done\. Lookalike merge <date>:
   candidates` and `Finished with exit code 0`, no traceback. Both fail until `python install_lookalike_task.py`

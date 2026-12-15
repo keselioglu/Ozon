@@ -127,8 +127,11 @@ DEFAULT_SETTINGS = {
     "M&S": {"stock": {"mode": "nightly", "cycle_hours": 24, "overdue_grace_hours": 6, "nightly_at": "01:00"}},
     "H&M": {"stock": {"mode": "rolling", "cycle_hours": 72, "overdue_grace_hours": 2, "nightly_at": "02:00",
                       "run_interval_minutes": 30, "listing_pass_hours": 24, "max_product_pages_per_run": 20,
-                      "run_max_minutes": 20, "chrome_window": "minimized"}},
+                      "run_max_minutes": 20, "chrome_window": "minimized",
+                      "quiet_hours": {"from": "02:30", "until": "06:00"}}},
 }
+# quiet_hours (owner 2026-12-15): the H&M rolling job doesn't run from..until (local time; over midnight
+# when from > until), so the 03:00 new-products job has H&M to itself; null = no quiet hours.
 # Positive numbers a brand's stock settings may carry (the rolling job's); checked only when present.
 ROLLING_NUMBERS = ("run_interval_minutes", "listing_pass_hours", "run_max_minutes")
 # The H&M rolling job (task #401): its checks' job / scheduled_by, and the live-list source it records in
@@ -185,6 +188,21 @@ def _hhmm(text):
         return None
     h, mi = int(m.group(1)), int(m.group(2))
     return (h, mi) if 0 <= h <= 23 and 0 <= mi <= 59 else None
+
+
+def quiet_minutes(value):
+    """{"from": "02:30", "until": "06:00"} -> (150, 360): minutes of the local day; None for null, a
+    malformed value or from == until. Never raises."""
+    try:
+        if not isinstance(value, dict):
+            return None
+        f, u = _hhmm(value.get("from")), _hhmm(value.get("until"))
+        if f is None or u is None:
+            return None
+        f, u = f[0] * 60 + f[1], u[0] * 60 + u[1]
+        return (f, u) if f != u else None
+    except Exception:
+        return None
 
 
 def brand_of(offer_id):
@@ -272,6 +290,10 @@ def settings_problems(cfg):
                 problems.append(f"{brand}: max_product_pages_per_run must be a whole number, 0 or more")
         if "chrome_window" in stock and stock.get("chrome_window") not in CHROME_WINDOWS:
             problems.append(f"{brand}: chrome_window must be one of {', '.join(CHROME_WINDOWS)}")
+        if "quiet_hours" in stock and quiet_minutes(stock.get("quiet_hours")) is None \
+                and stock.get("quiet_hours") is not None:
+            problems.append(f"{brand}: quiet_hours must be null or {{\"from\": \"HH:MM\", \"until\": \"HH:MM\"}}"
+                            " with two different times")
     return problems
 
 

@@ -27,6 +27,10 @@ and the run in that window (the task starts at :05 and :35) reads it. R = cycle 
                  it instead of the one 30 min after that (no drift); an article's FIRST check gets the
                  least-loaded window in (t, t + cycle] instead, so new products spread out.
   due_groups     never-checked first, then the oldest group_due; at most `cap`.
+  quiet hours    (owner 2026-12-15) quiet = (from_minute, until_minute) of the local day, e.g. 02:30-06:00
+                 = (150, 360), over midnight when from > until; None = no quiet hours. The job does not run
+                 then (the 03:00 new-products job has H&M to itself), so no slot is planned in a window whose
+                 start is quiet (least_loaded), and a next_due that falls in it moves to its end (out_of_quiet).
 """
 import re
 from collections import Counter
@@ -57,9 +61,32 @@ def window_start(k_or_t, interval_min):
     return EPOCH + timedelta(minutes=float(interval_min) * k)
 
 
-def next_due_after_check(t, cycle_h, interval_min):
-    """next_due of an article checked at t: t + cycle, floored to its run window."""
-    return window_start(t + timedelta(hours=float(cycle_h)), interval_min)
+def in_quiet(t, quiet):
+    """True when the local time of t is inside the quiet hours [from, until) (over midnight when from >
+    until). quiet None or from == until = never."""
+    if not quiet:
+        return False
+    f, u = quiet
+    m = t.hour * 60 + t.minute
+    if f == u:
+        return False
+    return f <= m < u if f < u else (m >= f or m < u)
+
+
+def out_of_quiet(t, quiet):
+    """t itself, or, when t is in the quiet hours, the end of those quiet hours (the first moment after t at
+    the until time)."""
+    if not in_quiet(t, quiet):
+        return t
+    u = quiet[1]
+    cand = t.replace(hour=u // 60, minute=u % 60, second=0, microsecond=0)
+    return cand if cand > t else cand + timedelta(days=1)
+
+
+def next_due_after_check(t, cycle_h, interval_min, quiet=None):
+    """next_due of an article checked at t: t + cycle, floored to its run window (moved to the end of the
+    quiet hours when it falls in them)."""
+    return out_of_quiet(window_start(t + timedelta(hours=float(cycle_h)), interval_min), quiet)
 
 
 def article_state(row, key):
@@ -117,17 +144,18 @@ def window_loads(groups, interval_min, skip=()):
     return loads
 
 
-def least_loaded(loads, after, until, interval_min):
-    """The least-loaded run window whose start is in (after, until], ties going to the earliest -> its index,
-    or None when there is no such window."""
+def least_loaded(loads, after, until, interval_min, quiet=None):
+    """The least-loaded run window whose start is in (after, until] and not in the quiet hours, ties going
+    to the earliest -> its index, or None when there is no such window."""
     lo = window_of(after, interval_min) + 1
     hi = window_of(until, interval_min)
-    if hi < lo:
+    ks = [k for k in range(lo, hi + 1) if not in_quiet(window_start(k, interval_min), quiet)]
+    if not ks:
         return None
-    return min(range(lo, hi + 1), key=lambda k: (loads.get(k, 0), k))
+    return min(ks, key=lambda k: (loads.get(k, 0), k))
 
 
-def plan_slots(groups, now, cycle_h, interval_min):
+def plan_slots(groups, now, cycle_h, interval_min, quiet=None):
     """Slots for the groups that need one (needs_slot) -> {pn: slot}. Each gets the least-loaded run window
     in (now, deadline] (deadline = the oldest last_good of its unscheduled articles + cycle; none left ->
     the deadline itself), earliest deadlines first; those articles' next_due is set in `groups` in place."""
@@ -139,7 +167,7 @@ def plan_slots(groups, now, cycle_h, interval_min):
     loads = window_loads(groups, interval_min, skip={pn for _, pn in pending})
     out = {}
     for deadline, pn in sorted(pending):
-        k = least_loaded(loads, now, deadline, interval_min)
+        k = least_loaded(loads, now, deadline, interval_min, quiet)
         slot = window_start(k, interval_min) if k is not None else deadline
         arts = groups[pn]
         for a in arts.values():
@@ -150,7 +178,7 @@ def plan_slots(groups, now, cycle_h, interval_min):
     return out
 
 
-def after_checks(groups, checked, cycle_h, interval_min):
+def after_checks(groups, checked, cycle_h, interval_min, quiet=None):
     """Schedules the articles checked in a run. checked: {pn: {article: datetime of the check}} -> {pn:
     {article: next_due}}; `groups` is updated in place (last_good = the check time, next_due). An article
     read before gets next_due_after_check(); an article's first check gets its group's least-loaded window
@@ -168,7 +196,7 @@ def after_checks(groups, checked, cycle_h, interval_min):
             if st.get("last_good") is None:
                 firsts.setdefault(pn, []).append((art, t))
             else:
-                st["next_due"] = next_due_after_check(t, cycle_h, interval_min)
+                st["next_due"] = next_due_after_check(t, cycle_h, interval_min, quiet)
                 out.setdefault(pn, {})[art] = st["next_due"]
             st["last_good"] = t
     for pn in sorted(firsts):
@@ -177,8 +205,9 @@ def after_checks(groups, checked, cycle_h, interval_min):
         for art, _ in firsts[pn]:
             arts[art]["next_due"] = None
         loads = window_loads(groups, interval_min, skip={pn})
-        k = least_loaded(loads, t, t + timedelta(hours=float(cycle_h)), interval_min)
-        slot = window_start(k, interval_min) if k is not None else next_due_after_check(t, cycle_h, interval_min)
+        k = least_loaded(loads, t, t + timedelta(hours=float(cycle_h)), interval_min, quiet)
+        slot = window_start(k, interval_min) if k is not None else next_due_after_check(t, cycle_h, interval_min,
+                                                                                         quiet)
         for art, _ in firsts[pn]:
             arts[art]["next_due"] = slot
             out.setdefault(pn, {})[art] = slot

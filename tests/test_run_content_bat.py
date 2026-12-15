@@ -1,6 +1,6 @@
 """Task #397: run_content.bat (07:30, OzonSales_DailyContent, PT3H) runs the M&S part, then the H&M part, both
 descriptions only, into the same log; its exit code is the first non-zero of the two; one "Finished with exit
-code N" line (resume_cut_off_jobs.END_LINE_RE and the log-content check depend on it)."""
+code N" line (the log-content check depends on it)."""
 import os
 import re
 import subprocess
@@ -8,8 +8,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
-import resume_cut_off_jobs as rc
 
 ROOT = Path(__file__).resolve().parents[1]
 BAT = (ROOT / "run_content.bat").read_text(encoding="utf-8")
@@ -74,18 +72,13 @@ def test_the_bat_runs_both_parts_and_exits_with_the_first_non_zero(tmp_path, rc_
     assert any(ln == "improve_content.py --only annotation --limit-offers 100 --max-minutes 100" for ln in body)
     assert any(ln == "improve_content_hm.py --only annotation --limit-offers 50 --max-minutes 50" for ln in body)
     assert "H&M max 50 offers - M&S part exit code " + str(rc_ms) in text
-    assert rc.END_LINE_RE.match(body[-1]) and body[-1].endswith(f"Finished with exit code {expected}")
+    assert body[-1].endswith(f"Finished with exit code {expected}")
     assert sum("Finished with exit code" in ln for ln in body) == 1
 
 
-def test_one_end_line_the_resume_helper_reads():
+def test_one_end_line():
     finished = [c for c in CMDS if "Finished with exit code" in c]
     assert finished == ["echo [%date% %time%] Finished with exit code %RC% >> %LOG%"]
-    # the line between the parts is not an end line (a run cut off in the H&M part is still resumed)
-    middle = "[15/12/2026  8:41:07,55] Content development: descriptions, H&M max 50 offers - M&S part exit code 0"
-    assert not rc.END_LINE_RE.match(middle)
-    assert rc.END_LINE_RE.match("[15/12/2026  8:59:12,03] Finished with exit code 0 ")
-    assert ("OzonSales_DailyContent", "content_daily_{date}.log") in rc.JOBS
 
 
 def test_no_bare_ampersand_in_echo_lines():

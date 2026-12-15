@@ -55,6 +55,16 @@ def cat_key(brand, label):
     return f"{brand}/{label}"
 
 
+def default_level(key):
+    """medium for the job's own categories ("<brand>/<label>"); never for the product-list rows the job can't
+    add ("<department>/<brand>/<category>", site_categories.row_key, owner 2026-12-15)."""
+    return "never" if str(key).count("/") >= 2 and not str(key).startswith(BRANDS) else DEFAULT_LEVEL
+
+
+def priority_of_key(rules, key):
+    return level((rules.get("priorities") or {}).get(key, default_level(key)))
+
+
 def _num(v, kind):
     if isinstance(v, bool):
         return None
@@ -118,7 +128,7 @@ def save_rules(rules, path=RULES_FILE):
         return None, errs
     out = {"version": 1, "daily_offers": rules["daily_offers"], "min_sale_usd": rules["min_sale_usd"],
            "max_cost_try": rules["max_cost_try"],
-           "priorities": {k: v for k, v in sorted((rules.get("priorities") or {}).items()) if v != DEFAULT_LEVEL},
+           "priorities": {k: v for k, v in sorted((rules.get("priorities") or {}).items()) if v != default_level(k)},
            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".rules", suffix=".tmp")

@@ -94,6 +94,28 @@
    "timeout_s": 60
   },
   {
+   "id": "job-product-list",
+   "name": "Product list (M&S + H&M sites) ran",
+   "why": "Owner 2026-12-15: the 03:00 new products job takes its products from the local product list built at 00:15 and the app's New Product Adding table shows it. If the task stops, the job falls back to reading the sites itself (slower) and the table's numbers go stale.",
+   "kind": "scheduled_task",
+   "task": "OzonSales_ProductList"
+  },
+  {
+   "id": "log-product-list",
+   "name": "Product list finished cleanly",
+   "why": "No Done line means the site read or the save failed: the new products job and the app work from an old list.",
+   "kind": "log",
+   "glob": "product_list_{date}.log",
+   "must_match": [
+    "Finished with exit code 0\\s*$",
+    "^Done\\. Product list \\d{4}-\\d{2}-\\d{2}: "
+   ],
+   "must_not_match": [
+    "Traceback \\(most recent call last\\)"
+   ],
+   "task": "OzonSales_ProductList"
+  },
+  {
    "id": "job-price",
    "name": "Price job (05:00) ran",
    "why": "Prices follow cost and the price ladder every day.",
@@ -206,28 +228,6 @@
    "why": "2026-12-09 Windows Update restarted the PC at 03:59 and killed the 03:00 new-products run: no new offers that day. The owner chose: never restart while logged on (the daily jobs only run while logged on).",
    "run": "python windows_update_policy.py --check",
    "timeout_s": 60
-  },
-  {
-   "id": "job-resume-cut-off",
-   "name": "Cut-off job resumer (at sign-in and every 30 min 01:15-22:15) ran",
-   "why": "A job cut off by a restart (2026-12-09 03:59 Windows Update) is re-run the same day instead of waiting a day. (Until task #401 it also started again an H&M stock run that H&M blocked; H&M stock is now checked every 30 min by OzonSales_HMRollingStock.)",
-   "kind": "scheduled_task",
-   "task": "OzonSales_ResumeCutOffJobs"
-  },
-  {
-   "id": "log-resume-cut-off",
-   "name": "Cut-off job resumer finished cleanly",
-   "why": "Its Done line is there (how many cut-off jobs it resumed) and no crash, so a job killed by a restart or sign-out really gets its same-day re-run.",
-   "kind": "log",
-   "glob": "resume_cut_off_jobs_{date}.log",
-   "must_match": [
-    "^Done\\. \\d+ cut-off job",
-    "Finished with exit code 0\\s*$"
-   ],
-   "must_not_match": [
-    "Traceback \\(most recent call last\\)"
-   ],
-   "task": "OzonSales_ResumeCutOffJobs"
   },
   {
    "id": "job-hm-rolling",

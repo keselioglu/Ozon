@@ -57,6 +57,19 @@ def _no_real_listing_file(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_site_products(monkeypatch, request):
+    """2026-12-15: scan_listings skips the site read when the live site_products.json is fresh; tests must
+    not depend on that file, so the local product list is 'not fresh' (test_site_products.py tests the real one)."""
+    if request.node.fspath.basename == "test_site_products.py":
+        return
+    try:
+        import site_products
+    except Exception:
+        return
+    monkeypatch.setattr(site_products, "listing_is_fresh", lambda *a, **k: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_live_ids_snapshot(monkeypatch, tmp_path):
     """Task #202: live_offer_ids_now() saves catalog_live_offer_ids.json; never the real one."""
     try:

@@ -734,6 +734,25 @@ def scan_listings(report, started, today=None, test=False):
     if not day_has_room(today, test):
         log("Nothing can be created today -- the all-products pages are not read")
         return []
+    # Owner 2026-12-15: the products come from the local product list (site_products.py, 00:15), so the job
+    # doesn't read the sites to find what to add. Only when the list is old or incomplete are the sites read.
+    try:
+        import site_products
+        if site_products.listing_is_fresh():
+            pages, built = site_products.pages_for_job()
+            _HM_PAGES.update(pages)
+            listing = pr.load_listing()
+            report["listing"] = {b: {k: v for k, v in d.items() if k != "candidates"}
+                                 | {"candidates": len(d.get("candidates") or [])} for b, d in listing.items()}
+            report["listing_source"] = f"product list {built}"
+            log(f"Products from the local product list ({site_products.LIST_FILE}, built {built}): "
+                + ", ".join(f"{b} {len(d.get('candidates') or [])} candidate(s)" for b, d in listing.items())
+                + f"; {len(pages)} H&M listing page(s) cached -- the sites are not read to find products")
+            return sorted(listing)
+        log(f"The local product list ({site_products.LIST_FILE}) is missing, older than "
+            f"{site_products.FRESH_HOURS} h or incomplete -- reading the all-products pages")
+    except Exception as e:
+        log(f"! local product list not usable ({type(e).__name__}: {e}) -- reading the all-products pages")
     brands = {}
     now = lambda: datetime.now().isoformat(timespec="seconds")   # noqa: E731
     try:
@@ -759,7 +778,8 @@ def scan_listings(report, started, today=None, test=False):
         if not st["pages_read"]:
             # nothing read: the last saved M&S entry stays (never replaced by an empty one)
             raise RuntimeError(f"no page read ({st['stopped'] or 'no products on the page'})")
-        cands, skips = ms_listing.candidates(cards, tokens, daily_plan.category_label_for_name)
+        import site_categories   # kids products are not women's (2026-12-15): left out like an unlisted category
+        cands, skips = ms_listing.candidates(cards, tokens, lambda n: site_categories.job_label("M&S", n))
         brands["M&S"] = dict(st, read_at=now(), source=ms_listing.ALL_PRODUCTS_URL, products_read=len(cards),
                              skips=skips, minutes=round((time.time() - t0) / 60, 1), candidates=cands)
         log(f"M&S all products: {len(cards)} product(s) on {st['pages_read']}/{st['total_pages'] or '?'} page(s) "
@@ -1439,7 +1459,7 @@ def rejected_after_import(offer_ids):
 PRELOAD = ("margin_pricing", "ozon_client", "upload_to_ozon", "catalog_status", "warehouse_routing",
            "ozon_translations", "refresh_hm_stock", "hm_site", "hm_chrome_lock", "auto_translate",
            "content_text", "content_facts", "variant_aspects", "ms_listing", "product_rules", "hm_catalog",
-           "hm_inventory")
+           "hm_inventory", "site_categories", "site_products")
 
 
 def preload_modules(names=PRELOAD):

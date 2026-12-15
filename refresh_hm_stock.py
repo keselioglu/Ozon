@@ -132,8 +132,7 @@ read_product()'s result with its sets as sorted lists ("gone": true only when go
 "error" are never saved). It is written right after reading, BEFORE the 20% decision, so an aborted
 run keeps its progress (atomically: a .tmp file, then os.replace; a failed write is a WARNING line);
 a dry run saves its reads too, like its cost rows.
-A later run the same day (OzonSales_ResumeCutOffJobs starts a blocked run again, see
-resume_cut_off_jobs.py) reuses a product's earlier read only when its current article list is a subset
+A later run the same day (started by hand) reuses a product's earlier read only when its current article list is a subset
 of the articles read then (reusable_reads(); a new colour article is re-read, otherwise decide() would
 call it colour_gone from old data, push 0 and archive it), prints "N H&M product(s) already read
 earlier today (hm_stock_reads_today.json) - reading the other M." and reads only the rest; with

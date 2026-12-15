@@ -349,24 +349,6 @@ def test_the_hm_bat_rebuilds_the_list_and_keeps_the_jobs_exit_code():
                             "echo [%date% %time%] Finished with exit code %RC% >> %LOG%"]
 
 
-def test_resume_helper_still_sees_a_blocked_hm_run_with_the_products_list_line(monkeypatch):
-    import resume_cut_off_jobs as rc
-    # task #401: the 02:00 job left the resume helper (RETRY_WHEN_BLOCKED is empty); the logic is kept
-    monkeypatch.setattr(rc, "RETRY_WHEN_BLOCKED", frozenset({"OzonSales_DailyHMStockUpdate"}))
-    log = ("[14/12/2026  2:00:01,96] Starting H&M stock refresh \n"
-           "Read 300 of 980 H&M product(s); 680 failed.\n"
-           "ABORT: 69% of H&M products could not be read - nothing pushed\n"
-           "M&S: 2,419 products (2,299 groups, 12,958 offers); live list x (y); stock checks imported 0\n"
-           "Products list: M&S 2,419 products (+0, -0), H&M 1,792 products (+0, -0); saved product_register.json\n"
-           "[14/12/2026  3:28:11,40] Finished with exit code 2 \n")
-    state = rc.job_log_state("OzonSales_DailyHMStockUpdate", log)
-    assert state["state"] == "blocked" and state["ended_at"] == "03:28:11"
-    ok = log.replace("ABORT: 69% of H&M products could not be read - nothing pushed\n", "Done. 900 offers\n") \
-            .replace("exit code 2", "exit code 0")
-    assert rc.job_log_state("OzonSales_DailyHMStockUpdate", ok)["state"] == "finished"
-    assert re.search(r"Finished with exit code 0\s*$", ok.strip().splitlines()[-1])
-
-
 # --- next due / overdue / settings ----------------------------------------------------------------------
 
 def test_nightly_next_due_and_is_overdue():

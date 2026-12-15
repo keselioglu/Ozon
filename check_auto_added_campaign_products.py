@@ -36,15 +36,23 @@ ALERT_LOG = "auto_added_campaign_products.jsonl"
 
 
 def list_enrolled_products(action_id):
+    """Paginates via last_id, not offset -- offset is capped at 10000 by Ozon
+    (confirmed live, 2026-10-14: a campaign with 10644 enrolled products hit
+    a 400 "offset must be between 0 and 10000" past that point)."""
     products = []
-    offset = 0
+    last_id = ""
     while True:
-        result = call("/v1/actions/products", {"action_id": action_id, "limit": 1000, "offset": offset})
-        batch = result.get("result", {}).get("products", [])
+        params = {"action_id": action_id, "limit": 1000}
+        if last_id:
+            params["last_id"] = last_id
+        result = call("/v1/actions/products", params).get("result", {})
+        batch = result.get("products", [])
         if not batch:
             break
         products.extend(batch)
-        offset += 1000
+        last_id = result.get("last_id")
+        if not last_id:
+            break
     return products
 
 

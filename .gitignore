@@ -92,8 +92,6 @@ variant_fix_report.txt
 variant_fix_log.jsonl
 # overview_refresh.py (task #231) run history
 overview_refresh_history.jsonl
-# resume_cut_off_jobs.py (task #353) daily log; its history resume_cut_off_jobs_history.jsonl is covered by *.jsonl
-resume_cut_off_jobs_*.log
 # product_register.py (task #400): the products list, its lock and optional settings; refresh_live_stock.py's
 # last-run detail that feeds it (the .tmp files are also covered by *.tmp)
 product_register.json
@@ -112,3 +110,8 @@ hm_rolling_stock_*.log
 lookalike_verdicts.json
 lookalike_verdicts.json.tmp
 lookalike_merge_*.log
+# site_products.py (2026-12-15): the local product list, its H&M pages and the daily log
+site_products.json
+site_products_hm_pages.json
+.siteproducts*.tmp
+product_list_*.log

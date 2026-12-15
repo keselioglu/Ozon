@@ -8,6 +8,9 @@ Scheduled as OzonSales_HMRollingStock (install_hm_rolling_task.py; pythonw.exe h
 run_hm_rolling_stock.bat [dryrun|apply], every 30 min for 24 h). Dry run by default; --apply pushes.
 
 Each run (settings: product_register DEFAULT_SETTINGS["H&M"]["stock"], optionally product_register_settings.json):
+ 0. Quiet hours (owner 2026-12-15, settings quiet_hours, default 02:30-06:00): a run starting then is skipped
+    at once ("skipped (quiet hours 02:30-06:00: ...)", a history line, no lock, no Ozon or H&M call), so the
+    03:00 new-products job has H&M to itself; no run window is planned in them. --ignore-quiet-hours (manual).
  1. Run lock hm_rolling.lock (hm_chrome_lock, no wait): a run still going -> this one is skipped.
  2. Live H&M offers Ozon created (refresh_hm_stock.live_hm_offer_ids, /v3/product/list). The products
     list's H&M rows are synced to them under its lock (product_register.sync_hm_offers: join / leave,
@@ -121,10 +124,17 @@ def rolling_settings(cfg):
 
     def get(name):
         return pr.stock_setting(BRAND, name, cfg, d.get(name))
+    sec = pr._section(pr.brand_settings(BRAND, cfg))       # quiet_hours null (= off) must not become the default
     return {"cycle_hours": float(get("cycle_hours")), "grace_hours": float(get("overdue_grace_hours")),
             "interval": float(get("run_interval_minutes")), "pass_hours": float(get("listing_pass_hours")),
             "max_pages": int(get("max_product_pages_per_run")), "run_max_minutes": float(get("run_max_minutes")),
-            "window": get("chrome_window") if get("chrome_window") in pr.CHROME_WINDOWS else "minimized"}
+            "window": get("chrome_window") if get("chrome_window") in pr.CHROME_WINDOWS else "minimized",
+            "quiet": pr.quiet_minutes(sec.get("quiet_hours") if "quiet_hours" in sec else d.get("quiet_hours"))}
+
+
+def quiet_text(quiet):
+    """(150, 360) -> '02:30-06:00'."""
+    return "-".join(f"{m // 60:02d}:{m % 60:02d}" for m in quiet)
 
 
 # --- category pages -------------------------------------------------------------------------------------
@@ -219,13 +229,24 @@ def pass_pages(state):
     return None
 
 
-def pages_per_run(state, interval_min, pass_hours):
+def quiet_share(quiet):
+    """The share of the day inside the quiet hours (0.0 without)."""
+    if not quiet:
+        return 0.0
+    f, u = quiet
+    return ((u - f) % 1440) / 1440.0
+
+
+def pages_per_run(state, interval_min, pass_hours, quiet=None):
     """ceil(pass pages / runs per pass), clamped 1..MAX_LISTING_PAGES_PER_RUN; 1 while the total is unknown
-    (it is known after the first page)."""
+    (it is known after the first page). The runs skipped in the quiet hours don't count (277 pages, 30 min,
+    24 h, 02:30-06:00: 41 runs -> 7 a run), so a pass still takes listing_pass_hours. Only for a pass of a
+    day or more: a shorter pass (tests, a manual setting) may not cross the quiet hours at all."""
     total = pass_pages(state)
     if not total:
         return 1
-    runs = max(1.0, float(pass_hours) * 60.0 / float(interval_min))
+    share = quiet_share(quiet) if float(pass_hours) >= 24 else 0.0
+    runs = max(1.0, float(pass_hours) * 60.0 / float(interval_min) * (1.0 - share))
     return max(1, min(MAX_LISTING_PAGES_PER_RUN, math.ceil(total / runs)))
 
 
@@ -253,7 +274,7 @@ def read_category_pages(hm, state, live_arts, settings, time_left, now_fn, log):
     "blocked": None | text, "passes_finished"}. Advances the cursor in `state`. Never raises past an H&M
     error (an unexpected one stops the category pages for this run)."""
     from hm_site import HMBlocked, HMError
-    out = {"planned": pages_per_run(state, settings["interval"], settings["pass_hours"]), "read": 0, "hits": 0,
+    out = {"planned": pages_per_run(state, settings["interval"], settings["pass_hours"], settings.get("quiet")), "read": 0, "hits": 0,
            "ours": {}, "blocked": None, "passes_finished": 0, "errors": 0}
     known = pass_pages(state) is not None
     guard = 0
@@ -296,7 +317,7 @@ def read_category_pages(hm, state, live_arts, settings, time_left, now_fn, log):
             log(f"  H&M: {path} answered without a listing ({why}) - reading the category sections "
                 f"(hm_catalog.HM_SECTIONS) this pass")
             state.update(source=SECTIONS, path_index=0, page=1, total_pages=None)
-            out["planned"] = max(out["planned"], pages_per_run(state, settings["interval"], settings["pass_hours"]))
+            out["planned"] = max(out["planned"], pages_per_run(state, settings["interval"], settings["pass_hours"], settings.get("quiet")))
             known = pass_pages(state) is not None
             continue
         out["read"] += 1
@@ -331,7 +352,7 @@ def read_category_pages(hm, state, live_arts, settings, time_left, now_fn, log):
         state["pass_pages_read"] = state.get("pass_pages_read", 0) + 1
         if not known and pass_pages(state) is not None:      # the first page tells the pass's size
             known = True
-            out["planned"] = max(out["planned"], pages_per_run(state, settings["interval"], settings["pass_hours"]))
+            out["planned"] = max(out["planned"], pages_per_run(state, settings["interval"], settings["pass_hours"], settings.get("quiet")))
         if _advance(state, total, now_fn(), len(live_arts)):
             out["passes_finished"] += 1
             log("  category pages: a full pass is done; the next run starts again at page 1")
@@ -577,6 +598,10 @@ def run(args, env):
     """One run (see the module doc) -> exit code. Every Ozon / H&M / clock access goes through env."""
     started = env.now()
     rec = _history_base(started, args.apply)
+    quiet = rolling_settings(pr.settings(env.repo))["quiet"]
+    if sched.in_quiet(started, quiet) and not getattr(args, "ignore_quiet_hours", False):
+        return _skip(env, rec, started, f"quiet hours {quiet_text(quiet)}: the 03:00 new products job has H&M "
+                                        f"to itself")
     lock_path = env.path(LOCK_FILE)
     try:
         hm_chrome_lock.acquire("hm_rolling_stock", wait_s=0, path=lock_path, log=env.log)
@@ -617,7 +642,7 @@ def _run_locked(args, env, started, rec):
     def plan(reg):
         joined, left = pr.sync_hm_offers(reg, offers, started, repo=env.repo)
         groups = sched.group_view(reg, key)
-        slots = sched.plan_slots(groups, started, s["cycle_hours"], s["interval"])
+        slots = sched.plan_slots(groups, started, s["cycle_hours"], s["interval"], s["quiet"])
         for pn, slot in slots.items():
             for art, st in groups[pn].items():
                 if st["next_due"] == slot:
@@ -642,7 +667,7 @@ def _run_locked(args, env, started, rec):
     state_path = env.path(STATE_FILE)
     state = load_state(state_path, started)
     facts = env.facts_articles()
-    cat = {"planned": pages_per_run(state, s["interval"], s["pass_hours"]), "read": 0, "hits": 0, "ours": {},
+    cat = {"planned": pages_per_run(state, s["interval"], s["pass_hours"], s.get("quiet")), "read": 0, "hits": 0, "ours": {},
            "blocked": None, "passes_finished": 0, "errors": 0}
     product_reads, product_failed, not_read_why = {}, {}, {}
     cross = None
@@ -809,7 +834,7 @@ def record_checks(reg, key, articles, offers_of_art, stock_map, pushed_ids, appl
     checked = {}
     for art, a in articles.items():
         checked.setdefault(art[:7], {})[art] = a["t"]
-    nds = sched.after_checks(groups, checked, s["cycle_hours"], s["interval"])
+    nds = sched.after_checks(groups, checked, s["cycle_hours"], s["interval"], s["quiet"])
     products = reg["products"]
     for art, a in articles.items():
         row = products.get(f"H&M:{art}")
@@ -826,7 +851,8 @@ def record_checks(reg, key, articles, offers_of_art, stock_map, pushed_ids, appl
         decided = {o: stock_map.get(o, v) for o, v in a["decided"].items()}
         sent = [o for o in decided if o in pushed_ids] if apply else []
         ozon.update({o: decided[o] for o in sent})
-        nd = (nds.get(art[:7]) or {}).get(art) or sched.next_due_after_check(a["t"], s["cycle_hours"], s["interval"])
+        nd = (nds.get(art[:7]) or {}).get(art) or sched.next_due_after_check(a["t"], s["cycle_hours"], s["interval"],
+                                                                                    s["quiet"])
         checks[key] = {"last_at": _iso(a["t"]), "result": a["result"], "via": a["via"], "job": pr.ROLLING_JOB,
                        "last_good_at": _iso(a["t"]), "pushed": bool(apply and decided and len(sent) == len(decided)),
                        "ozon_stock": dict(sorted(ozon.items())), "next_due": _iso(nd), "detail": _clip(a["detail"]),
@@ -976,6 +1002,8 @@ def parse_args(argv=None):
     ap.add_argument("--apply", action="store_true", help="push the stock to Ozon (default: dry run)")
     ap.add_argument("--cross-check", type=int, default=0, metavar="N",
                     help="also re-read N category-seen products by product page and compare (a measure)")
+    ap.add_argument("--ignore-quiet-hours", action="store_true",
+                    help="run even inside the quiet hours (a manual run; the scheduled runs never pass it)")
     ap.add_argument("--day-summary", action="store_true",
                     help="print a day's totals from the run history (no H&M or Ozon call)")
     ap.add_argument("--date", default=None, help="YYYY-MM-DD for --day-summary (default: today)")

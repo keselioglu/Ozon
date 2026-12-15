@@ -194,7 +194,7 @@ def test_the_bat_logs_and_passes_the_mode():
     assert "%PY% -u hm_rolling_stock.py %ARGS% >> %LOG% 2>&1" in cmds
     assert cmds[-3:] == ["set RC=%errorlevel%", "echo [%date% %time%] Finished with exit code %RC% >> %LOG%",
                          "exit /b %RC%"]
-    other = (ROOT / "run_resume_cut_off_jobs.bat").read_text(encoding="utf-8")
+    other = (ROOT / "run_hm_stock_update.bat").read_text(encoding="utf-8")
     assert re.search(r"^set PY=.*$", other, re.M).group(0) in bat     # the daily jobs' Python
     for line in bat.splitlines():
         if line.lower().startswith("echo"):
