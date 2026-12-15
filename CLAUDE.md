@@ -33,6 +33,7 @@ start-when-available, no parallel instance):
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply`, `archive_pending.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 100 --max-minutes 100`, then (task #397) `improve_content_hm.py --only annotation --limit-offers 50 --max-minutes 50` (150 offers a day in all, inside the task's PT3H limit; both parts always run, same log): content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the source page has real facts, written from them (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the source label where they differ. M&S facts: the M&S page; H&M facts: `hm_product_facts.json` from the H&M stock job's product-page reads (the 02:00 job until task #401's go-live, then `hm_rolling_stock.py`; the H&M part never opens H&M). Each part's log ends with `Descriptions (M&S): ...` / `Descriptions (H&M): candidates N offer(s), rewritten M offer(s), ...` then its `Done.` line (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). A part whose brand's batch lowered the rating yesterday pushes nothing (`STOP:`, exit 2); the .bat exits with the first non-zero code of the two and writes one `Finished with exit code N` line |
+| 05:45 | `OzonSales_DailyLookalikeMerge` | `hidden_launch.pyw` -> `run_lookalike_merge.bat [dryrun\|apply]` | `lookalike_merge.py` (task #407): single-colour Ozon pages of the same design in another colour (another source article) are put on one page, photo-checked by Claude vision; at most 30 pages a day and 20% of the remaining daily_update; earlier days' merges Ozon refused or split are reverted. Log `lookalike_merge_YYYY-MM-DD.log` ends with `Done. Lookalike merge <date>: candidates N pair(s), judged J (yes Y, no X), merged M page(s) (K offer(s)), refused R, reverted V.` (see "Lookalike colour merge") |
 | at sign-in + every 30 min 01:15-22:15 | `OzonSales_ResumeCutOffJobs` | `run_resume_cut_off_jobs.bat` | `resume_cut_off_jobs.py`: starts a job above again (`schtasks /run`) when a restart or sign-out cut off its log today, one at a time, only 01:00-21:59; until task #401 it also started an H&M stock run again that H&M blocked (ABORT, exit code 2); the 02:00 job left its `JOBS` (see "A job cut off by a restart or sign-out is started again" below). Log `resume_cut_off_jobs_YYYY-MM-DD.log` ends with `Done. N cut-off job(s) resumed, M skipped (date).` (`..., K blocked H&M run(s) started again, ...` when one was) |
 
 `daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
@@ -630,6 +631,50 @@ Rules shared by the jobs (2026-11-30):
   (dashes, no metrics); planner_ui / task_status never import the helper or the installer. Checks
   `job-resume-cut-off` / `log-resume-cut-off` (Health checks).
 
+## Lookalike colour merge (`lookalike_merge.py`, task #407)
+
+Owner 2026-12-15: every day, merge a single-colour Ozon product onto the page of a lookalike product (same
+design in another colour, under a different source article), so the colours show as tiles on one page. Proven
+by hand on 2026-12-15 (`merge_colour_pages_log.jsonl`, rollout "lookalike test": T41004007J black onto
+mands-T43004007J, T07005251 navy onto mands-T07005250). Name matching alone is not enough (of 8 name-alike
+pairs only those 2 were one design): `lookalike_fixtures.json` keeps the 8 pairs (2 yes, 6 no).
+- **Candidates**: pages (`model_info.model_id`, else the 8292 key) whose offers all share one colour (10096),
+  one 8292 key, one family / brand / category+type / source article (M&S T-code, H&M 7-digit product) /
+  normalised name (lower case, digits and the colour words removed), with an offer for sale. Pairs: same brand,
+  category, type and name, different article, different colour (else distinct 10097). Never: different
+  offer_id families (MS-/SML-/MAR-/...), old (created < 2026-08-01) with new M&S listings, any offer with an
+  ERROR-level error (SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT included), an aspect tuple that would not be unique
+  on the merged page (`variant_conflicts_report.aspect_tuple`).
+- **Photo check**: `judge()` sends the main image + 1 more of both pages (image URLs) to Claude
+  (`LOOKALIKE_MODEL`, default `claude-sonnet-5-5`, the Anthropic key from the project's env file) and asks for
+  JSON `{same_design, confidence, reason}`; only `same_design` true with confidence "high" is a yes. Every
+  verdict is cached in gitignored `lookalike_verdicts.json` (pair "keyA | keyB" -> verdict, reason, model,
+  date, pages): a pair is judged once; at most `MAX_JUDGE` (80) new verdicts a run.
+- **Merge** (`--apply`): the smaller page's offers (fewer offers; tie -> larger key) get the bigger page's
+  8292, nothing else: `fix_product_errors.build_item` + `fix_variant_conflicts.make_item` / `submit`
+  (asserted: the item differs from the unchanged one only in 8292; `old_price` only when > price). At most
+  `MAX_PAGES` (30) pages a day and `UPDATE_SHARE` (20%) of the remaining daily_update (in offers; the share
+  is re-checked per batch). Each offer -> `lookalike_merge_log.jsonl` `{action "merged", offer_id, before,
+  set, pair, target_offer_id, errors_before, task_id}` (undo = re-import `before`).
+- **Next run** (`check_yesterday`): every earlier day's "merged" offer is read back; a new ERROR-level code
+  (refused) or a split (8292 rewritten, or a model_id other than the target's) -> the pair's moved offers get
+  their `before` 8292 back (`reverted` log lines, with --apply) and the verdict becomes "rejected" (never
+  merged again); otherwise `verified`.
+- **Output**: skipped pairs with the reason, each verdict, "Pages merged (open on ozon.ru):" with
+  `https://www.ozon.ru/product/<sku>/` of the target page, then `Done. Lookalike merge <date>: ...` (dry run:
+  `Done (dry run). ... would merge ...`). History `lookalike_merge_history.jsonl` (date, at, apply,
+  candidates, allowed, judged, yes, no, merged_pages, merged_offers, refused, reverted).
+- `--judge-fixtures` judges the 8 fixture pairs live (Ozon read + Claude, nothing pushed) and prints each
+  verdict vs expected (`Done (fixtures). N of 8 verdict(s) as expected.`).
+- **merge_colour_pages.py** (the colour-merge rollout, scratchpad): any future run must skip the offers in
+  `lookalike_merge_log.jsonl` (`lookalike_merge.logged_offer_ids()`), or it re-keys them by article and undoes
+  these merges.
+- **Task** `OzonSales_DailyLookalikeMerge`, daily 05:45 (after the 03:00 new products, before the 06:30 error
+  fixer), hidden (pythonw `hidden_launch.pyw` -> `run_lookalike_merge.bat`), registered by `python
+  install_lookalike_task.py` (dry-run mode) / `--go-live` (apply); PT1H, IgnoreNew, start when available. It
+  is in `resume_cut_off_jobs.JOBS`. Checks `job-lookalike-merge` / `log-lookalike-merge`.
+- Tests: `tests/test_lookalike_merge.py` (Ozon and Claude faked).
+
 ## Health checks
 
 `health_checks.json` (in this folder) lists what must keep working. Dev Manager runs every check daily at
@@ -728,6 +773,10 @@ What the Ozon checks cover:
   job` and `Finished with exit code 0`, no traceback. Both fail until `python install_resume_task.py` has
   registered the task. The resume helper's own log check is the one `log` check that isn't in
   `resume_cut_off_jobs.JOBS` (the test that keeps them in step leaves it out).
+- `job-lookalike-merge` / `log-lookalike-merge` (task #407, not pre_merge): `OzonSales_DailyLookalikeMerge` ran
+  in the last 26 h with result 0, and today's `lookalike_merge_{date}.log` has `^Done\. Lookalike merge <date>:
+  candidates` and `Finished with exit code 0`, no traceback. Both fail until `python install_lookalike_task.py`
+  has registered the task.
 - `job-hm-rolling` / `hm-rolling-stock` (task #401, not pre_merge: live data). `job-hm-rolling`: the scheduled
   task `OzonSales_HMRollingStock` ran in the last 26 h with result 0. `hm-rolling-stock`:
   `health_hm_rolling_check.py` (stdlib + product_register, read-only, no Ozon / H&M / M&S call, no writes;

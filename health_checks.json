@@ -134,6 +134,28 @@
    "task": "OzonSales_DailyFixProductErrors"
   },
   {
+   "id": "job-lookalike-merge",
+   "name": "Lookalike colour merge ran",
+   "why": "Task #407: every day single-colour Ozon pages of the same design (photo-checked) are put on one product page so buyers see the colours together, and merges Ozon refused are reverted. If the task stops, no new merges and a refused merge stays split.",
+   "kind": "scheduled_task",
+   "task": "OzonSales_DailyLookalikeMerge"
+  },
+  {
+   "id": "log-lookalike-merge",
+   "name": "Lookalike colour merge finished cleanly",
+   "why": "The daily summary (candidates, judged yes/no, merged pages, refused) is the owner's list of pages to check on ozon.ru; no Done line means neither the merges nor the revert of refused merges ran.",
+   "kind": "log",
+   "glob": "lookalike_merge_{date}.log",
+   "must_match": [
+    "Finished with exit code 0\\s*$",
+    "^Done\\. Lookalike merge \\d{4}-\\d{2}-\\d{2}: candidates"
+   ],
+   "must_not_match": [
+    "Traceback \\(most recent call last\\)"
+   ],
+   "task": "OzonSales_DailyLookalikeMerge"
+  },
+  {
    "id": "log-fix-errors",
    "name": "Product error fixer finished cleanly",
    "why": "No crash in the fixer, and its Done line carries the count of offers with Ozon errors that the Daily tasks card shows.",

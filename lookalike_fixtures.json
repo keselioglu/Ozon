@@ -1,0 +1,13 @@
+{
+ "note": "Task #407: the 8 name-alike pairs checked by hand on 2026-12-15. Only 2 are the same design.",
+ "pairs": [
+  {"a": "T41004007J", "b": "T43004007J", "expected": "yes", "what": "M&S top black / blue"},
+  {"a": "T07005251", "b": "T07005250", "expected": "yes", "what": "M&S pyjama trousers navy / grey"},
+  {"a": "1368606", "b": "1370421", "expected": "no", "what": "H&M dresses"},
+  {"a": "T59003241S", "b": "T59003069S", "expected": "no", "what": "M&S skirts"},
+  {"a": "T41003376W", "b": "T41008125W", "expected": "no", "what": "M&S blouses"},
+  {"a": "T37003503S", "b": "T37003506S", "expected": "no", "what": "M&S pyjama shorts"},
+  {"a": "T07000076", "b": "T07000109", "expected": "no", "what": "M&S shorts"},
+  {"a": "1278429", "b": "1271836", "expected": "no", "what": "H&M swimsuits"}
+ ]
+}

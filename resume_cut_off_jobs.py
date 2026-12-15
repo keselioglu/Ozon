@@ -90,6 +90,7 @@ JOBS = (
     ("OzonSales_DailyStockUpdate", "refresh_live_stock_daily_{date}.log"),
     ("OzonSales_DailyNewProducts", "new_products_daily_{date}.log"),
     ("OzonSales_DailyPriceUpdate", "price_update_daily_{date}.log"),
+    ("OzonSales_DailyLookalikeMerge", "lookalike_merge_{date}.log"),   # task #407, 05:45
     ("OzonSales_DailyFixProductErrors", "fix_product_errors_daily_{date}.log"),
     ("OzonSales_DailyContent", "content_daily_{date}.log"),
 )
@@ -98,6 +99,7 @@ DISPLAY_NAMES = {
     "OzonSales_DailyHMStockUpdate": "H&M stock",
     "OzonSales_DailyNewProducts": "New products",
     "OzonSales_DailyPriceUpdate": "Price update",
+    "OzonSales_DailyLookalikeMerge": "Lookalike merge",
     "OzonSales_DailyFixProductErrors": "Fix product errors",
     "OzonSales_DailyContent": "Content",
 }

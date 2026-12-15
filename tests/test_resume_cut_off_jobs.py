@@ -325,8 +325,8 @@ def test_the_retired_02_00_h_and_m_job_is_not_resumed():
     assert "OzonSales_HMRollingStock" not in {t for t, _ in rc.JOBS}
     assert rc.RETRY_WHEN_BLOCKED == frozenset()
     assert [t for t, _ in rc.JOBS] == ["OzonSales_DailyStockUpdate", "OzonSales_DailyNewProducts",
-                                       "OzonSales_DailyPriceUpdate", "OzonSales_DailyFixProductErrors",
-                                       "OzonSales_DailyContent"]
+                                       "OzonSales_DailyPriceUpdate", "OzonSales_DailyLookalikeMerge",
+                                       "OzonSales_DailyFixProductErrors", "OzonSales_DailyContent"]
     # a blocked 02:00 log (a manual run) is just a finished run now
     st = rc.job_log_state("OzonSales_DailyHMStockUpdate",
                           "[11/12/2026  2:00:01,96] Starting H&M stock refresh \nABORT: x\n"
@@ -425,7 +425,7 @@ def test_nothing_to_do_exits_0_and_still_writes_history(tmp_path):
     assert lines[-1] == "Done. 0 cut-off job(s) resumed, 0 skipped (2026-12-09)."
     assert all("no log today -> nothing to do" in x for x in lines[:-1])
     rec = json.loads((tmp_path / rc.HISTORY_NAME).read_text(encoding="utf-8"))
-    assert rec["resumed"] == [] and len(rec["jobs"]) == len(rc.JOBS) == 5
+    assert rec["resumed"] == [] and len(rec["jobs"]) == len(rc.JOBS) == 6
 
 
 def test_failed_start_exits_1(tmp_path):
@@ -855,7 +855,7 @@ def test_real_run_starts_the_blocked_h_and_m_run_once(tmp_path):
     assert code == 0
     assert sched.calls == [["schtasks", "/run", "/tn", HM]]
     assert f'H&M stock ({HM}): blocked by H&M, last log line "{HM_END_1211}" -> started again' in lines
-    assert sum(1 for x in lines if ": finished, last log line" in x and x.endswith("-> nothing to do")) == 5
+    assert sum(1 for x in lines if ": finished, last log line" in x and x.endswith("-> nothing to do")) == 6
     done = "Done. 0 cut-off job(s) resumed, 1 blocked H&M run(s) started again, 0 skipped (2026-12-11)."
     assert lines[-1] == done
     assert re.search(_done_pattern(), done, re.M)
@@ -884,7 +884,7 @@ def test_dry_run_shows_would_start_again_and_starts_nothing(tmp_path):
     assert code == 0 and sched.calls == []
     assert not (tmp_path / rc.HISTORY_NAME).exists()
     assert f'H&M stock ({HM}): blocked by H&M, last log line "{HM_END_1211}" -> would start again' in lines
-    assert sum(1 for x in lines if x.endswith("-> nothing to do") and ": finished, last log line" in x) == 5
+    assert sum(1 for x in lines if x.endswith("-> nothing to do") and ": finished, last log line" in x) == 6
     assert lines[-1] == ("Done (dry run). 0 cut-off job(s) would be resumed, 1 blocked H&M run(s) would be "
                          "started again, 0 skipped (2026-12-11).")
 

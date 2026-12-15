@@ -108,3 +108,7 @@ hm_rolling_state.json
 hm_rolling_state.json.tmp
 hm_rolling.lock
 hm_rolling_stock_*.log
+# lookalike_merge.py (task #407): photo verdict cache and the daily log (its log/history are *.jsonl)
+lookalike_verdicts.json
+lookalike_verdicts.json.tmp
+lookalike_merge_*.log
