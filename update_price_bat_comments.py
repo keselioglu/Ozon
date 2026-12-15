@@ -20,7 +20,7 @@ HEADER = [
     "REM 1) refresh_prices.py      - re-reads today's M&S prices into price_history.jsonl (pushes nothing)",
     "REM 2) find_missing_costs.py  - searches M&S for live products with no cost",
     "REM 3) daily_price_update.py  - markdown ladder per brand (M&S and H&M): new products 4x cost (once);",
-    "REM                             unsold 14 in-stock days -> -25%, then -10%, then -10% (400/300/270/243);",
+    "REM                             unsold in-stock days 14 -> -25%, then 7 -> -10%, then 7 -> -10% (400/300/270/243);",
     "REM                             campaign limit = cost / 0.48; aborts on a suspicious USD/TRY move.",
     "REM                             Freshness per brand: a brand with < 80% of its costs captured today is",
     "REM                             skipped (M&S skipped -> exit 3; H&M only -> exit 0), the other still runs.",
@@ -31,6 +31,8 @@ HEADER = [
     "REM                             too (owner approval 2026-12-02, task #234): no flag is needed here;",
     "REM                             add --exclude-hm to daily_price_update.py to stop the H&M push.",
     "REM 4) archive_pending.py     - archives offers from archive_pending.txt once Ozon holds 0 units",
+    "REM 5) price_management.py    - read-only: the app's Price Management table (price_management.json);",
+    "REM                             its result never changes the exit code",
     "REM All write to price_update_daily_YYYY-MM-DD.log (UTF-8).",
 ]
 

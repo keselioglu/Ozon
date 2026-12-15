@@ -30,10 +30,17 @@ def _run(tmp_path, ladder, capsys):
 
 def test_constants_match_the_price_job():
     assert h.STEP_DAYS == dpu.STEP_DAYS and h.LAST_STAGE == len(dpu.LADDER) - 1
+    assert h.STEP_DAYS_BY_STAGE == dpu.STEP_DAYS_BY_STAGE
+
+
+def test_three_x_is_overdue_after_7_days(tmp_path, capsys):
+    # owner 2026-12-15: 14 / 7 / 7 -> at 3x (stage 1) 7 unsold in-stock days is already overdue
+    rc, out = _run(tmp_path, {"MS-1": _e(stage=1, days=7), "MS-2": _e(stage=0, days=7)}, capsys)
+    assert rc == 1 and "1 overdue" in out and "MS-1" in out and "MS-2" not in out.split("PROBLEM")[-1]
 
 
 def test_ok_when_nothing_overdue(tmp_path, capsys):
-    rc, out = _run(tmp_path, {"MS-1": _e(), "HM-1-S": _e(brand="H&M", days=13)}, capsys)
+    rc, out = _run(tmp_path, {"MS-1": _e(), "HM-1-S": _e(brand="H&M", stage=0, days=13)}, capsys)
     assert rc == 0 and "Price ladder OK" in out
     assert "H&M: newest check 2026-12-15, 1 entries checked that day, 0 overdue" in out
 
@@ -42,7 +49,7 @@ def test_overdue_in_stock_entry_fails_and_names_it(tmp_path, capsys):
     lad = {"MS-1": _e(days=14), "MS-2": _e(), "1-HM-3-L": _e(days=20)}   # 1-HM-3-L: H&M by its prefix
     rc, out = _run(tmp_path, lad, capsys)
     assert rc == 1 and "Price ladder: 2 problem(s)" in out
-    assert "PROBLEM: M&S: 1 in-stock offer(s) checked on 2026-12-15 have 14+ days in stock" in out and "MS-1" in out
+    assert "PROBLEM: M&S: 1 in-stock offer(s) checked on 2026-12-15 have their step's days (14 / 7 / 7) in stock" in out and "MS-1" in out
     assert "PROBLEM: H&M: 1 in-stock offer(s)" in out and "1-HM-3-L" in out
 
 

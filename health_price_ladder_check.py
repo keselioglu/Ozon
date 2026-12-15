@@ -3,10 +3,11 @@ Health check `price-ladder` (see health_checks.json and CLAUDE.md "Health checks
 job lower prices on time?
 
 Owner 2026-12-14: "of course calendar days, don't be late reducing prices, it is important". The markdown
-ladder (daily_price_update.py) steps an offer down after 14 CALENDAR days in stock without an order; every
+ladder (daily_price_update.py) steps an offer down after 14 / 7 / 7 CALENDAR days in stock without an order
+(days at 4x / 3x / 2.7x, owner 2026-12-15; STEP_DAYS_BY_STAGE); every
 run records checked_on / was_in_stock on the offer's entry in price_ladder_state.json. After a run, an
 entry that run looked at (checked_on = its brand's newest checked_on) and that was in stock, below the last
-step, can never still have in_stock_days >= 14: the run should have dropped it. Such an entry means the
+step, can never still have in_stock_days >= its step's days: the run should have dropped it. Such an entry means the
 ladder is late again (e.g. a code change that went back to counting runs, or a step that no longer fires).
 
 Reads price_ladder_state.json only (no Ozon call, no writes; --ladder PATH overrides it). Per brand
@@ -29,6 +30,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 LADDER = os.path.join(HERE, "price_ladder_state.json")
 STEP_DAYS = 14          # equal to daily_price_update.STEP_DAYS (a test keeps them in step)
+STEP_DAYS_BY_STAGE = (14, 7, 7)   # equal to daily_price_update.STEP_DAYS_BY_STAGE (same test)
 LAST_STAGE = 3          # len(daily_price_update.LADDER) - 1: the final step, never dropped further
 HM_RE = re.compile(r"^(?:\d+-)?HM\d*-")
 
@@ -38,6 +40,10 @@ if sys.platform == "win32":
 
 def brand(offer_id, entry):
     return entry.get("brand") or ("H&M" if HM_RE.match(offer_id) else "M&S")
+
+
+def step_days(stage):
+    return STEP_DAYS_BY_STAGE[min(max(int(stage), 0), len(STEP_DAYS_BY_STAGE) - 1)]
 
 
 def check(ladder):
@@ -58,12 +64,13 @@ def check(ladder):
             continue
         checked = [(o, e) for o, e in rows if e.get("checked_on") == newest]
         overdue = [o for o, e in checked if e.get("was_in_stock") and int(e.get("stage", 0)) < LAST_STAGE
-                   and int(e.get("in_stock_days", 0)) >= STEP_DAYS]
+                   and int(e.get("in_stock_days", 0)) >= step_days(e.get("stage", 0))]
         lines.append(f"{b}: newest check {newest}, {len(checked):,} entries checked that day, "
                      f"{len(overdue):,} overdue")
         if overdue:
-            problems.append(f"{b}: {len(overdue):,} in-stock offer(s) checked on {newest} have {STEP_DAYS}+ "
-                            f"days in stock without a sale but were not lowered: {', '.join(sorted(overdue)[:5])}")
+            problems.append(f"{b}: {len(overdue):,} in-stock offer(s) checked on {newest} have their step's "
+                            f"days (14 / 7 / 7) in stock without a sale but were not lowered: "
+                            f"{', '.join(sorted(overdue)[:5])}")
     return lines, notes, problems
 
 

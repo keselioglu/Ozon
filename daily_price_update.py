@@ -7,17 +7,21 @@ PRICE POLICY (business instruction, 2026-11-23; worked example cost 100):
                                            the ladder (all live products on the
                                            first run, afterwards only new uploads).
                                            Never re-derived from cost later.
-    not sold 2 wk -> first x 0.75  -> 300   (-25%)
-    not sold 2 wk -> x 0.90        -> 270   (-25% then -10%)
-    not sold 2 wk -> x 0.90        -> 243   (final step; stays here)
+    not sold 14 d -> first x 0.75  -> 300   (-25%)
+    not sold  7 d -> x 0.90        -> 270   (-25% then -10%)
+    not sold  7 d -> x 0.90        -> 243   (final step; stays here)
+
+    Days per step 14 / 7 / 7 (owner 2026-12-15; before that 14 / 14 / 14):
+    STEP_DAYS_BY_STAGE. So 4x for the first 14 unsold in-stock days, 3x for
+    days 14-21, 2.7x for days 21-28, 2.43x from day 28.
 
     old_price (crossed-out) = first price, so a markdown shows 400 -> 300.
     min_price (campaign limit) = current cost / 0.48, refreshed daily.
 
-"Not sold for 2 weeks" = 14 CALENDAR days IN STOCK on Ozon without a single
+"Not sold for N days" = N CALENDAR days IN STOCK on Ozon without a single
 non-cancelled FBS/FBO order of that offer_id since the product reached its
-current step. Out-of-stock days don't count (a product that can't be bought
-isn't "not selling"). Any sale restarts the 14-day clock at the same price.
+current step (N = STEP_DAYS_BY_STAGE[current step]). Out-of-stock days don't count (a product that can't be bought
+isn't "not selling"). Any sale restarts the step's clock at the same price.
 Calendar days, not runs (owner 2026-12-14: "don't be late reducing prices"): a
 day the job didn't price the brand (skipped, PC off) still counts when the offer
 was in stock at the run before it (see in_stock_days_to_add).
@@ -106,7 +110,9 @@ from warehouse_routing import MS_FAMILY_PREFIXES
 
 FIRST_MULTIPLIER = 4.0                 # first price = 4 x cost
 LADDER = [1.0, 0.75, 0.675, 0.6075]    # share of first price per step: 400, 300, 270, 243
-STEP_DAYS = 14                         # in-stock days without a sale before the next step
+STEP_DAYS = 14                         # in-stock days without a sale before the FIRST step (4x -> 3x);
+                                       # also the backdated start (M&S seeding, H&M start)
+STEP_DAYS_BY_STAGE = (14, 7, 7)        # owner 2026-12-15: days at 4x, 3x, 2.7x before the next step
 FLOOR_RATIO = 0.48                     # min_price = cost / 0.48
 SALES_LOOKBACK_DAYS = 16               # runs daily, so this only needs to cover a missed day or two
 BATCH_SIZE = 100
@@ -177,6 +183,11 @@ def in_stock_days_to_add(entry, today, in_stock):
     return between + (1 if in_stock else 0)
 
 
+def step_days(stage):
+    """In-stock days without a sale needed at `stage` before the next step (14 / 7 / 7). Pure."""
+    return STEP_DAYS_BY_STAGE[min(max(int(stage), 0), len(STEP_DAYS_BY_STAGE) - 1)]
+
+
 def step(entry, today, in_stock, last_sale):
     """Advance one product's ladder entry to today (calendar days, see in_stock_days_to_add).
     Returns (new_entry, event) where event is None, "sold", or "drop". Pure — unit-tested."""
@@ -191,7 +202,7 @@ def step(entry, today, in_stock, last_sale):
     if in_stock:
         e["counted_on"] = today
     e["checked_on"], e["was_in_stock"] = today, bool(in_stock)
-    if e["stage"] < len(LADDER) - 1 and e["in_stock_days"] >= STEP_DAYS:
+    if e["stage"] < len(LADDER) - 1 and e["in_stock_days"] >= step_days(e["stage"]):
         e.update(stage=e["stage"] + 1, stage_since=today, in_stock_days=0)
         return e, "drop"
     return e, None

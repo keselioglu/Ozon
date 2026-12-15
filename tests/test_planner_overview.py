@@ -521,7 +521,7 @@ def test_snapshot_written_by_script_loads(tmp_path):
 # --- commands stay read-only --------------------------------------------------------
 
 READ_ONLY_SCRIPTS = {"catalog_status.py", "category_inventory.py", "account_snapshot.py",
-                     "overview_refresh.py"}
+                     "overview_refresh.py", "price_management.py"}  # price_management: owner 2026-12-15
 
 
 def test_account_snapshot_command():

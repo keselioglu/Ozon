@@ -149,6 +149,13 @@
    "timeout_s": 60
   },
   {
+   "id": "price-management",
+   "name": "Price Management tab shows today's ladder and campaign counts",
+   "why": "Owner 2026-12-15: the Price Management tab is how the owner sees how many offers sit at 4x / 3x / 2.7x / 2.43x and how many are in campaigns at, above or below their limit. Fails when price_management.json (refreshed by the 05:00 price job and the tab's Refresh) is missing, older than 26 h, misses a row or counts no ladder offer.",
+   "run": "python health_price_management_check.py",
+   "timeout_s": 60
+  },
+  {
    "id": "job-fix-errors",
    "name": "Product error fixer (06:30) ran",
    "why": "Offers blocked by Ozon card errors get fixed or archived daily; error offers created more than 3 months ago are archived.",

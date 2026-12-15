@@ -764,10 +764,15 @@ What the Ozon checks cover:
 - `price-ladder` (owner 2026-12-14, not pre_merge: it reads live data): `health_price_ladder_check.py`
   (stdlib, read-only, no Ozon call, no writes; `--ladder PATH`) reads `price_ladder_state.json`. Per brand
   it takes the newest `checked_on`; an entry checked that day with `was_in_stock` true, `stage` < 3 and
-  `in_stock_days` >= 14 is overdue (the run should have lowered it): one `PROBLEM:` line per brand with
+  `in_stock_days` >= its step's days (14 at stage 0, 7 at stages 1 and 2, `STEP_DAYS_BY_STAGE`, owner 2026-12-15)
+  is overdue (the run should have lowered it): one `PROBLEM:` line per brand with
   the first 5 offer_ids. No `checked_on` anywhere (before the calendar-day rule) passes with a note; a
   missing or unreadable file fails. Ends with `Price ladder OK` or `Price ladder: N problem(s)`; exit 1 on
   a problem. See "The 14 days are calendar days" under "Daily price job".
+- `price-management` (owner 2026-12-15, not pre_merge: live data): `health_price_management_check.py` (read-only,
+  no Ozon call; `--file PATH`) fails when `price_management.json` is missing / unreadable, older than 26 h, misses
+  a row of `price_management.ROWS`, counts 0 ladder offers, or the tab's helpers (`price_mgmt_cells`,
+  `price_mgmt_asof`) raise. Prints the table, then `Price management OK` or `Price management: N problem(s)`.
 - `windows-update-restart` (task #352, not pre_merge: it reads this PC's registry): `python
   windows_update_policy.py --check`, see "Windows Update restarts" below. It fails until the owner has run
   `apply_windows_update_policy.bat` as administrator once: that is expected, never weaken or disable it.
@@ -986,7 +991,7 @@ task.
 
 **Ozon Sales app** (`planner_ui.pyw`, Desktop shortcut "Ozon Sales" via
 `install_desktop_shortcut.py`, see "Launching the app" below): a tabbed
-tkinter window with four tabs (the fourth, **Products**, is described in "Product list
+tkinter window with five tabs (the fifth, **Price Management**, is described below; the fourth, **Products**, is described in "Product list
 (`product_register.py`) and Products tab" below):
 
 - **Overview**: account snapshot from `account_snapshot.json`. The 4am
@@ -1110,6 +1115,21 @@ tkinter window with four tabs (the fourth, **Products**, is described in "Produc
   override) and a collapsed **Daily plan allocations (offers)** section
   with the old per-category offer-allocation table and Spread evenly / By
   pool size.
+- **Price Management** (owner 2026-12-15, `PriceManagementTab`, last tab): one table, Price step | M&S | H&M |
+  Other, offers live on Ozon (one per size): 4x (newly added), 3x (14-21 days unsold), 2.7x (21-28 days unsold),
+  2.43x (28+ days unsold) = ladder stages 0-3 from `price_ladder_state.json` (Other is never on the ladder: "-"),
+  then On sale at campaign price (between limit and 2.7x) / at limit price / below limit price (no "above 2.7x"
+  row: the owner removed it 2026-12-15; that count stays in the file as `campaign_above_2_7x`):
+  each live offer in an active campaign once, by its LOWEST `action_price` vs. its Ozon `min_price` (within $0.01
+  = at; 2.7x = 2.7 x cost = min_price x 0.48 x 2.7, inclusive; owner 2026-12-15 "between limit and 2.7x"; an
+  offer with no min_price is only counted in the summary as `campaign_no_limit`; below-limit rows with any count
+  are highlighted red). Data `price_management.json` (gitignored) from `price_management.py`
+  (read-only: `/v5/product/info/prices`, GET `/v1/actions`, `/v1/actions/products`; an Ozon failure is one
+  line `Price management not refreshed: ...`, exit 1, no traceback), run by the tab's Refresh (worker thread,
+  `COMMANDS["price_management"]`, 15 min timeout), once on open when the file is missing or older than 26 h,
+  and as step 5 of `run_price_update.bat` after the 05:00 push (its result never changes the job's exit code).
+  `python price_management.py --print` prints the saved table. Check `price-management`. Campaign pricing
+  work starts from this tab next.
 - **Products** (task #400, `ProductsTab`, after New Product Adding): every live
   M&S and H&M product with its last stock check; see "Product list
   (`product_register.py`) and Products tab".
@@ -1662,7 +1682,7 @@ crawl). Freshness is checked **per brand**: a brand with too few of today's
 costs is skipped (logged, `skipped_brands`) and the other brand still runs;
 M&S skipped → exit 3, an H&M-only skip → exit 0. **H&M follows every M&S
 price rule, including the start** (owner 2026-12-02, task #234: cost incl.
-sale price at the live rate, 4× once, the 14-in-stock-day ladder, cost / 0.48
+sale price at the live rate, 4× once, the 14 / 7 / 7 in-stock-day ladder, cost / 0.48
 limit, old_price, daily push, 80% freshness, $60 warehouse rule). On H&M's
 ladder start (no H&M offer in `price_ladder_state.json` yet) each H&M offer
 entering the ladder gets the start M&S got on 2026-11-23, by how long it has
@@ -1710,6 +1730,12 @@ M no older than 84 h." and "Products with an H&M cost no older than 84 h: X% (ne
 old costs in the plan. M&S is unchanged ("captured today"). tests/conftest.py stubs
 `margin_pricing.hm_cost_times` (the real one stays as `_real_hm_cost_times`), so tests never read the
 live file. Health check `hm-rolling-stock` part (c) guards it.
+
+**Days per step: 14 / 7 / 7** (owner 2026-12-15, `STEP_DAYS_BY_STAGE`, `step_days(stage)`): 4x for 14 unsold
+in-stock days, 3x for 7, 2.7x for 7, then 2.43x for good (before: 14 at every step). `STEP_DAYS` (14) still
+drives the M&S seeding and the H&M start. The first run after the change (2026-12-16 05:00) drops the offers
+already 7+ days at 3x (about 880 on 12-15: M&S 634, H&M 248). Tests: `tests/test_daily_price_calendar_days.py`
+(`test_step_days_are_14_7_7`).
 
 **The 14 days are calendar days** (owner 2026-12-14: "of course calendar days,
 don't be late reducing prices, it is important"). Until then the ladder counted

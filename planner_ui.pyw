@@ -161,9 +161,10 @@ COMMANDS = {
     "preview": ["upload_to_ozon.py", "--dry-run"],
     "account_snapshot": ["account_snapshot.py"],
     "overview_refresh": ["overview_refresh.py"],
+    "price_management": ["price_management.py"],
 }
 TIMEOUTS = {"catalog_status": 15 * 60, "inventory": 15 * 60, "walk": 8 * 3600, "preview": 30 * 60,
-            "account_snapshot": 5 * 60, "overview_refresh": 40 * 60}
+            "account_snapshot": 5 * 60, "overview_refresh": 40 * 60, "price_management": 15 * 60}
 
 BG, CARD, FG, MUTED, LINE = "#1c1c1a", "#262624", "#ecebe7", "#a09f9a", "#3a3a37"
 STATUS = {"good": "#3fa66a", "warning": "#d9a43a", "serious": "#e07b39", "critical": "#e5534b", "running": "#4c8bf5"}
@@ -1984,7 +1985,8 @@ TAB_DAILY = "Daily tasks"
 TAB_PRIORITIZATION = "New Product Adding"
 TAB_NEW_PRODUCT_ADDING = TAB_PRIORITIZATION
 TAB_PRODUCTS = "Products"  # task #400
-TAB_NAMES = (TAB_OVERVIEW, TAB_DAILY, TAB_PRIORITIZATION, TAB_PRODUCTS)
+TAB_PRICE_MANAGEMENT = "Price Management"  # owner 2026-12-15
+TAB_NAMES = (TAB_OVERVIEW, TAB_DAILY, TAB_PRIORITIZATION, TAB_PRODUCTS, TAB_PRICE_MANAGEMENT)
 DEFAULT_TAB = TAB_PRIORITIZATION  # New Product Adding opens first
 DAILY_REFRESH_MS = 60_000  # Daily tasks auto-refresh interval
 DAILY_FIRST_REFRESH_MS = 100
@@ -4346,6 +4348,139 @@ class ProductsTab(_WidgetHelpers):
 
 
 register_tab(TAB_PRODUCTS, ProductsTab)
+
+
+# --- Price Management (owner 2026-12-15) ------------------------------------------
+
+PRICE_MGMT_BRANDS = ("M&S", "H&M", "Other")
+PRICE_MGMT_STALE_HOURS = 26
+PRICE_MGMT_FOOTNOTE = ("Offers (one per size) live on Ozon. Ladder days = calendar days in stock without an order "
+                       "at that step: 14 at 4x, 7 at 3x, 7 at 2.7x, then 2.43x stays. Campaign rows: an offer in "
+                       "several campaigns counts once, at its lowest campaign price; limit = its min price on "
+                       "Ozon (cost / 0.48); 2.7x = 2.7 x cost (limit x 1.296). Refresh reads Ozon (read-only); the 05:00 price job refreshes it too.")
+
+
+def price_mgmt_cells(row):
+    """Display cells for one saved row: label, then M&S / H&M / Other ('-' = not on the ladder). Pure."""
+    out = [str(row.get("label") or row.get("key") or "")]
+    for b in PRICE_MGMT_BRANDS:
+        v = row.get(b)
+        out.append("-" if v is None else (f"{v:,}" if isinstance(v, int) else str(v)))
+    return out
+
+
+def price_mgmt_asof(doc, now=None):
+    """(text, stale) for the header. Pure, never raises."""
+    built = parse_iso((doc or {}).get("built_at")) if isinstance(doc, dict) else None
+    if built is None:
+        return "no data yet: click Refresh", True
+    now = now or datetime.now()
+    if built.tzinfo is not None:
+        built = built.astimezone().replace(tzinfo=None)
+    stale = (now - built).total_seconds() > PRICE_MGMT_STALE_HOURS * 3600
+    return f"data as of {built:%Y-%m-%d %H:%M}" + (" (older than 26h)" if stale else ""), stale
+
+
+class PriceManagementTab(_WidgetHelpers):
+    """Price Management (owner 2026-12-15): offers per price-ladder step and per campaign price vs. limit,
+    per brand, from price_management.json. Refresh runs price_management.py (read-only toward Ozon) on a
+    worker thread; on open the saved table is drawn and, when missing or older than 26 h, refreshed once."""
+
+    def __init__(self, app, parent):
+        self.app = app
+        self.tk, self.ttk = app.tk, app.ttk
+        self.dpi = app.dpi
+        self.busy = False
+        self._auto_done = False
+        tk, ttk = self.tk, self.ttk
+        outer = tk.Frame(parent, bg=BG)
+        outer.pack(fill="both", expand=True)
+        head = tk.Frame(outer, bg=BG)
+        head.pack(fill="x")
+        self.label(head, TAB_PRICE_MANAGEMENT, 14, bold=True).pack(side="left")
+        self.refresh_btn = self.button(head, "Refresh", self.refresh)
+        self.refresh_btn.pack(side="right")
+        self.asof_label = self.label(head, "", 9, MUTED)
+        self.asof_label.pack(side="right", padx=(0, 10))
+
+        self.tree = ttk.Treeview(outer, columns=("step",) + PRICE_MGMT_BRANDS, show="headings",
+                                 selectmode="none", height=len(__import__("price_management").ROWS))
+        self.tree.heading("step", text="Price step")
+        self.tree.heading("step", anchor="w")
+        self.tree.column("step", width=self.px(360), anchor="w", stretch=False)
+        for b in PRICE_MGMT_BRANDS:
+            self.tree.heading(b, text=b, anchor="e")
+            self.tree.column(b, width=self.px(110), anchor="e", stretch=False)
+        self.tree.tag_configure("campaign", background="#2c2f36")
+        self.tree.tag_configure("alert", background="#4d2b29", foreground=FG)
+        self.tree.pack(anchor="w", pady=(10, 0))
+        self.summary = self.label(outer, "", 9, MUTED, wraplength=self.px(1100))
+        self.summary.pack(anchor="w", pady=(6, 0))
+        self.msg = self.label(outer, "", 9, MUTED, wraplength=self.px(1100))
+        self.msg.pack(anchor="w", pady=(2, 0))
+        self.label(outer, PRICE_MGMT_FOOTNOTE, 8, MUTED, wraplength=self.px(1100)).pack(anchor="w", pady=(6, 0))
+        self.app.root.after(DAILY_FIRST_REFRESH_MS, self._first_load)
+
+    def _load(self):
+        import price_management
+        return price_management.load(str(HERE / "price_management.json"))
+
+    def _first_load(self):
+        doc = self._load()
+        self.render(doc)
+        if not self._auto_done and price_mgmt_asof(doc)[1]:
+            self._auto_done = True
+            self.refresh(auto=True)
+
+    def render(self, doc):
+        self.tree.delete(*self.tree.get_children())
+        text, stale = price_mgmt_asof(doc)
+        self.asof_label.configure(text=text, fg=STATUS["warning"] if stale else MUTED)
+        if not doc:
+            self.summary.configure(text="")
+            return
+        for row in doc.get("rows") or []:
+            tag = ()
+            if str(row.get("key", "")).startswith("campaign"):
+                tag = ("campaign",)
+                if row.get("key") == "campaign_below_limit" and any(row.get(b) for b in PRICE_MGMT_BRANDS):
+                    tag = ("alert",)
+            self.tree.insert("", "end", values=price_mgmt_cells(row), tags=tag)
+        live = doc.get("live") or {}
+        camps = doc.get("campaigns") or []
+        self.summary.configure(text=(
+            f"Live offers: " + " · ".join(f"{b} {live.get(b, 0):,}" for b in PRICE_MGMT_BRANDS)
+            + f" · on the ladder {doc.get('on_ladder', 0):,} · in a campaign {doc.get('in_campaign', 0):,}"
+            + (f" ({len(camps)} active campaign(s))" if camps else "")
+            + (f" · {doc['campaign_no_limit']:,} in a campaign with no limit on Ozon (not in the rows)"
+               if doc.get("campaign_no_limit") else "")))
+
+    def refresh(self, auto=False):
+        if self.busy:
+            return False
+        self.busy = True
+        self.refresh_btn.configure(state="disabled")
+        self.msg.configure(text=f"Reading Ozon (prices, campaigns) since {datetime.now():%H:%M}… (a few minutes)",
+                           fg=MUTED)
+
+        def work():  # worker thread: no Tk calls here
+            rc, out = run_script("price_management")
+            self.app.post(self._done, rc, out)
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def _done(self, rc, out):
+        self.busy = False
+        self.refresh_btn.configure(state="normal")
+        if rc == 0:
+            self.msg.configure(text=f"Refreshed {datetime.now():%H:%M}.", fg=MUTED)
+        else:
+            self.msg.configure(text=f"Refresh failed: {tail(out)}", fg=STATUS["critical"])
+        self.render(self._load())
+
+
+register_tab(TAB_PRICE_MANAGEMENT, PriceManagementTab)
 
 
 class OzonSalesApp(_WidgetHelpers):

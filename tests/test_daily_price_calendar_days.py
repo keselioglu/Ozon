@@ -1,4 +1,4 @@
-"""daily_price_update.py: the 14 days of the markdown ladder are CALENDAR days in stock, not job
+"""daily_price_update.py: the 14 / 7 / 7 days of the markdown ladder are CALENDAR days in stock, not job
 runs (owner 2026-12-14: "of course calendar days, don't be late reducing prices, it is important").
 Before, a day the job didn't price a brand was lost: H&M skipped 4 of 10 days, and M&S's 2.7x
 step came on 12-14 instead of 12-10. Offline: the env fixture fakes every Ozon call and loader."""
@@ -60,14 +60,26 @@ def test_step_records_the_check_and_stock():
 
 
 def test_step_drops_exactly_14_calendar_days_after_the_last_step_despite_missed_runs():
-    """At 3x since day 0, in stock all along, no order; the job missed days 3, 6, 9 and 10."""
-    e = _entry(stage=1, since=0, days=0, checked=0)
+    """At 4x since day 0, in stock all along, no order; the job missed days 3, 6, 9 and 10."""
+    e = _entry(stage=0, since=0, days=0, checked=0)
     for day in (1, 2, 4, 5, 7, 8, 11, 12, 13):
         e, ev = dpu.step(e, _d(day), True, None)
         assert ev is None, day
     assert e["in_stock_days"] == 13
     e, ev = dpu.step(e, _d(14), True, None)
-    assert ev == "drop" and (e["stage"], e["stage_since"], e["in_stock_days"]) == (2, _d(14), 0)
+    assert ev == "drop" and (e["stage"], e["stage_since"], e["in_stock_days"]) == (1, _d(14), 0)
+
+
+def test_step_days_are_14_7_7():
+    """Owner 2026-12-15: 4x for 14 unsold in-stock days, then 3x for 7, 2.7x for 7, then 2.43x for good."""
+    assert dpu.STEP_DAYS_BY_STAGE == (14, 7, 7)
+    e = _entry(stage=0, since=0, days=0, checked=0)
+    drops = {}
+    for day in range(1, 40):
+        e, ev = dpu.step(e, _d(day), True, None)
+        if ev == "drop":
+            drops[e["stage"]] = day
+    assert drops == {1: 14, 2: 21, 3: 28} and e["stage"] == 3
 
 
 def test_step_doesnt_count_a_sold_out_stretch_nobody_looked_at():
@@ -88,8 +100,8 @@ def test_step_sale_restarts_the_clock_and_records_the_check():
 
 
 def test_hm_skipped_days_dont_delay_the_hm_step(env, monkeypatch):
-    """End to end: H&M at 3x since today, H&M skipped on 4 days (costs not fresh), still
-    drops to 2.7x on day 14, not on day 18."""
+    """End to end: H&M at 3x since today, H&M skipped on 3 days (costs not fresh), still
+    drops to 2.7x on day 7 (3x lasts 7 days, owner 2026-12-15), not on day 10."""
     tmp_path, state, sent = env
     today = REAL_DATE.today()
     t0 = today.isoformat()
@@ -97,8 +109,8 @@ def test_hm_skipped_days_dont_delay_the_hm_step(env, monkeypatch):
                  "stage_since": t0, "in_stock_days": 0, "counted_on": t0, "checked_on": t0,
                  "was_in_stock": True, "brand": "H&M"} for oid in HM_IDS}
     (tmp_path / dpu.LADDER_FILE).write_text(json.dumps(lad), encoding="utf-8")
-    skipped = {3, 6, 9, 10}
-    for day in range(1, 15):
+    skipped = {2, 4, 5}
+    for day in range(1, 9):
         sent.clear()
         _on_day(monkeypatch, day)
         state["hm_fresh"] = set() if day in skipped else set(HM_IDS)
@@ -106,8 +118,8 @@ def test_hm_skipped_days_dont_delay_the_hm_step(env, monkeypatch):
         prices = {u["offer_id"]: u["price"] for u in sent if u["offer_id"] in HM_IDS}
         if day in skipped:
             assert prices == {}, day                          # H&M not pushed that day
-        elif day < 14:
+        elif day < 7:
             assert set(prices.values()) == {"60.00"}, day     # still 3x
         else:
-            assert set(prices.values()) == {"54.00"}, day     # 2.7x on day 14
+            assert set(prices.values()) == {"54.00"}, day     # 2.7x on day 7
     assert {e["stage"] for o, e in _ladder(tmp_path).items() if o in HM_IDS} == {2}

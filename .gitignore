@@ -115,3 +115,6 @@ site_products.json
 site_products_hm_pages.json
 .siteproducts*.tmp
 product_list_*.log
+# price_management.py (owner 2026-12-15): the app's Price Management table
+price_management.json
+price_management.json.tmp

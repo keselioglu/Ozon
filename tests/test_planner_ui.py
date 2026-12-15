@@ -324,7 +324,8 @@ def test_shortcut_names(monkeypatch, tmp_path):
 
 def test_app_title_and_tabs():
     assert ui.APP_TITLE == "Ozon Sales"
-    assert ui.TAB_NAMES == ("Overview", "Daily tasks", "New Product Adding", "Products")  # task #400
+    assert ui.TAB_NAMES == ("Overview", "Daily tasks", "New Product Adding", "Products",
+                           "Price Management")  # task #400
     assert ui.tab_names() == list(ui.TAB_NAMES)
     assert ui.DEFAULT_TAB == "New Product Adding"
     assert ui.NewProductAddingTab is ui.PrioritizationTab
@@ -383,7 +384,7 @@ def test_parse_rules_inputs_and_category_rows():
 def test_read_only_endpoints_and_commands_unchanged():
     assert ui.READ_ONLY_ENDPOINTS == frozenset({"/v4/product/info/limit"})
     assert set(ui.COMMANDS) == {"catalog_status", "inventory", "walk", "preview", "account_snapshot",
-                                "overview_refresh"}
+                                "overview_refresh", "price_management"}  # price_management: read-only (owner 2026-12-15)
     assert ui.COMMANDS["catalog_status"] == ["catalog_status.py"]
     assert ui.COMMANDS["inventory"] == ["category_inventory.py"]
     assert ui.COMMANDS["walk"] == ["category_inventory.py", "--walk"]
