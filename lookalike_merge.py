@@ -31,6 +31,7 @@ Dry run by default (reads Ozon, judges photos, sends nothing to Ozon). Last line
 Note: merge_colour_pages.py (the colour-merge rollout) must skip offers in lookalike_merge_log.jsonl.
 """
 import argparse
+import base64
 import json
 import math
 import os
@@ -365,12 +366,32 @@ def _image_block(url, fetch):
     return {"type": "image", "source": {"type": "url", "url": url}}
 
 
+MAX_IMAGE_BYTES = 4_500_000
+
+
+def http_fetch(url, timeout=30):
+    """Download one photo here and send it inline: Anthropic's servers time out fetching Ozon's CDN URLs
+    (2026-12-15: every --fixtures call failed with "timed out while trying to download the file")."""
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(MAX_IMAGE_BYTES + 1)
+        ctype = (r.headers.get_content_type() or "").lower()
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError(f"photo over {MAX_IMAGE_BYTES} bytes: {url}")
+    if ctype not in ("image/jpeg", "image/png", "image/webp", "image/gif"):
+        ctype = "image/png" if data[:4] == b"\x89PNG" else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg"
+    return data, ctype
+
+
 def judge(images_a, images_b, *, client=None, model=None, fetch=None):
-    """Claude vision verdict for two pages' photos (main image + 1 more each). Raises on an API error."""
+    """Claude vision verdict for two pages' photos (main image + 1 more each). Raises on an API error.
+    With the real client the photos are downloaded here (http_fetch) and sent as base64."""
     model = model or os.environ.get("LOOKALIKE_MODEL") or DEFAULT_MODEL
     if client is None:
         import anthropic
         client = anthropic.Anthropic()
+        fetch = fetch or http_fetch
     content = [{"type": "text", "text": "Listing A:"}] + [_image_block(u, fetch) for u in images_a[:2]]
     content += [{"type": "text", "text": "Listing B:"}] + [_image_block(u, fetch) for u in images_b[:2]]
     content.append({"type": "text", "text": PROMPT})

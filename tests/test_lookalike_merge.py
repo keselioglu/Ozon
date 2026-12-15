@@ -226,3 +226,12 @@ def test_health_checks_json_has_lookalike_checks():
     line = ("Done. Lookalike merge 2026-12-15: candidates 8 pair(s), judged 8 (yes 2, no 6), merged 2 page(s) "
             "(4 offer(s)), refused 0, reverted 0.")
     assert all(re.search(p, line + "\n[x] Finished with exit code 0\n", re.M) for p in log["must_match"])
+
+
+def test_image_block_sends_a_downloaded_photo_inline():
+    """2026-12-15: Anthropic timed out fetching Ozon's photo URLs, so real calls download them here."""
+    import base64
+    import lookalike_merge as lm
+    block = lm._image_block("https://cdn.example/x.jpg", lambda u: (b"\xff\xd8abc", "image/jpeg"))
+    assert block["source"] == {"type": "base64", "media_type": "image/jpeg",
+                               "data": base64.b64encode(b"\xff\xd8abc").decode()}
