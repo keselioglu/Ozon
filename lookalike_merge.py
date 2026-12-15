@@ -518,7 +518,7 @@ def run(argv=None, *, call=None, judge_fn=None, catalog=None, read=None, today=N
     ap.add_argument("--apply", action="store_true", help="re-import 8292 (default: dry run, nothing sent)")
     ap.add_argument("--max-pages", type=int, default=MAX_PAGES)
     ap.add_argument("--max-judge", type=int, default=MAX_JUDGE, help="new photo verdicts this run")
-    ap.add_argument("--judge-fixtures", action="store_true", help="judge the 8 hand-checked pairs, print vs expected")
+    ap.add_argument("--judge-fixtures", "--fixtures", dest="judge_fixtures", action="store_true", help="judge the 8 hand-checked pairs, print vs expected")
     args = ap.parse_args(argv)
     today = today or date.today().isoformat()
     call = call or ozon_call()
