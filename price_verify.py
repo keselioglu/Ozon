@@ -11,7 +11,8 @@ Checks, per offer the job priced:
   price      Ozon price == price sent (within $0.01)
   old_price  == old_price sent (when it is not above the price, Ozon may also show 0: accepted)
   min_price  == min_price sent
-  campaign   planned in the campaign -> in it (a product Ozon rejected is listed with Ozon's reason)
+  campaign   planned in the campaign -> in it (a product Ozon rejected is listed with Ozon's reason; a missing
+             one the price job's follow-up handled, task #414, carries that result: followup_text)
 and that no live offer is missing from the plan ("forgotten": neither priced nor listed with a reason).
 Ozon applies prices within minutes, so mismatches are re-read up to RECHECKS times, WAIT_S apart.
 
@@ -45,6 +46,34 @@ def _f(v):
         return float(v or 0)
     except (TypeError, ValueError):
         return 0.0
+
+
+FOLLOWUP_WORDS = {"re_entered": "entered again at", "repriced": "repriced", "no_campaign_price": "rule gives no "
+                  "campaign price, ladder price", "not_offered": "no longer offered, ladder price",
+                  "refused": "follow-up price refused"}
+
+
+def followup_text(note, price):
+    """The price job's campaign follow-up (task #414: the campaign re-read after the push) of one offer, for the
+    campaign_missing detail, e.g. "after the push: repriced 104.89 -> 92.62, Ozon range deep 73.68 / shallow
+    92.62". price = the price the job finally sent. "" when there is no note. Pure, never raises."""
+    if not isinstance(note, dict):
+        return ""
+    try:
+        res = note.get("result")
+        before, deep, shallow = note.get("price_before"), note.get("deep"), note.get("shallow")
+        m = lambda v: f"{float(v):.2f}" if isinstance(v, (int, float)) else "-"  # noqa: E731
+        if res == "re_entered":
+            what = f"entered again at {m(price)}"
+        elif res == "refused":
+            what = f"follow-up price refused ({note.get('error') or 'no reason'}), kept {m(before)}"
+        else:
+            what = f"{FOLLOWUP_WORDS.get(res, res)} {m(before)} -> {m(price)}"
+        rng = (f"Ozon range deep {m(deep)} / shallow {m(shallow)}" if deep is not None or shallow is not None
+               else "not in the campaign's lists")
+        return f"after the push: {what}, {rng}"
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def compare(plan, ozon, enrolled, only=None):
@@ -84,7 +113,9 @@ def compare(plan, ozon, enrolled, only=None):
             elif row.get("campaign_rejected"):
                 probs["campaign_rejected"][oid] = row["campaign_rejected"]
             else:
-                probs["campaign_missing"][oid] = f"product {pid} not in the campaign (price {price:.2f})"
+                fu = followup_text(row.get("campaign_followup"), row["price"])
+                probs["campaign_missing"][oid] = (f"product {pid} not in the campaign (price {price:.2f})"
+                                                  + (f"; {fu}" if fu else ""))
     if only is None:
         for oid in ozon:
             if oid not in offers and oid not in not_priced:

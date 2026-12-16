@@ -1909,9 +1909,41 @@ own 5,517, none 6, not in the lists 2,047; H&M deep 4,124, shallow 317, own 3,00
 whose price is in Ozon's range: `/v1/actions/products/update` then answered "no changes" for every product.
 For most products Ozon's deep / shallow prices did not follow our lower prices (median change 0% where our price
 fell > 20%). For about 1,000 recently added offers they do (deep = 0.70 x, shallow = 0.88 x our price, e.g. our
-145.76 -> deep 102.39, shallow 128.72): 59 of them were left out on 12-16, and the next runs move them to the
-shallow price (-12%) and, step by step, towards the limit, where the rule gives no price and they leave the
-campaign at the ladder price. Watch it in the Price Management tab's campaign table. **Crossed-out price** (`crossed_out()`, 2026-12-16): Ozon
+145.76 -> deep 102.39, shallow 128.72). Watch it in the Price Management tab's campaign table.
+**Campaign follow-up** (task #414, `campaign_followup()`). On 12-16, 59 of 20,479 offers planned in the campaign
+were not in it at the price check (`price-verify` failed), though Ozon had answered "no changes" for each.
+Read-only check that morning: all 59 were candidates, in stock, none under price review. 49 had been created
+at 04:31 that night: Ozon had worked their range out again from the price we pushed (deep 0.702 x, shallow
+0.883 x), so our price was above it, while other sizes of the same articles with the same price and range
+stayed in at 15% boost. 9 (created 12-15) were still in range (0.5% above a deep that had moved to their sibling
+sizes' price) but not entered, and 1 was an old M&S size (46.76, shallow now 45.06). The job read the range
+only once, before the push. Now, `CAMPAIGN_RECHECK_WAIT_S` (180 s) after the last campaign entry, the job reads
+the campaign again (`read_campaign_after_push`, the same v2 read, ~2-3 min). Each planned-in offer (`price_plan.json`
+row with campaign true, not rejected) whose product is not enrolled gets the rule once more on the range Ozon
+shows now (`ec.final_price` with the run's ladder price / cost / limit, `camp_inputs` from `plan_brand`):
+- the same campaign price -> entered again (`re_entered`);
+- another campaign price (range moved) -> that price pushed with the same min_price (never below the limit;
+  old_price through `crossed_out()`) and entered (`repriced`);
+- the rule gives no campaign price now -> the ladder price pushed, row campaign null (`no_campaign_price`);
+- in neither list any more -> the same (`not_offered`);
+- a refused follow-up price push -> the row keeps what was first sent (`refused` + Ozon's message).
+
+It runs once per run, never a second round. More than max(`FOLLOWUP_MIN` 50, `FOLLOWUP_MAX_SHARE` 5%) of the
+planned-in products out = a bad read or a slow Ozon: nothing is re-pushed ("Campaign follow-up skipped: ...").
+A re-read error is one line ("Campaign follow-up: could not re-read the campaign (...)"), with nothing re-pushed
+and the exit code unchanged. Each handled row of `price_plan.json` holds what was finally sent (price,
+old_price, kind, campaign) plus `campaign_followup` = `{result, price_before, deep, shallow}` (+ `error`).
+Log: "Campaign follow-up (campaign re-read after the push): N planned product(s) not in the campaign -
+re-entered a, repriced to Ozon's new range b, rule gives no campaign price now c, no longer offered d, refused
+e." and up to 10 examples, or "... all N planned product(s) are in the campaign.". History (additive):
+`by_brand[b]["elastic"]["followup"]` = `{checked, not_in, re_entered, repriced, no_campaign_price, not_offered,
+refused, skipped_reason}` and top-level `elastic_followup` (totals; null when it did not run). `pushed_ok` and
+the other counts stay the first push's. The ladder state is not touched. Limits:
+- a product Ozon drops later than the re-read is still reported by `price_verify.py`;
+- a product created that night, whose range follows every price change, can drop out again after the
+  follow-up price; its detail then shows the follow-up result.
+
+The next runs apply the rule to whatever range Ozon shows. **Crossed-out price** (`crossed_out()`, 2026-12-16): Ozon
 refuses the whole price update when old_price is above the price by too little (148 offers on 12-16 whose
 campaign price was just under the first price: "скидка должна быть больше 5%" / "больше 4.90"): price up to
 3.90 USD -> more than 0.20, up to 97.00 -> more than 5% (of old_price, the stricter reading), over 97.00 ->
@@ -1920,7 +1952,9 @@ as `no_crossed_out` (a ladder counter: dry run line "no crossed-out price (...)"
 **`price_verify.py`** (step 3b of the .bat, read-only, never a traceback): compares `price_plan.json` with
 `/v5/product/info/prices` and `/v2/actions/products`: price, old_price (0 accepted when it isn't above the
 price), min_price (all within $0.01), planned-in-campaign products in it, and no live offer missing from the
-plan; differing offers re-read up to 3 times 120 s apart (Ozon applies prices within minutes). Prints the
+plan; differing offers re-read up to 3 times 120 s apart (Ozon applies prices within minutes). A
+`campaign_missing` detail adds the price job's follow-up result when the row has one (`followup_text()`, e.g.
+"...; after the push: repriced 104.89 -> 92.62, Ozon range deep 73.68 / shallow 92.62"). Prints the
 counts, the not-priced reasons, up to 10 offers per problem, last line `Price check OK: ...` / `Price check: N
 problem(s) ...` (exit 0 / 1; 2 = no plan for today or a read error). `price_verify_<date>.json` (every offer
 per problem, not-priced offers per reason), `price_verify_history.jsonl` (`date, at, priced, checked, gone,

@@ -37,6 +37,12 @@ price up to 3.90 USD -> more than 0.20 above, up to 97.00 -> more than 5% above,
 than 4.90 above. Then old_price = price (no crossed-out price), which Ozon accepts: crossed_out(),
 counted as "no_crossed_out".
 
+CAMPAIGN FOLLOW-UP (task #414): Ozon may work a product's Elastic Boosting range out again after our price
+push (2026-12-16: 59 planned products left out, mostly created that night). CAMPAIGN_RECHECK_WAIT_S after
+the last campaign entry the campaign is read again and each planned product not in it gets the rule once
+more on the range Ozon shows now (re-entered / repriced / ladder price, see campaign_followup), before
+price_plan.json is written.
+
 BRANDS (from the offer_id): M&S = MS_FAMILY_PREFIXES, cost (TRY) from
 price_history.jsonl (refresh_prices.py). H&M = HM-, HM1-, 1-HM- ... (HM_RE),
 cost (TRY) from hm_price_history.jsonl (written by the 02:00 refresh_hm_stock.py
@@ -140,6 +146,13 @@ LADDER_COUNTERS = ("new_at_4x", "drop_to_3x", "drop_to_2_7x", "drop_to_2_43x", "
                    "skipped_old_cost",    # task #401: an H&M cost older than hm_cost_max_age_hours()
                    "no_crossed_out")      # 2026-12-16: crossed-out price left off, gap under Ozon's minimum
 HM_COST_EXTRA_HOURS = 12               # task #401: an H&M cost may be the H&M stock cycle (72 h) + 12 h old
+# Task #414: one look at the campaign after the push (campaign_followup)
+CAMPAIGN_RECHECK_WAIT_S = 180          # wait after the last campaign entry before the re-read
+FOLLOWUP_MIN = 50                      # more than max(FOLLOWUP_MIN, FOLLOWUP_MAX_SHARE x planned-in) out ->
+FOLLOWUP_MAX_SHARE = 0.05              # a bad read or a slow Ozon, not real moves: nothing re-pushed
+FOLLOWUP_RESULTS = ("re_entered", "repriced", "no_campaign_price", "not_offered", "refused")
+FOLLOWUP_EXAMPLES = 10
+_sleep = time.sleep                    # seam: tests patch it (no real waits)
 START_KINDS = ("backdated_14", "from_upload", "fresh")   # H&M ladder start, see hm_start_entry
 INFO_BATCH = 100                       # offer_ids per /v3/product/info/list call (H&M start read)
 
@@ -250,6 +263,188 @@ def read_elastic_campaign():
     """(campaign, product_id -> record) of the Elastic Boosting campaign, or (None, {}) when there is none.
     Raises on a failed or incomplete read: then nothing is pushed (like a failed stock / sales read)."""
     return ec.load(call)
+
+
+def read_campaign_after_push(campaign_id):
+    """product_id -> record of the Elastic Boosting campaign, read again after the push (task #414; seam, tests
+    patch it). Read-only; raises on a failed or incomplete read (campaign_followup makes that one line)."""
+    return ec.read_campaign(call, campaign_id)
+
+
+def _one_line(e, n=200):
+    return " ".join(f"{type(e).__name__}: {e}".split())[:n]
+
+
+def _money(v):
+    return f"{v:.2f}" if isinstance(v, (int, float)) else "-"
+
+
+def _range_text(rec):
+    """Ozon's Elastic Boosting range of one product as read after the push, for the log. Pure."""
+    if not rec:
+        return "not offered"
+    return f"deep {_money(rec.get('deep'))}, shallow {_money(rec.get('shallow'))}"
+
+
+def followup_totals(followup):
+    """{checked, not_in, <FOLLOWUP_RESULTS>, skipped_reason} over the brands, or None when the follow-up did not
+    run (history key elastic_followup). Pure."""
+    if not followup:
+        return None
+    keys = ("checked", "not_in") + FOLLOWUP_RESULTS
+    tot = {k: sum(int(f.get(k) or 0) for f in followup.values()) for k in keys}
+    tot["skipped_reason"] = next((f["skipped_reason"] for f in followup.values() if f.get("skipped_reason")), None)
+    return tot
+
+
+def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=print,
+                      wait_s=CAMPAIGN_RECHECK_WAIT_S):
+    """Task #414: one look at the Elastic Boosting campaign after the push.
+
+    2026-12-16: 59 of 20,479 offers planned in the campaign were not in it at the 07:25 price check, though
+    Ozon had answered "no changes" (= already in at that price) for every one. 58 were products created on
+    12-15 / 12-16, for which Ozon works the deep / shallow prices out again after a price change: the price we
+    pushed was then above the new range (50) or still in it but no longer entered (9). The job read the range
+    only once, before the push.
+
+    So, wait_s after the last campaign entry, the campaign is read again (reader(campaign_id), read-only) and
+    each planned-in offer (price_plan row with campaign True, not rejected by Ozon) whose product is not
+    enrolled gets the owner's rule again (elastic_campaign.final_price) on the range Ozon shows now:
+      * campaign price = the price sent           -> entered again (re_entered);
+      * another campaign price (range moved)      -> that price pushed (never below min_price, which is
+                                                     unchanged) and entered (repriced);
+      * the rule gives no campaign price now      -> the ladder price pushed, row campaign None
+                                                     (no_campaign_price); not in either list any more ->
+                                                     the same (not_offered);
+      * Ozon refuses the follow-up price push     -> the row keeps what was first sent (refused).
+    Once per run, never a second round. More than max(FOLLOWUP_MIN, FOLLOWUP_MAX_SHARE x planned-in) out
+    -> nothing re-pushed (a bad read or a slow Ozon), price_verify.py reports them. A re-read error -> one
+    line, nothing re-pushed. Each handled row gets campaign_followup = {result, price_before, deep, shallow}
+    (+ error); price / old_price / kind / campaign follow what was finally sent.
+
+    Returns {brand: {checked, not_in, re_entered, repriced, no_campaign_price, not_offered, refused,
+    skipped_reason}} for the brands whose products were entered, or None (no campaign, nothing entered).
+    Changes plan_offers rows in place. The ladder state is not touched."""
+    brands = [b for b in push_brands if ((plan.get(b) or {}).get("cres") or {}).get("sent")]
+    if not camp or not brands:
+        return None
+    fu = {b: {"checked": 0, "not_in": 0, **{k: 0 for k in FOLLOWUP_RESULTS}, "skipped_reason": None}
+          for b in brands}
+    planned = {b: [oid for oid, row in plan_offers.items()
+                   if brand_of(oid) == b and row.get("campaign") and row.get("product_id")
+                   and not row.get("campaign_rejected")] for b in brands}
+    n_planned = sum(len(v) for v in planned.values())
+    if not n_planned:
+        return fu
+    log(f"\nCampaign follow-up: re-reading the Elastic Boosting campaign in {wait_s} s "
+        f"(are the {n_planned:,} product(s) planned in it still in it?)...")
+    sleep(wait_s)
+    try:
+        recs = reader(camp["id"]) or {}
+    except Exception as e:  # noqa: BLE001 - one line in the job's log, never a traceback
+        reason = f"could not re-read the campaign ({_one_line(e)})"
+        log(f"Campaign follow-up: {reason} - price_verify.py will report what is missing")
+        for b in brands:
+            fu[b]["skipped_reason"] = reason
+        return fu
+    out = {}
+    for b in brands:
+        out[b] = [oid for oid in planned[b]
+                  if not (recs.get(plan_offers[oid]["product_id"]) or {}).get("enrolled")]
+        fu[b]["checked"], fu[b]["not_in"] = len(planned[b]), len(out[b])
+    n_out = sum(len(v) for v in out.values())
+    if not n_out:
+        log(f"Campaign follow-up (campaign re-read after the push): all {n_planned:,} planned product(s) "
+            f"are in the campaign.")
+        return fu
+    if n_out > max(FOLLOWUP_MIN, FOLLOWUP_MAX_SHARE * n_planned):
+        reason = (f"{n_out:,} of {n_planned:,} planned product(s) not in the campaign - "
+                  f"more than {FOLLOWUP_MAX_SHARE:.0%}")
+        log(f"Campaign follow-up skipped: {reason}, Ozon may still be applying; price_verify.py reports them")
+        for b in brands:
+            fu[b]["skipped_reason"] = reason
+        return fu
+
+    todo = []   # [brand, offer_id, row, record now, kind, price, campaign price, result, rule inputs]
+    for b in brands:
+        inputs = plan[b].get("camp_inputs") or {}
+        for oid in out[b]:
+            row, inp = plan_offers[oid], inputs.get(oid)
+            if not inp:      # cannot happen (every planned-in offer has its inputs); left to price_verify
+                continue
+            rec = recs.get(row["product_id"])
+            kind, price, camp_price = ec.final_price(inp["ladder"], rec, inp["cost_usd"], inp["limit"])
+            if camp_price is not None:
+                result = "re_entered" if abs(price - row["price"]) < 0.005 else "repriced"
+            else:
+                result = "not_offered" if kind == "not_eligible" else "no_campaign_price"
+            todo.append([b, oid, row, rec, kind, price, camp_price, result, inp])
+
+    updates = [{"offer_id": oid, "price": f"{price:.2f}", "old_price": f"{crossed_out(inp['first_price'], price):.2f}",
+                "min_price": f"{row['min_price']:.2f}", "currency_code": "USD"}
+               for _, oid, row, _, _, price, _, result, inp in todo
+               if result != "re_entered" and abs(price - row["price"]) >= 0.005]
+    errors, refused = {}, set()
+    if updates:
+        log(f"  pushing {len(updates):,} follow-up price(s)...")
+        try:
+            refused = _push(updates, errors=errors)[2]
+        except Exception as e:  # noqa: BLE001
+            msg = _one_line(e)
+            log(f"  ! follow-up price push failed: {msg}")
+            refused = {u["offer_id"] for u in updates}
+            errors = {o: msg for o in refused}
+    items = [(row["product_id"], price) for _, oid, row, _, _, price, _, result, _ in todo
+             if result in ("re_entered", "repriced") and oid not in refused]
+    cres = None
+    if items:
+        try:
+            cres = ec.push(call, camp["id"], items, log=log)
+        except Exception as e:  # noqa: BLE001
+            msg = _one_line(e)
+            log(f"  ! follow-up campaign entry failed: {msg}")
+            cres = {"sent": len(items), "active": 0, "deactivated": 0, "no_change": 0,
+                    "rejected": {pid: f"error: {msg}" for pid, _ in items}, "deactivated_ids": []}
+    rejected = (cres or {}).get("rejected") or {}
+    removed = set((cres or {}).get("deactivated_ids") or [])
+
+    examples = []
+    for b, oid, row, rec, kind, price, camp_price, result, inp in todo:
+        before = row["price"]
+        if oid in refused:
+            result = "refused"
+        note = {"result": result, "price_before": before,
+                "deep": (rec or {}).get("deep"), "shallow": (rec or {}).get("shallow")}
+        if result == "refused":
+            note["error"] = errors.get(oid) or "refused"
+        elif result != "re_entered":
+            row.update(price=round(price, 2), old_price=round(crossed_out(inp["first_price"], price), 2), kind=kind,
+                       campaign=True if camp_price is not None else None)
+        if result in ("re_entered", "repriced"):
+            pid = row["product_id"]
+            if pid in rejected:
+                row["campaign_rejected"] = rejected[pid]
+            if pid in removed:
+                row["campaign_removed"] = True
+        row["campaign_followup"] = note
+        fu[b][result] += 1
+        if len(examples) < FOLLOWUP_EXAMPLES:
+            examples.append(f"  {oid}: {before:.2f} -> {row['price']:.2f} [{row['kind']}] "
+                            f"(Ozon range after the push: {_range_text(rec)})"
+                            + (f" - price push refused: {note['error']}" if result == "refused" else ""))
+    tot = followup_totals(fu)
+    log(f"Campaign follow-up (campaign re-read after the push): {n_out:,} planned product(s) not in the campaign"
+        f" - re-entered {tot['re_entered']:,}, repriced to Ozon's new range {tot['repriced']:,}, rule gives no "
+        f"campaign price now {tot['no_campaign_price']:,}, no longer offered {tot['not_offered']:,}, "
+        f"refused {tot['refused']:,}.")
+    for line in examples:
+        log(line)
+    if cres is not None:
+        log(f"  campaign: sent {cres['sent']:,}, newly entered {cres['active']:,}, already at that price "
+            f"{cres['no_change']:,}, removed by Ozon {cres['deactivated']:,}, rejected {len(rejected):,}")
+        for pid, reason in list(rejected.items())[:5]:
+            log(f"  REJECTED product {pid}: {reason}")
+    return fu
 
 
 def created_day(value):
@@ -382,8 +577,9 @@ def load_json(path):
         return {}
 
 
-def _push(updates):
-    """Send updates in batches of BATCH_SIZE. Returns (ok, failed, failed_ids)."""
+def _push(updates, errors=None):
+    """Send updates in batches of BATCH_SIZE. Returns (ok, failed, failed_ids). errors (optional dict) gets
+    offer_id -> Ozon's message for each refused offer."""
     ok = failed = 0
     failed_ids = set()
     for i in range(0, len(updates), BATCH_SIZE):
@@ -407,7 +603,13 @@ def _push(updates):
                 failed_ids.add(r.get("offer_id"))
                 errs = "; ".join(e.get("message", str(e)) for e in r.get("errors", []))
                 print(f"  FAIL {r.get('offer_id')}: {errs}")
-        failed_ids |= {u["offer_id"] for u in batch} - seen
+                if errors is not None:
+                    errors[r.get("offer_id")] = errs[:200] or "refused (no reason given)"
+        unanswered = {u["offer_id"] for u in batch} - seen
+        failed_ids |= unanswered
+        if errors is not None:
+            for oid in unanswered:
+                errors.setdefault(oid, "not in Ozon's answer")
     return ok, failed, failed_ids
 
 
@@ -422,6 +624,8 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
     elastic (owner 2026-12-15): product_id -> Elastic Boosting record (elastic_campaign.read_campaign), or None
     when there is no campaign: the pushed price = min(ladder price, campaign price) (elastic_campaign.final_price);
     "c" counts the kinds, "campaign" lists (product_id, offer_id, price, kind) to enter at that price.
+    "camp_inputs" (task #414) = offer_id -> {ladder, cost_usd, limit, first_price} for each of those, so
+    campaign_followup can re-apply the rule to the range Ozon shows after the push (not in the planned rows).
     "skipped" = offer_id -> why it is not priced (for price_plan.json / price_verify.py)."""
     drop_keys = {1: "drop_to_3x", 2: "drop_to_2_7x", 3: "drop_to_2_43x"}
     s = {k: 0 for k in LADDER_COUNTERS}
@@ -431,6 +635,7 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
     if c is not None:
         c["lowered"] = 0
     campaign, camp_examples, skipped, planned = [], [], {}, {}
+    camp_inputs = {}  # task #414: offer_id -> the rule's inputs, so campaign_followup can re-apply it
     changed = {}  # offer_id -> (price_changed, limit_changed) vs. Ozon's current values; metrics only
     for item in live:
         oid = item["offer_id"]
@@ -488,6 +693,8 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
                 c["lowered"] += 1
             if camp_price is not None:
                 campaign.append((item.get("product_id"), oid, new_price, kind))
+                camp_inputs[oid] = {"ladder": ladder_new, "cost_usd": cost_usd, "limit": new_min,
+                                    "first_price": entry["first_price"]}
             if kind in ("deep", "shallow") and len(camp_examples) < 8:
                 camp_examples.append((oid, kind, round(cost_usd, 2), ladder_new, new_price, new_min))
         new_old = crossed_out(entry["first_price"], new_price)  # never < price, never a too-small discount
@@ -521,7 +728,7 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
             rows.append(row)
     return {"s": s, "updates": updates, "pending": pending, "changed": changed,
             "examples": examples, "rows": rows, "start": start, "c": c, "campaign": campaign,
-            "camp_examples": camp_examples, "skipped": skipped, "planned": planned}
+            "camp_examples": camp_examples, "skipped": skipped, "planned": planned, "camp_inputs": camp_inputs}
 
 
 def print_plan(brand, bp, show_rows=False):
@@ -778,6 +985,18 @@ def main():
             plan_offers[oid] = row
         for oid, why in plan[b]["skipped"].items():
             not_priced[oid] = why
+    # Task #414: the campaign is read once more after the push; planned products Ozon left out get the rule
+    # again on the range Ozon shows now (once). price_plan.json below then holds what was finally sent.
+    followup = None
+    if camp:
+        try:
+            followup = campaign_followup(camp, plan, push_brands, plan_offers, reader=read_campaign_after_push,
+                                         sleep=_sleep)
+        except Exception as e:  # noqa: BLE001 - never stops the job: the plan is still written
+            print(f"Campaign follow-up failed ({_one_line(e)}) - price_verify.py will report what is missing")
+    for b, rec_b in by_brand.items():
+        if "elastic" in rec_b:                                       # additive (task #414)
+            rec_b["elastic"]["followup"] = (followup or {}).get(b)
     with open(LADDER_FILE, "w", encoding="utf-8") as f:
         json.dump(ladder, f)
     with open(PLAN_FILE + ".tmp", "w", encoding="utf-8") as f:
@@ -807,7 +1026,8 @@ def main():
            "price_changed_ok": price_changed_ok, "limit_changed_ok": limit_changed_ok,
            "by_brand": by_brand, "skipped_brands": skipped_brands, "hm_pushed": "H&M" in by_brand,
            "skipped_not_created": skipped_not_created,
-           "elastic_campaign": camp["id"] if camp else None}
+           "elastic_campaign": camp["id"] if camp else None,
+           "elastic_followup": followup_totals(followup)}          # additive (task #414)
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
     return exit_code

@@ -111,25 +111,46 @@ def test_push_batches_and_results():
 PIDS = {"MS-A-1": 11, "MS-B-1": 12, "HM-1-S": 21, "HM1-2-M": 22, "1-HM-3-L": 23, "XX-9": 99}
 
 
-def _with_campaign(monkeypatch, state, records, rejected=None):
+def _with_campaign(monkeypatch, state, records, rejected=None, after=None, refuse_again=None):
+    """after: the campaign as re-read after the push (task #414's follow-up); default = the records with every
+    product the fake campaign update made active enrolled. refuse_again: offer_id -> Ozon's message for a
+    SECOND price push of that offer (the follow-up's). state gets "sleeps" and "rereads"."""
     for item in state["live"]:
         item["product_id"] = PIDS[item["offer_id"]]
     monkeypatch.setattr(dpu, "read_elastic_campaign",
                         lambda: ({"id": 1977747, "title": "Elastic"}, records))
-    sent, camp = [], []
+    sent, camp, active, pushed = [], [], set(), []
+    state["sleeps"], state["rereads"] = [], []
 
     def fake_call(endpoint, payload=None):
         if endpoint == "/v1/product/import/prices":
             sent.extend(payload["prices"])
-            return {"result": [{"offer_id": u["offer_id"], "updated": True, "errors": []} for u in payload["prices"]]}
+            res = []
+            for u in payload["prices"]:
+                again = u["offer_id"] in pushed
+                pushed.append(u["offer_id"])
+                if again and u["offer_id"] in (refuse_again or {}):
+                    res.append({"offer_id": u["offer_id"], "updated": False,
+                                "errors": [{"message": refuse_again[u["offer_id"]]}]})
+                else:
+                    res.append({"offer_id": u["offer_id"], "updated": True, "errors": []})
+            return {"result": res}
         assert endpoint == "/v1/actions/products/update", endpoint
         camp.extend(payload["products"])
         rej = [{"product_id": p["product_id"], "reason": rejected[p["product_id"]]}
                for p in payload["products"] if p["product_id"] in (rejected or {})]
-        return {"active_product_ids": [p["product_id"] for p in payload["products"]
-                                       if p["product_id"] not in (rejected or {})],
-                "deactivated_product_ids": [], "rejected": rej, "warnings": []}
+        ok = [p["product_id"] for p in payload["products"] if p["product_id"] not in (rejected or {})]
+        active.update(ok)
+        return {"active_product_ids": ok, "deactivated_product_ids": [], "rejected": rej, "warnings": []}
+
+    def reread(campaign_id):
+        state["rereads"].append(campaign_id)
+        if after is not None:
+            return after
+        return {pid: {**r, "enrolled": bool(r.get("enrolled")) or pid in active} for pid, r in records.items()}
     monkeypatch.setattr(dpu, "call", fake_call)
+    monkeypatch.setattr(dpu, "read_campaign_after_push", reread)
+    monkeypatch.setattr(dpu, "_sleep", state["sleeps"].append)
     return sent, camp
 
 
@@ -226,6 +247,228 @@ def test_dry_run_prints_the_campaign_plan(env, monkeypatch, capsys):
     assert "MS-A-1 [deep]: cost $10.0 · ladder 40.0 -> campaign 25.0" in out
 
 
+# --- task #414: the campaign follow-up after the push -----------------------------------------------------
+# 2026-12-16: 59 planned products were not in the campaign at the price check: Ozon worked the range of
+# products created that night out again from the price we pushed (deep 0.70x, shallow 0.88x our price).
+# M&S cost $10: ladder 40.00, limit 20.84 (2.3x cost = 23.00). H&M cost $20: ladder 80.00, limit 41.67.
+
+IN_AT_25 = {11: {"enrolled": True, "deep": 25.0, "shallow": 30.0}}
+
+
+def _plan_file(tmp_path):
+    return json.loads((tmp_path / dpu.PLAN_FILE).read_text(encoding="utf-8"))
+
+
+def _last_hist(tmp_path):
+    return json.loads((tmp_path / dpu.HISTORY_FILE).read_text(encoding="utf-8").splitlines()[-1])
+
+
+def test_followup_nothing_missing_changes_nothing(env, monkeypatch, capsys):
+    tmp_path, state, _ = env
+    sent, camp = _with_campaign(monkeypatch, state, IN_AT_25)
+    assert _run(monkeypatch, "--apply") == 0
+    assert state["sleeps"] == [dpu.CAMPAIGN_RECHECK_WAIT_S] and state["rereads"] == [1977747]
+    assert len(camp) == 1 and len(sent) == 5                     # no second entry, no second price
+    assert "campaign_followup" not in _plan_file(tmp_path)["offers"]["MS-A-1"]
+    assert ("Campaign follow-up (campaign re-read after the push): all 1 planned product(s) are in the campaign."
+            in capsys.readouterr().out)
+    fu = _last_hist(tmp_path)["by_brand"]["M&S"]["elastic"]["followup"]
+    assert fu == {"checked": 1, "not_in": 0, "re_entered": 0, "repriced": 0, "no_campaign_price": 0,
+                  "not_offered": 0, "refused": 0, "skipped_reason": None}
+
+
+def test_followup_in_range_is_entered_again(env, monkeypatch, capsys):
+    tmp_path, state, _ = env
+    sent, camp = _with_campaign(monkeypatch, state, IN_AT_25,
+                                after={11: {"enrolled": False, "deep": 25.0, "shallow": 30.0}})
+    assert _run(monkeypatch, "--apply") == 0
+    assert [(p["product_id"], p["action_price"]["amount"]) for p in camp] == [(11, "25.00"), (11, "25.00")]
+    assert [u["offer_id"] for u in sent].count("MS-A-1") == 1      # price unchanged: not pushed again
+    row = _plan_file(tmp_path)["offers"]["MS-A-1"]
+    assert (row["price"], row["kind"], row["campaign"]) == (25.0, "deep", True)
+    assert row["campaign_followup"] == {"result": "re_entered", "price_before": 25.0, "deep": 25.0,
+                                        "shallow": 30.0}
+    out = capsys.readouterr().out
+    assert ("Campaign follow-up (campaign re-read after the push): 1 planned product(s) not in the campaign - "
+            "re-entered 1, repriced to Ozon's new range 0, rule gives no campaign price now 0, no longer offered "
+            "0, refused 0.") in out
+    assert "  MS-A-1: 25.00 -> 25.00 [deep] (Ozon range after the push: deep 25.00, shallow 30.00)" in out
+
+
+def test_followup_range_moved_pushes_the_new_price_and_enters_it(env, monkeypatch):
+    tmp_path, state, _ = env
+    sent, camp = _with_campaign(monkeypatch, state, IN_AT_25,
+                                after={11: {"enrolled": False, "deep": 18.0, "shallow": 22.0}})
+    assert _run(monkeypatch, "--apply") == 0
+    pushes = [u for u in sent if u["offer_id"] == "MS-A-1"]
+    assert [u["price"] for u in pushes] == ["25.00", "22.00"]      # deep 18 <= 2.3x cost -> shallow 22
+    assert pushes[1] == {"offer_id": "MS-A-1", "price": "22.00", "old_price": "40.00", "min_price": "20.84",
+                         "currency_code": "USD"}
+    assert float(pushes[1]["price"]) >= float(pushes[1]["min_price"])
+    assert camp[-1] == {"product_id": 11, "action_price": {"amount": "22.00", "currency": "USD"}}
+    row = _plan_file(tmp_path)["offers"]["MS-A-1"]
+    assert (row["price"], row["old_price"], row["min_price"], row["kind"], row["campaign"]) == (
+        22.0, 40.0, 20.84, "shallow", True)
+    assert row["campaign_followup"]["result"] == "repriced" and row["campaign_followup"]["price_before"] == 25.0
+    lad = json.loads((tmp_path / dpu.LADDER_FILE).read_text(encoding="utf-8"))
+    assert lad["MS-A-1"]["first_price"] == 40.0 and lad["MS-A-1"]["stage"] == 0   # the ladder is untouched
+
+
+def test_followup_range_moved_crossed_out_rule_applies(env, monkeypatch):
+    """The follow-up price follows crossed_out(): 38.50 is under 5% below the first price 40.00."""
+    tmp_path, state, _ = env
+    sent, _ = _with_campaign(monkeypatch, state, {11: {"enrolled": True, "deep": 30.0, "shallow": 45.0}},
+                             after={11: {"enrolled": False, "deep": 38.5, "shallow": 45.0}})
+    assert _run(monkeypatch, "--apply") == 0
+    last = [u for u in sent if u["offer_id"] == "MS-A-1"][-1]
+    assert (last["price"], last["old_price"]) == ("38.50", "38.50")
+    assert _plan_file(tmp_path)["offers"]["MS-A-1"]["old_price"] == 38.5
+
+
+def test_followup_rule_gives_none_pushes_the_ladder_price(env, monkeypatch):
+    tmp_path, state, _ = env
+    sent, camp = _with_campaign(monkeypatch, state, IN_AT_25,
+                                after={11: {"enrolled": False, "deep": 15.0, "shallow": 20.0}})
+    assert _run(monkeypatch, "--apply") == 0
+    assert [u for u in sent if u["offer_id"] == "MS-A-1"][-1]["price"] == "40.00"
+    assert len(camp) == 1                                          # not entered again
+    row = _plan_file(tmp_path)["offers"]["MS-A-1"]
+    assert (row["price"], row["old_price"], row["kind"], row["campaign"]) == (40.0, 40.0, "none", None)
+    assert row["campaign_followup"] == {"result": "no_campaign_price", "price_before": 25.0, "deep": 15.0,
+                                        "shallow": 20.0}
+
+
+def test_followup_not_offered_any_more_pushes_the_ladder_price(env, monkeypatch):
+    tmp_path, state, _ = env
+    sent, camp = _with_campaign(monkeypatch, state, IN_AT_25, after={})
+    assert _run(monkeypatch, "--apply") == 0
+    assert [u for u in sent if u["offer_id"] == "MS-A-1"][-1]["price"] == "40.00"
+    row = _plan_file(tmp_path)["offers"]["MS-A-1"]
+    assert (row["price"], row["kind"], row["campaign"]) == (40.0, "not_eligible", None)
+    assert row["campaign_followup"] == {"result": "not_offered", "price_before": 25.0, "deep": None,
+                                        "shallow": None}
+
+
+def test_followup_refused_price_keeps_the_first_price(env, monkeypatch, capsys):
+    tmp_path, state, _ = env
+    sent, camp = _with_campaign(monkeypatch, state, IN_AT_25,
+                                after={11: {"enrolled": False, "deep": 18.0, "shallow": 22.0}},
+                                refuse_again={"MS-A-1": "price is locked"})
+    assert _run(monkeypatch, "--apply") == 0
+    assert [u["price"] for u in sent if u["offer_id"] == "MS-A-1"] == ["25.00", "22.00"]
+    assert len(camp) == 1                                          # no campaign entry at the refused price
+    row = _plan_file(tmp_path)["offers"]["MS-A-1"]
+    assert (row["price"], row["kind"], row["campaign"]) == (25.0, "deep", True)
+    assert row["campaign_followup"]["result"] == "refused"
+    assert row["campaign_followup"]["error"] == "price is locked"
+    assert "MS-A-1" not in _plan_file(tmp_path)["not_priced"]    # the first push was accepted
+    out = capsys.readouterr().out
+    assert "refused 1." in out and "price push refused: price is locked" in out
+
+
+def test_followup_skipped_when_too_many_are_out(env, monkeypatch, capsys):
+    """More than max(FOLLOWUP_MIN, 5%) out -> a bad read or a slow Ozon: nothing re-pushed."""
+    tmp_path, state, _ = env
+    monkeypatch.setattr(dpu, "FOLLOWUP_MIN", 1)
+    records = {11: {"enrolled": True, "deep": 25.0, "shallow": 30.0},
+               12: {"enrolled": True, "deep": 22.0, "shallow": 30.0},
+               21: {"enrolled": True, "deep": 50.0, "shallow": 70.0}}
+    sent, camp = _with_campaign(monkeypatch, state, records,
+                                after={pid: {**r, "enrolled": False} for pid, r in records.items()})
+    assert _run(monkeypatch, "--apply") == 0
+    assert len(sent) == 5 and len(camp) == 3                       # only the first push and entries
+    out = capsys.readouterr().out
+    assert ("Campaign follow-up skipped: 3 of 3 planned product(s) not in the campaign - more than 5%, Ozon may "
+            "still be applying; price_verify.py reports them") in out
+    plan = _plan_file(tmp_path)
+    assert not any("campaign_followup" in r for r in plan["offers"].values())
+    assert plan["offers"]["MS-A-1"]["price"] == 25.0
+    rec = _last_hist(tmp_path)
+    assert rec["elastic_followup"]["not_in"] == 3 and rec["elastic_followup"]["re_entered"] == 0
+    assert rec["elastic_followup"]["skipped_reason"].startswith("3 of 3 planned product(s)")
+    assert rec["by_brand"]["H&M"]["elastic"]["followup"]["not_in"] == 1
+
+
+def test_followup_guard_boundary_with_the_real_limits(monkeypatch):
+    """1,000 planned in: 50 out -> handled (max(50, 5% = 50)); 51 out -> skipped. Direct call, Ozon faked."""
+    calls = []
+    monkeypatch.setattr(dpu, "call", lambda ep, body=None: calls.append(ep) or {
+        "active_product_ids": [], "deactivated_product_ids": [], "rejected": [], "warnings": []})
+    for n_out, handled in ((50, True), (51, False)):
+        calls.clear()
+        offers = {f"MS-{i}-1": {"price": 25.0, "old_price": 40.0, "min_price": 20.84, "kind": "deep",
+                                "product_id": i, "campaign": True} for i in range(1, 1001)}
+        plan = {"M&S": {"cres": {"sent": 1000}, "camp_inputs": {
+            o: {"ladder": 40.0, "cost_usd": 10.0, "limit": 20.84, "first_price": 40.0} for o in offers}}}
+        recs = {i: {"enrolled": i > n_out, "deep": 25.0, "shallow": 30.0} for i in range(1, 1001)}
+        lines = []
+        fu = dpu.campaign_followup({"id": 7}, plan, ["M&S"], offers, reader=lambda cid: recs,
+                                   sleep=lambda s: None, log=lines.append)
+        assert fu["M&S"]["not_in"] == n_out
+        assert fu["M&S"]["re_entered"] == (n_out if handled else 0)
+        assert (fu["M&S"]["skipped_reason"] is None) == handled
+        assert bool(calls) == handled                              # the campaign entry only when handled
+
+
+def test_followup_reread_error_is_one_line(env, monkeypatch, capsys):
+    tmp_path, state, _ = env
+    _with_campaign(monkeypatch, state, IN_AT_25)
+
+    def boom(campaign_id):
+        raise RuntimeError("Elastic Boosting campaign 1977747: incomplete list\n(read 1 of 5)")
+    monkeypatch.setattr(dpu, "read_campaign_after_push", boom)
+    assert _run(monkeypatch, "--apply") == 0
+    out = capsys.readouterr().out
+    assert "Traceback" not in out
+    line = [ln for ln in out.splitlines() if ln.startswith("Campaign follow-up: could not re-read")]
+    assert line == ["Campaign follow-up: could not re-read the campaign (RuntimeError: Elastic Boosting campaign "
+                    "1977747: incomplete list (read 1 of 5)) - price_verify.py will report what is missing"]
+    plan = _plan_file(tmp_path)
+    assert plan["offers"]["MS-A-1"]["price"] == 25.0 and "campaign_followup" not in plan["offers"]["MS-A-1"]
+    assert _last_hist(tmp_path)["elastic_followup"]["skipped_reason"].startswith("could not re-read")
+
+
+def test_followup_history_keys_and_older_keys_kept(env, monkeypatch):
+    tmp_path, state, _ = env
+    records = {11: {"enrolled": True, "deep": 25.0, "shallow": 30.0},      # re-entered
+               12: {"enrolled": True, "deep": 22.0, "shallow": 30.0},      # repriced 30 -> 28
+               21: {"enrolled": True, "deep": 50.0, "shallow": 70.0},      # not offered any more
+               22: {"enrolled": True, "deep": 100.0, "shallow": 120.0}}    # own 80, still in
+    after = {11: {"enrolled": False, "deep": 25.0, "shallow": 30.0},
+             12: {"enrolled": False, "deep": 22.0, "shallow": 28.0},
+             22: {"enrolled": True, "deep": 100.0, "shallow": 120.0}}
+    _with_campaign(monkeypatch, state, records, after=after)
+    assert _run(monkeypatch, "--apply") == 0
+    rec = _last_hist(tmp_path)
+    ms, hm = rec["by_brand"]["M&S"]["elastic"], rec["by_brand"]["H&M"]["elastic"]
+    assert ms["followup"] == {"checked": 2, "not_in": 2, "re_entered": 1, "repriced": 1, "no_campaign_price": 0,
+                              "not_offered": 0, "refused": 0, "skipped_reason": None}
+    assert hm["followup"] == {"checked": 2, "not_in": 1, "re_entered": 0, "repriced": 0, "no_campaign_price": 0,
+                              "not_offered": 1, "refused": 0, "skipped_reason": None}
+    assert rec["elastic_followup"] == {"checked": 4, "not_in": 3, "re_entered": 1, "repriced": 1,
+                                       "no_campaign_price": 0, "not_offered": 1, "refused": 0,
+                                       "skipped_reason": None}
+    # every older key is still there, the first push's counts unchanged
+    for k in ("date", "finished_at", "usd_try", "fresh_share", "on_ladder", "needed_update", "pushed_ok",
+              "push_failed", "price_changed_ok", "limit_changed_ok", "by_brand", "skipped_brands", "hm_pushed",
+              "skipped_not_created", "elastic_campaign", "no_crossed_out"):
+        assert k in rec, k
+    assert rec["pushed_ok"] == 5 and ms["sent"] == 2 and hm["sent"] == 2 and ms["deep"] == 1
+    plan = _plan_file(tmp_path)
+    assert plan["offers"]["MS-B-1"]["price"] == 28.0 and plan["offers"]["MS-B-1"]["kind"] == "shallow"
+    assert plan["offers"]["HM-1-S"]["campaign"] is None and plan["offers"]["HM-1-S"]["price"] == 80.0
+    assert "campaign_followup" not in plan["offers"]["HM1-2-M"]
+
+
+def test_no_campaign_no_followup(env, monkeypatch):
+    """conftest's read_elastic_campaign stub: no campaign -> no wait, no re-read, elastic_followup null."""
+    tmp_path, _, _ = env
+    monkeypatch.setattr(dpu, "_sleep", lambda s: pytest.fail("no wait without a campaign"))
+    monkeypatch.setattr(dpu, "read_campaign_after_push", lambda cid: pytest.fail("no re-read"))
+    assert _run(monkeypatch, "--apply") == 0
+    assert _last_hist(tmp_path)["elastic_followup"] is None
+
+
 # --- price_verify.py ----------------------------------------------------------------------------------
 
 def _plan():
@@ -318,3 +561,34 @@ def test_health_check_fails_without_todays_line_or_on_problems(tmp_path):
     probs = hv.check(hv.newest(str(p), "2026-12-16"), "2026-12-16")[2]
     assert len(probs) == 2 and "2 offer(s): price" in probs[0] and "forgotten" in probs[1]
     assert hv.main(["--history", str(p), "--date", "2026-12-16"]) == 1
+
+
+def test_verify_campaign_missing_detail_carries_the_followup():
+    """Task #414: a missing product the price job's follow-up handled says what it found and did."""
+    plan = _plan()
+    plan["offers"]["A"].update(price=22.0, kind="shallow", campaign_followup={
+        "result": "repriced", "price_before": 25.0, "deep": 18.0, "shallow": 22.0})
+    probs, _ = pv.compare(plan, _oz(A={"price": 22.0, "old_price": 40.0, "min_price": 20.83, "product_id": 1}), {})
+    assert probs["campaign_missing"]["A"] == ("product 1 not in the campaign (price 22.00); after the push: "
+                                              "repriced 25.00 -> 22.00, Ozon range deep 18.00 / shallow 22.00")
+    assert set(probs) == set(pv.PROBLEMS)
+    plan["offers"]["A"]["campaign_followup"] = {"result": "re_entered", "price_before": 22.0, "deep": 22.0,
+                                                "shallow": 30.0}
+    plan["offers"]["A"]["price"] = 22.0
+    probs, _ = pv.compare(plan, _oz(A={"price": 22.0, "old_price": 40.0, "min_price": 20.83, "product_id": 1}), {})
+    assert probs["campaign_missing"]["A"].endswith("after the push: entered again at 22.00, Ozon range deep 22.00 "
+                                                   "/ shallow 30.00")
+    # without a follow-up note: the detail is exactly as before
+    probs, _ = pv.compare(_plan(), _oz(), {})
+    assert probs["campaign_missing"]["A"] == "product 1 not in the campaign (price 25.00)"
+
+
+def test_verify_followup_text_cases():
+    assert pv.followup_text(None, 10.0) == "" and pv.followup_text("x", 10.0) == ""
+    assert pv.followup_text({"result": "refused", "price_before": 25.0, "deep": 18.0, "shallow": 22.0,
+                             "error": "price is locked"}, 25.0) == (
+        "after the push: follow-up price refused (price is locked), kept 25.00, Ozon range deep 18.00 / "
+        "shallow 22.00")
+    assert pv.followup_text({"result": "not_offered", "price_before": 25.0, "deep": None, "shallow": None},
+                            40.0) == ("after the push: no longer offered, ladder price 25.00 -> 40.00, "
+                                      "not in the campaign's lists")

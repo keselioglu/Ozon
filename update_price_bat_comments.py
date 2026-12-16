@@ -25,6 +25,8 @@ HEADER = [
     "REM                             Elastic Boosting (owner 2026-12-15): price = min(ladder, campaign price),",
     "REM                             campaign price = deep (55%) if > 2.3x cost, else shallow (15%) if > limit;",
     "REM                             entered via /v1/actions/products/update; writes price_plan.json.",
+    "REM                             3 min later it re-reads the campaign: a planned product Ozon left out gets",
+    "REM                             the rule once more on Ozon's new range (task #414, campaign follow-up).",
     "REM                             Freshness per brand: a brand with < 80% of its costs captured today is",
     "REM                             skipped (M&S skipped -> exit 3; H&M only -> exit 0), the other still runs.",
     "REM                             H&M cost comes from hm_price_history.jsonl (02:00 refresh_hm_stock.py);",
