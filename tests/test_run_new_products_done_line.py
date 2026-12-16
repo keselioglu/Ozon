@@ -54,7 +54,7 @@ def setup(monkeypatch):
                                                                  "price_try": 100})
     monkeypatch.setattr(hm_catalog, "skip_reason", lambda rec, live: None)
     monkeypatch.setattr(hm_catalog, "sellable_sizes", lambda rec: [1])
-    monkeypatch.setattr(rnp, "needed", lambda *a: 1000)
+    monkeypatch.setattr(rnp, "hm_goal", lambda *a: 1000 * 1.5)
     monkeypatch.setattr(rnp, "price_ok", lambda *a: True)
     logs = []
     monkeypatch.setattr(rnp, "log", lambda msg="": logs.append(msg))
@@ -140,7 +140,7 @@ def test_a_products_found_before_the_block_are_kept(setup):
 
 
 def test_a_hm_reads_without_a_block(setup, monkeypatch):
-    monkeypatch.setattr(rnp, "needed", lambda *a: 4)         # 6 offers wanted (x OVERSHOOT 1.5)
+    monkeypatch.setattr(rnp, "hm_goal", lambda *a: 4 * 1.5)         # 6 offers wanted (x OVERSHOOT 1.5)
     hm = FakeHM(lambda k: "gone" if k == 1 else "ok")
     _out, report = run_hm(hm, labels=["Underwear"])
     assert report["hm_reads"] == {"product_reads": 7, "failed": 0, "failed_403": 0, "session_resets": 0}
@@ -150,7 +150,7 @@ def test_a_hm_reads_without_a_block(setup, monkeypatch):
 # --- (b) 9 x 403 then a good read: no fresh session, no stop -------------------------------------------
 
 def test_b_a_good_read_every_10th_never_resets_or_stops(setup, monkeypatch):
-    monkeypatch.setattr(rnp, "needed", lambda *a: 20)        # 30 offers wanted: 30 good reads end it
+    monkeypatch.setattr(rnp, "hm_goal", lambda *a: 20 * 1.5)        # 30 offers wanted: 30 good reads end it
     hm = FakeHM(lambda k: "ok" if k % 10 == 9 else e403(k))
     _out, report = run_hm(hm, labels=["Underwear"])
     assert "hm_stopped" not in report
@@ -163,7 +163,7 @@ def test_b_a_good_read_every_10th_never_resets_or_stops(setup, monkeypatch):
 # --- (c) other errors are failures, not 403s -------------------------------------------------------------
 
 def test_c_non_403_errors_count_as_failed_only(setup, monkeypatch):
-    monkeypatch.setattr(rnp, "needed", lambda *a: 4)
+    monkeypatch.setattr(rnp, "hm_goal", lambda *a: 4 * 1.5)
     errors = [HMError("/x: {'status': 0, 'error': 'AbortError'}"), HMError("/x: {'status': 503}"),
               HMBlocked("/x: {'status': 429}", 429), RuntimeError("boom")]
     hm = FakeHM(lambda k: errors[k] if k < len(errors) else "ok")
@@ -290,11 +290,14 @@ def test_run_all_403_records_hm_reads_and_the_dry_run_done_line(setup, monkeypat
         return [], []
     monkeypatch.setattr(rnp, "pick_and_build", pick)
     assert rnp.main(["--dry-run", "--date", "2026-12-11"]) == 0
-    assert len(hm.product_calls) == 20 and hm.calls.count(("fresh",)) == 1
+    # owner 2026-12-16, the slow read (SlowHM): a 403 ends its group, the next group starts after a rest in a
+    # new browser; 3 blocked groups in a row end the H&M part -- 3 blocked requests instead of 20
+    assert len(hm.product_calls) == 3 and hm.calls.count(("fresh",)) == 0
     with open(rnp.DRYRUN_FILE, encoding="utf-8") as f:
         rep = json.load(f)
-    assert rep["hm_reads"] == {"product_reads": 20, "failed": 20, "failed_403": 20, "session_resets": 1}
-    assert rep["hm_stopped"]["reason"] == "blocked"
+    assert rep["hm_reads"] == {"product_reads": 3, "failed": 3, "failed_403": 3, "session_resets": 2}
+    assert "hm_stopped" not in rep and rep["hm_blocked"].startswith("H&M answered 403 in 3 groups in a row")
+    assert rep["hm_slow"] == {"groups": 3, "product_pages": 3}
     last = capsys.readouterr().out.strip().splitlines()[-1]
     assert last == ("Done (dry run). New products 2026-12-11: dry_run_ok, created 0 offer(s), not imported 0; "
                     "H&M stopped early (blocked: H&M answered 403).")
@@ -468,7 +471,7 @@ def test_j_telegram_blocked_line(job):
 def test_j_telegram_run_time_limit_line(job):
     job["report"] = dict(job["report"], hm_stopped=RUN_LIMIT)
     assert rnp.main([]) == 0
-    assert ("H&M stopped early: the run reached 2h30m (task limit 4h) - 3 section(s) not read"
+    assert ("H&M stopped early: the run reached 4h20m (task limit 7h50m) - 3 section(s) not read"
             in job["texts"][-1].splitlines())
     assert job["texts"][-1].count("H&M stopped early") == 1
 
@@ -495,8 +498,8 @@ def test_j_telegram_product_pages_blocked_line(job):
 
 @pytest.mark.parametrize("stopped, line", [
     (BLOCKED, "H&M stopped early: H&M answered 403 (20 read(s)) - 7 section(s) not read"),
-    (RUN_LIMIT, "H&M stopped early: the run reached 2h30m (task limit 4h) - 3 section(s) not read"),
-    (PART_LIMIT, "H&M stopped early: 60 min limit - 2 section(s) not read"),
+    (RUN_LIMIT, "H&M stopped early: the run reached 4h20m (task limit 7h50m) - 3 section(s) not read"),
+    (PART_LIMIT, "H&M stopped early: 240 min limit - 2 section(s) not read"),
 ])
 def test_j_telegram_hm_stopped_and_hm_blocked_one_line(job, stopped, line):
     job["report"] = dict(job["report"], hm_stopped=stopped, hm_blocked=rnp.HM_PRODUCT_PAGES_BLOCKED)

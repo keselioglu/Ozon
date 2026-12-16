@@ -190,8 +190,11 @@ def open_home(page, log=print):
 
 class HMBrowser:
     def __init__(self, pause=PAUSE, lock_wait_s=None, log=print, hidden=False, window="minimized",
-                 fresh_start=False):
+                 fresh_start=False, renew=True):
         self.pause = pause
+        # renew=False (owner 2026-12-16, the slow new-products read): product() never starts a new session
+        # itself and never retries a 403; the caller closes the browser and rests instead
+        self.renew = bool(renew)
         self.lock_wait_s = lock_wait_s   # None = hm_chrome_lock.WAIT_S (task #369: run_new_products bounds it)
         self.log = log                   # product()'s session lines (task #372)
         self.hidden = bool(hidden)       # task #401: Chrome minimized / off screen, never activated
@@ -349,13 +352,13 @@ class HMBrowser:
         HMBlocked at once as before (task #367); 404/gone and other errors are unchanged."""
         if self.product_pages_blocked:
             raise HMBlocked("H&M product pages blocked (403) - not read", 403)
-        if self.session_pages >= self.renew_every and self.renewals < MAX_RENEWALS:
+        if self.renew and self.session_pages >= self.renew_every and self.renewals < MAX_RENEWALS:
             self.renew_session()
         url = f"/tr_tr/productpage.{article}.html"
         try:
             j = self._product_page(url)
         except HMBlocked as e:
-            if e.status != 403:
+            if e.status != 403 or not self.renew:
                 raise
             self._learn_allowance()
             if self.renewals >= MAX_RENEWALS:      # no new session left: this product counts as blocked

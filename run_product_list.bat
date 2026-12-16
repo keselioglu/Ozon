@@ -1,5 +1,7 @@
 @echo off
-REM Local product list of the M&S and H&M sites (owner 2026-12-15, Task Scheduler: OzonSales_ProductList, daily
+REM 2026-12-16: no longer scheduled -- the 00:10 new products job builds the list itself as its first step
+REM (run_new_products.py --product-list). This file stays for a manual run of the list.
+REM Was: local product list of the M&S and H&M sites (owner 2026-12-15, Task Scheduler: OzonSales_ProductList, daily
 REM 00:15, hidden via pythonw.exe hidden_launch.pyw run_product_list.bat). site_products.py reads the listing pages
 REM only and saves site_products.json, site_products_hm_pages.json and new_products_listing.json, so the 03:00
 REM new products job doesn't read the sites to find products. Log: product_list_YYYY-MM-DD.log.

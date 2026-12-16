@@ -262,8 +262,9 @@ def test_cached_listing_reads_no_page_twice(hm_env):
     report = {"hm_found": {}}
     out = rnp.hm_candidates(["Underwear"], {("H&M", "Underwear"): 6}, {"total": 6}, report, cached)
     assert not any(r[0] == "listing" for r in hm.reads)                    # pages from step 0
-    # goal (6 + reserve 1) x 1.5 = 10.5 offers, 2 a product -> 6 products
-    assert len(out["Underwear"]) == 6 and report["hm_reads"]["product_reads"] == 6
+    # goal 6 x HM_OVERSHOOT 1.15 = 6.9 offers, 2 a product -> 4 products (owner 2026-12-16: H&M pages are
+    # read slowly, so no reserve and only 15% over the share)
+    assert len(out["Underwear"]) == 4 and report["hm_reads"]["product_reads"] == 4
 
 
 def test_hm_candidates_reads_urgent_categories_first(hm_env):
@@ -275,9 +276,9 @@ def test_hm_candidates_reads_urgent_categories_first(hm_env):
     out = rnp.hm_candidates(["Dress", "Underwear"], {("H&M", "Dress"): 2, ("H&M", "Underwear"): 2},
                             remaining, report, hm)
     products = [r[1] for r in hm.reads if r[0] == "product"]
-    assert products[:3] == [f"002{i:07d}" for i in range(3)]                # underwear (page 2) before any dress
-    assert all(a.startswith("001") for a in products[3:])
-    assert len(out["Underwear"]) == 3 and len(out["Dress"]) == 3
+    assert products[:2] == [f"002{i:07d}" for i in range(2)]                # underwear (page 2) before any dress
+    assert all(a.startswith("001") for a in products[2:])
+    assert len(out["Underwear"]) == 2 and len(out["Dress"]) == 2      # goal 2 x 1.15, 2 offers a product
     assert [r[2] for r in hm.reads if r[0] == "listing"] == [1, 2, 1]       # pass 1: pages 1-2, pass 2: page 1
     assert report["hm_skips"] == {"already on Ozon": 1}                     # seen in both passes, counted once
 
@@ -441,7 +442,7 @@ def test_listing_text_warns_about_an_incomplete_read():
            "ms_stopped": {"categories": ["Dress", "Top"]}}
     text = rnp.listing_text(rep)
     assert "M&S all-products page read only 120/236 pages (time limit)" in text
-    assert "M&S product reads stopped at the 1h30m mark, short: Dress, Top" in text
+    assert "M&S product reads stopped at the 5h00m mark, short: Dress, Top" in text
     assert rnp.listing_text({}) == "" and rnp.listing_text({"listing": "bad"}) == ""
 
 
@@ -486,7 +487,7 @@ def test_run_gives_hm_candidates_the_pages_read_in_step_0(monkeypatch):
     monkeypatch.setattr(rnp, "_HM_PAGES", {})
     hm, seen = _run_env(monkeypatch, scan)
     rnp.run(dry_run=True, today="2026-12-15")
-    assert isinstance(seen["hm"], rnp.CachedListing)
+    assert isinstance(seen["hm"], rnp.SlowHM)          # owner 2026-12-16: the slow read answers from step 0's pages
     assert seen["hm"].listing(rnp.HM_ALL_PRODUCTS_PATH, 1) == ([{"article": "x"}], 1) and hm.reads == []
 
 

@@ -48,6 +48,8 @@ HM_PAGES_FILE = "site_products_hm_pages.json"
 MS_SOURCE = "https://www.marksandspencer.com.tr/tum-urunler/"
 HM_BASE = "https://www2.hm.com"
 HM_WOMEN_ALL = "/tr_tr/kadin/urune-gore-satin-al/view-all.html"   # = run_new_products.HM_ALL_PRODUCTS_PATH
+HM_MEN_ALL = "/tr_tr/erkek/urune-gore-satin-al/view-all.html"     # = run_new_products.HM_MEN_ALL_PRODUCTS_PATH
+JOB_PATHS = (HM_WOMEN_ALL, HM_MEN_ALL)   # the pages the 03:00 job reads its H&M products from (cached here)
 SOURCES_HM = [HM_WOMEN_ALL,
               "/tr_tr/erkek/urune-gore-satin-al/view-all.html",
               "/tr_tr/kadin/aksesuar/hepsini-incele.html",
@@ -104,9 +106,12 @@ def pages_for_job(repo=None, max_age_hours=FRESH_HOURS, now=None):
     try:
         with open(_path(HM_PAGES_FILE, repo), encoding="utf-8") as f:
             raw = json.load(f)
-        total = int(raw["total"])
-        pages = {(HM_WOMEN_ALL, int(p)): (hits, total) for p, hits in raw["pages"].items()}
-    except (OSError, ValueError, KeyError, TypeError):
+        by_path = raw.get("paths") or {HM_WOMEN_ALL: raw}   # before 2026-12-15 16:00: the women's pages only
+        pages = {}
+        for path, d in by_path.items():
+            total = int(d["total"])
+            pages.update({(path, int(p)): (hits, total) for p, hits in d["pages"].items()})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}, None
     return pages, data.get("built_at")
 
@@ -170,7 +175,7 @@ def ms_products(cards):
     import site_categories as sc
     out = []
     for c in cards:
-        cat = sc.classify("M&S", c.get("name"))
+        cat = sc.classify("M&S", c.get("name"), url=c.get("url"))
         out.append({"brand": "M&S", "key": c["url"], "article": c.get("article"), "sku": c.get("sku"),
                     "url": c["url"], "name": c.get("name") or "", **cat, "sizes": len(c.get("sizes") or []),
                     "offers": c.get("offers") or 0, "price_try": c.get("price"), "source": MS_SOURCE})
@@ -178,10 +183,10 @@ def ms_products(cards):
 
 
 def read_hm(log=log, paths=SOURCES_HM):
-    """-> (hits {article: (hit, [paths])} in first-seen order, women view-all pages {page: hits}, total pages of
-    it, sources {url: stats})."""
+    """-> (hits {article: (hit, [paths])} in first-seen order, the JOB_PATHS pages {path: {page: hits}}, their
+    total pages {path: n}, sources {url: stats})."""
     from hm_site import HMBrowser, HMBlocked
-    hits, women_pages, women_total, sources = {}, {}, None, {}
+    hits, women_pages, women_total, sources = {}, {}, {}, {}
     with HMBrowser(hidden=True) as hm:
         streak, fresh_used, stop = 0, False, False
         for path in paths:
@@ -217,9 +222,9 @@ def read_hm(log=log, paths=SOURCES_HM):
                     break
                 st["pages_read"] += 1
                 st["total_pages"] = total
-                if path == HM_WOMEN_ALL:
-                    women_pages[page] = page_hits
-                    women_total = total
+                if path in JOB_PATHS:
+                    women_pages.setdefault(path, {})[page] = page_hits
+                    women_total[path] = total
                 for h in page_hits:
                     a = h.get("articleCode")
                     if not a:
@@ -243,14 +248,14 @@ def hm_products(hits):
     import site_categories as sc
     out = []
     for article, (h, paths) in hits.items():
-        rec = hc.summarize_hit(h)
         men = all("/erkek/" in p for p in paths)
+        rec = hc.summarize_hit(h, men=men)
         cat = sc.classify("H&M", rec.get("title"), rec.get("type_id"), men=men)
         out.append({"brand": "H&M", "key": article, "article": article, "sku": None,
                     "url": f"{HM_BASE}/tr_tr/productpage.{article}.html", "name": rec.get("title") or "", **cat,
                     "sizes": len(rec["sizes"]), "offers": sum(1 for s in rec["sizes"] if s["stock"] > 0),
                     "price_try": rec.get("price_try"), "source": HM_BASE + paths[0],
-                    "women_all": HM_WOMEN_ALL in paths, "_rec": rec})
+                    "women_all": HM_WOMEN_ALL in paths, "men_all": HM_MEN_ALL in paths, "_rec": rec})
     return out
 
 
@@ -282,13 +287,15 @@ def hm_candidates(products, all_ids):
     import hm_catalog as hc
     import hm_inventory as hi
     import product_rules as pr
+    import site_categories as sc
     live = set(hi.live_hm_articles()) | pr.live_hm_tokens(all_ids)
     out, skips = [], Counter()
     for p in products:
         rec = p["_rec"]
         p["on_ozon"] = p["article"] in live
         why = hc.skip_reason(rec, live)
-        if not why and not (p["supported"] and p["women_all"]):
+        on_job_page = p["women_all"] if p["department"] == sc.WOMEN else p.get("men_all")
+        if not why and not (p["supported"] and on_job_page):
             why = "not a category the job adds" if p["label"] is None else f"{p['department']} product"
         if why:
             skips[why] += 1
@@ -312,6 +319,7 @@ def table_rows(products, live_by_type):
         r = agg.get(k)
         if r is None:
             r = agg[k] = {"department": k[0], "category": k[1], "brand": k[2], "ozon_type": p["ozon_type"],
+                          "label": p.get("label"),
                           "ozon_type_id": p["ozon_type_id"], "supported": p["supported"], "products": 0,
                           "offers": 0, "offers_in_stock": 0, "not_on_ozon": 0, "live": 0, "live_in_stock": 0,
                           "sources": Counter(), "examples": []}
@@ -347,7 +355,7 @@ def table_rows(products, live_by_type):
     for r in agg.values():
         r = dict(r)
         r["url"] = r.pop("sources").most_common(1)[0][0] if r["sources"] else ""
-        r["key"] = sc.row_key(r["department"], r["brand"], r["category"], r["supported"])
+        r["key"] = sc.row_key(r["department"], r["brand"], r["category"], r["supported"], r.get("label"))
         rows.append(r)
     rows.sort(key=lambda r: (dep.get(r["department"], 99), -r["offers_in_stock"], -r["live"], r["category"],
                              r["brand"]))
@@ -403,14 +411,16 @@ def build(repo=None, log=log):
         hm = hm_products(hits)
         cands, skips = hm_candidates(hm, all_ids)
         w = hm_sources.get(HM_BASE + HM_WOMEN_ALL) or {}
-        if women_pages:
-            _write_json(_path(HM_PAGES_FILE, repo), {"path": HM_WOMEN_ALL, "total": women_total,
-                                                     "read_at": started.isoformat(timespec="seconds"),
-                                                     "pages": {str(k): v for k, v in women_pages.items()}})
+        if women_pages.get(HM_WOMEN_ALL):
+            _write_json(_path(HM_PAGES_FILE, repo), {
+                "read_at": started.isoformat(timespec="seconds"),
+                "paths": {path: {"total": women_total[path], "pages": {str(k): v for k, v in pp.items()}}
+                          for path, pp in women_pages.items()}})
             brands_listing["H&M"] = {"read_at": started.isoformat(timespec="seconds"),
                                      "source": HM_BASE + HM_WOMEN_ALL, "pages_read": w.get("pages_read"),
                                      "total_pages": w.get("total_pages"),
                                      "products_read": sum(1 for p in hm if p["women_all"]),
+                                     "men_products_read": sum(1 for p in hm if p.get("men_all")),
                                      "complete": bool(w.get("complete")), "stopped": w.get("stopped"),
                                      "skips": skips, "minutes": round((time.time() - t0) / 60, 1),
                                      "candidates": cands, "via": "site_products.py"}
@@ -443,6 +453,45 @@ def build(repo=None, log=log):
     return summary
 
 
+def recount(repo=None, log=log):
+    """--recount: after a category rule change, the table AND the job's candidates again from the saved
+    products and the saved H&M pages. Reads no M&S or H&M page; reads Ozon's offer ids (read-only) to leave
+    out what is on Ozon. -> {brand: candidates}."""
+    import product_rules as pr
+    from ozon_client import call
+    rebuild_table(repo)
+    data = load(repo)
+    all_ids = ozon_ids(call, "ALL") + ozon_ids(call, "ARCHIVED")
+    listing, out, new = pr.load_listing(repo or HERE), {}, {}
+    ms = [p for p in data.get("products") or [] if p.get("brand") == "M&S"]
+    if ms and isinstance(listing.get("M&S"), dict):
+        cands, skips = ms_candidates(ms, all_ids)
+        new["M&S"] = dict(listing["M&S"], candidates=cands, skips=skips)
+        out["M&S"] = len(cands)
+    try:
+        with open(_path(HM_PAGES_FILE, repo), encoding="utf-8") as f:
+            saved = json.load(f).get("paths") or {}
+    except (OSError, ValueError):
+        saved = {}
+    hits = {}
+    for path, entry in saved.items():
+        for _page, page_hits in sorted((entry.get("pages") or {}).items(), key=lambda kv: int(kv[0])):
+            for h in page_hits:
+                a = h.get("articleCode")
+                if a:
+                    hits.setdefault(a, (h, []))
+                    if path not in hits[a][1]:
+                        hits[a][1].append(path)
+    if hits and isinstance(listing.get("H&M"), dict):
+        cands, skips = hm_candidates(hm_products(hits), all_ids)
+        new["H&M"] = dict(listing["H&M"], candidates=cands, skips=skips)
+        out["H&M"] = len(cands)
+    if new:
+        pr.save_listing(new, repo or HERE)
+    log(f"Recount: candidates {out}")
+    return out
+
+
 def rebuild_table(repo=None):
     """--table: the table again from the saved products (e.g. after a category rule change); keeps the Ozon
     live numbers of the saved rows. No site or Ozon call."""
@@ -457,7 +506,7 @@ def rebuild_table(repo=None):
     for p in data.get("products") or []:
         type_id = hc.classify(p["name"])[1] if p["brand"] == "H&M" else None
         men = p["brand"] == "H&M" and "/erkek/" in (p.get("source") or "") and not p.get("women_all")
-        p.update(sc.classify(p["brand"], p["name"], type_id, men=men))
+        p.update(sc.classify(p["brand"], p["name"], type_id, men=men, url=p.get("url")))
     data["table"] = table_rows(data.get("products") or [], live)
     _write_json(_path(LIST_FILE, repo), data)
     return len(data["table"])
@@ -510,6 +559,8 @@ def done_line(summary, today=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--table", action="store_true", help="rebuild only the table from the saved list")
+    ap.add_argument("--recount", action="store_true",
+                    help="table and the job's candidates again from the saved list (no M&S / H&M read)")
     ap.add_argument("--repo", default=HERE)
     ap.add_argument("--excel", metavar="PATH", help="write the saved table as an .xlsx (no site / Ozon call)")
     a = ap.parse_args(argv)
@@ -517,6 +568,10 @@ def main(argv=None):
     os.chdir(a.repo)
     if a.excel:
         print(f"Done. {export_excel(a.excel, a.repo)} rows -> {a.excel}")
+        return 0
+    if a.recount:
+        out = recount(a.repo)
+        print(f"Done. Product list recount: {out}")
         return 0
     if a.table:
         n = rebuild_table(a.repo)

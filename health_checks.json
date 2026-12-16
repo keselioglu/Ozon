@@ -62,8 +62,8 @@
   },
   {
    "id": "job-new-products",
-   "name": "New products job (03:00) ran",
-   "why": "New M&S and H&M products get listed every day.",
+   "name": "New products job (00:10) ran",
+   "why": "New M&S and H&M products get listed every day. Since 2026-12-16 the job starts at 00:10 and may run until 08:00.",
    "kind": "scheduled_task",
    "task": "OzonSales_DailyNewProducts"
   },
@@ -94,16 +94,25 @@
    "timeout_s": 60
   },
   {
+   "id": "new-products-day-filled",
+   "name": "New products run created the day's number, H&M not blocked",
+   "why": "2026-12-16: the run created 1,323 of the 1,800 offers the owner set because H&M blocked it after 100 pages and nothing made up for it. Now H&M is read slowly, capped at the owner's H&M max per day, and M&S makes up the rest; this fails when a night ends under 85% of its number or H&M blocks the slow read.",
+   "run": "python health_new_products_fill_check.py",
+   "timeout_s": 60
+  },
+  {
    "id": "job-product-list",
    "name": "Product list (M&S + H&M sites) ran",
    "why": "Owner 2026-12-15: the 03:00 new products job takes its products from the local product list built at 00:15 and the app's New Product Adding table shows it. If the task stops, the job falls back to reading the sites itself (slower) and the table's numbers go stale.",
    "kind": "scheduled_task",
-   "task": "OzonSales_ProductList"
+   "task": "OzonSales_ProductList",
+   "enabled": false,
+   "disabled_reason": "2026-12-16 (owner: start the new products job at 00:10 and read H&M slowly): the task OzonSales_ProductList was removed; the new products job builds the product list itself as its first step (run_new_products.py --product-list). Covered by log-product-list and new-products-all-products."
   },
   {
    "id": "log-product-list",
    "name": "Product list finished cleanly",
-   "why": "No Done line means the site read or the save failed: the new products job and the app work from an old list.",
+   "why": "No Done line means the site read or the save failed: the new products job and the app work from an old list. Since 2026-12-16 the list is the first step of the 00:10 new products job (same log file).",
    "kind": "log",
    "glob": "product_list_{date}.log",
    "must_match": [
@@ -113,7 +122,7 @@
    "must_not_match": [
     "Traceback \\(most recent call last\\)"
    ],
-   "task": "OzonSales_ProductList"
+   "task": "OzonSales_DailyNewProducts"
   },
   {
    "id": "job-price",

@@ -22,7 +22,7 @@ def test_h_and_m_defaults_are_rolling_72_h_and_m_and_s_stays_nightly():
     assert hm == {"mode": "rolling", "cycle_hours": 72, "overdue_grace_hours": 2, "nightly_at": "02:00",
                   "run_interval_minutes": 30, "listing_pass_hours": 24, "max_product_pages_per_run": 20,
                   "run_max_minutes": 20, "chrome_window": "minimized",
-                  "quiet_hours": {"from": "02:30", "until": "06:00"}}
+                  "quiet_hours": {"from": "00:05", "until": "05:00"}}
     assert pr.DEFAULT_SETTINGS["M&S"]["stock"] == {"mode": "nightly", "cycle_hours": 24, "overdue_grace_hours": 6,
                                                    "nightly_at": "01:00"}
     assert pr.settings_problems(pr.DEFAULT_SETTINGS) == []

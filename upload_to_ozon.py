@@ -25,8 +25,9 @@ from ozon_client import call
 from ozon_mapping import (
     ATTR_BRAND, ATTR_COLOR, ATTR_GENDER, ATTR_SIZE, ATTR_TYPE, BRAND_MARKS_AND_SPENCER_ID,
     CATEGORY_ID_CLOTHING, extract_article_code_from_offer_id, hashtag_attribute, is_socks, log_mapping_decision,
-    map_color_to_ozon, map_size_to_eu, map_size_to_ozon, map_sock_size_to_offer_id_token,
+    map_bra_size_to_ozon, map_color_to_ozon, map_size_to_eu, map_size_to_ozon, map_sock_size_to_offer_id_token,
     map_sock_size_to_ozon, resolve_category_and_type, resolve_gender,
+    TYPE_ID_BRA, TYPE_ID_PANTIES, TYPE_ID_PANTIES_SET, TYPE_ID_SOCKS,
 )
 from ozon_translations import BRAND_PREFIX, COLLECTION_ID, WARRANTY_ID, get_translation
 from variant_aspects import colour_name_attribute, maker_size_attribute
@@ -75,7 +76,7 @@ def pack_count(name):
 # Added 2026-11-26: one underwear-sized package for every type got a padded bomber jacket
 # rejected by Ozon with ML_INCORRECT_VOLUME_WEIGHT ("dimensions or weight differ strongly from
 # similar products"). Folded-garment estimates per type (grams, cm); underwear/socks unchanged.
-from ozon_mapping import (TYPE_ID_BLOUSE, TYPE_ID_DRESS, TYPE_ID_JACKET, TYPE_ID_PAJAMA,  # noqa: E402
+from ozon_mapping import (EXTRA_TYPES, TYPE_ID_BLOUSE, TYPE_ID_DRESS, TYPE_ID_JACKET, TYPE_ID_PAJAMA,  # noqa: E402
                           TYPE_ID_SKIRT, TYPE_ID_SWEATER, TYPE_ID_TANK_TOP, TYPE_ID_TOP,
                           TYPE_ID_TROUSERS, TYPE_ID_TSHIRT)
 TYPE_DIMS = {
@@ -90,6 +91,20 @@ TYPE_DIMS = {
     TYPE_ID_SWEATER: {"weight": 500, "depth": 35, "width": 25, "height": 6},
     TYPE_ID_JACKET: {"weight": 900, "depth": 40, "width": 30, "height": 8},
 }
+# 2026-12-15: the types of ozon_mapping.EXTRA_TYPES, the same kind of folded-garment estimates
+_EXTRA_DIMS = {
+    "Shirt": (250, 30, 25, 3), "Polo": (250, 30, 25, 3), "Shorts": (250, 30, 25, 3), "Jeans": (600, 35, 25, 5),
+    "Leggings": (250, 30, 20, 3), "Blazer": (700, 40, 30, 6), "Cardigan": (450, 35, 25, 6),
+    "Coat": (1300, 45, 35, 10), "Parka": (1300, 45, 35, 12), "Windbreaker": (500, 35, 30, 5),
+    "Down Jacket": (1000, 45, 35, 12), "Waistcoat": (400, 35, 25, 5), "Dungarees": (600, 35, 25, 6),
+    "Jumpsuit": (500, 35, 25, 5), "Hoodie": (550, 35, 30, 7), "Sweatshirt": (450, 35, 30, 6),
+    "Clothing Set": (600, 35, 30, 7), "Nightgown": (250, 30, 25, 3), "Bathrobe": (900, 40, 30, 10),
+    "Underskirt": (200, 30, 25, 3), "Poncho": (500, 35, 30, 6), "Pareo": (150, 25, 20, 2),
+    "Bodysuit": (150, 25, 20, 2), "Swimwear": (150, 25, 20, 3), "Swim Shorts": (200, 25, 20, 3),
+    "Bra": (120, 25, 15, 6), "Tights": (80, 18, 12, 2),
+}
+TYPE_DIMS.update({EXTRA_TYPES[lbl][1]: dict(zip(("weight", "depth", "width", "height"), d))
+                  for lbl, d in _EXTRA_DIMS.items()})
 
 
 def package_dimensions(name):
@@ -127,9 +142,15 @@ def build_ozon_item(row, offer_id_suffix=""):
     # the RU attribute always resolves to "universal" and the offer_id
     # token preserves the raw range instead of a single EU number. See
     # ozon_mapping.map_sock_size_to_ozon/map_sock_size_to_offer_id_token.
+    bra = None
+    if resolve_category_and_type(row.get("name"), False)[1] == TYPE_ID_BRA:
+        bra = map_bra_size_to_ozon(row.get("size_label"))   # 2026-12-15: '75 (UK 34B)' -> RU size and token "75B"
     if is_socks(row.get("name")):
         size_id, ru_size, size_warning = map_sock_size_to_ozon(row.get("size_label"))
         eu_size, eu_size_warning = map_sock_size_to_offer_id_token(row.get("size_label"))
+    elif bra and bra[0]:
+        size_id, ru_size, size_warning = bra
+        eu_size, eu_size_warning = ru_size, None
     else:
         size_id, ru_size, size_warning = map_size_to_ozon(row.get("size_label"))
         eu_size, eu_size_warning = map_size_to_eu(row.get("size_label"))
@@ -216,7 +237,9 @@ def build_ozon_item(row, offer_id_suffix=""):
         attributes.append({"id": ATTR_MATERIAL, "values": [{"dictionary_value_id": translation["material_id"]}]})
     if translation.get("planting_type_id"):
         attributes.append({"id": ATTR_PLANTING_TYPE, "values": [{"dictionary_value_id": translation["planting_type_id"]}]})
-    if category_id == CATEGORY_ID_CLOTHING:
+    if category_id == CATEGORY_ID_CLOTHING or type_id not in (TYPE_ID_PANTIES, TYPE_ID_PANTIES_SET, TYPE_ID_SOCKS):
+        # (2026-12-15: also sent for the newer Underwear-category types -- bra, swimwear, tights, ...; the
+        # first three underwear types stay as they always were.)
         # Required for tank top (93150) / pajama (93176), not present at all
         # in the underwear category's attribute dictionary -- its own
         # dictionary value id equals the type_id itself for both (confirmed

@@ -36,8 +36,12 @@ def test_sizes_letter_numeric_socks():
 def test_classify_and_tights_excluded():
     assert hc.classify("Lastik Örgülü Elbise")[1] == TYPE_ID_DRESS
     assert hc.classify("5'li Paket Çorap")[1] == TYPE_ID_SOCKS
-    assert hc.classify("20 Denye Külotlu Çorap") == (None, None)
-    assert hc.classify("Sütyen")[1] is None
+    assert hc.classify("20 Denye Külotlu Çorap") == (200001517, 93100)   # 2026-12-15: Ozon's Pantyhose type
+    assert hc.classify("Sütyen") == (200001517, 93065)                   # ... and Bra
+    assert hc.classify("Deri Çanta") == (None, None)                     # a bag is not clothing: still skipped
+    assert hc.classify("Takım Elbise") == (None, None)                   # a men's suit is not a dress or a set
+    assert hc.classify("Kapüşonlu Sweatshirt")[1] == 93253               # was listed as a T-Shirt until 12-15
+    assert hc.classify("Jean Şort")[1] == 93272 and hc.classify("Slim Jean")[1] == 93080
     assert hc.classify("Drapeli Tişört Elbise")[1] == TYPE_ID_DRESS  # a t-shirt DRESS is a dress
 
 
@@ -57,7 +61,7 @@ def test_last_garment_word_wins(title, expected):
 
 def test_tights_skipped_for_ms_too():
     from ozon_mapping import resolve_category_and_type
-    assert resolve_category_and_type("3'lü 15 Denye Külotlu Çorap Seti", True) == (None, None)
+    assert resolve_category_and_type("3'lü 15 Denye Külotlu Çorap Seti", True) == (200001517, 93100)
 
 
 def _hit(**kw):
@@ -77,7 +81,7 @@ def test_summarize_and_skip_rules():
     assert hc.skip_reason(rec, set()) is None
     assert hc.skip_reason(rec, {"1375249001"}) == "already on Ozon"
     assert hc.skip_reason(hc.summarize_hit(_hit(productColor={"colorName": "Gri-bej"})), set()) == "colour not mapped"
-    assert hc.skip_reason(hc.summarize_hit(_hit(title="Sütyen")), set()) == "category not mapped"
+    assert hc.skip_reason(hc.summarize_hit(_hit(title="Deri Çanta")), set()) == "category not mapped"
     assert hc.skip_reason(hc.summarize_hit(_hit(sizes=[{"name": "XS", "stock": 0}])), set()) == "no in-stock mappable size"
 
 

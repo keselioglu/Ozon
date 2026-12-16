@@ -31,7 +31,7 @@ from collections import Counter
 from datetime import date as _date, datetime, timezone
 
 from ozon_mapping import (
-    TYPE_ID_BLOUSE, TYPE_ID_DRESS, TYPE_ID_JACKET, TYPE_ID_PAJAMA, TYPE_ID_PANTIES,
+    EXTRA_TYPES, TYPE_ID_BLOUSE, TYPE_ID_DRESS, TYPE_ID_JACKET, TYPE_ID_PAJAMA, TYPE_ID_PANTIES,
     TYPE_ID_PANTIES_SET, TYPE_ID_SKIRT, TYPE_ID_SOCKS, TYPE_ID_SWEATER, TYPE_ID_TANK_TOP,
     TYPE_ID_TOP, TYPE_ID_TROUSERS, TYPE_ID_TSHIRT, extract_article_code_from_offer_id,
     resolve_category_and_type,
@@ -75,6 +75,8 @@ CATEGORY_LABELS = {
     TYPE_ID_DRESS: "Dress",
     TYPE_ID_TOP: "Top",
 }
+# 2026-12-15: the other adult clothing types the job can build (ozon_mapping.EXTRA_TYPES)
+CATEGORY_LABELS.update({tid: lbl for lbl, (_cat, tid) in EXTRA_TYPES.items()})
 
 HM_RE = re.compile(r"^(HM\d?-|\d-HM-)")
 

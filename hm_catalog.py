@@ -23,9 +23,10 @@ import re
 
 import content_facts
 from ozon_mapping import (
-    ATTR_BRAND, ATTR_COLOR, ATTR_GENDER, ATTR_SIZE, ATTR_TYPE, CATEGORY_ID_CLOTHING, GENDER_FEMALE_ID,
-    LETTER_TO_RU_SIZE, RU_SIZE_UNIVERSAL_ID, TYPE_ID_SOCKS, _load_color_dict, _load_size_dict,
-    hashtag_attribute, resolve_category_and_type,
+    ATTR_BRAND, ATTR_COLOR, ATTR_GENDER, ATTR_SIZE, ATTR_TYPE, BRA_SIZE_RE, CATEGORY_ID_CLOTHING, GENDER_FEMALE_ID,
+    GENDER_MALE_ID, LETTER_TO_RU_SIZE, ONE_SIZE_TYPE_IDS, RU_SIZE_UNIVERSAL_ID, TYPE_ID_BRA, TYPE_ID_PANTIES,
+    TYPE_ID_PANTIES_SET, TYPE_ID_SOCKS, _load_color_dict, _load_size_dict, hashtag_attribute, load_size_dict_for,
+    resolve_category_and_type,
 )
 from stock_urgency import STOCK_CAP
 from variant_aspects import colour_name_attribute, maker_size_attribute
@@ -83,16 +84,26 @@ def hm_color(color_name):
     return HM_COLORS.get(" ".join(words)) if words else None
 
 
-def ru_size(size_name, is_socks=False):
-    """-> (ozon size dictionary id, ru size str, offer_id token) or (None, None, None)."""
+def ru_size(size_name, is_socks=False, men=False, type_id=None):
+    """-> (ozon size dictionary id, ru size str, offer_id token) or (None, None, None).
+    men (2026-12-15): the same letter table and EU + 6 rule (the old hand-added men's offers on Ozon -- MARK-,
+    MARKS-, HM1-, SML-, LEVIS-, PULL-, GANT- -- use M = 46 and L-48EU = 54), but a plain number under 44 is a
+    waist size (trousers "32") and is skipped, never guessed.
+    type_id (2026-12-15): a bra's cup size ("75B", the EU size H&M shows) is a value of the Bra type's own size
+    list, taken as written; a one-size poncho / pareo ("ONESIZE") is "universal"."""
     name = (size_name or "").strip().upper().replace(" ", "")
     sizes = _load_size_dict()
     if is_socks:
         token = re.sub(r"[^0-9A-Z]", "", name)
         return (RU_SIZE_UNIVERSAL_ID, "universal", token) if token else (None, None, None)
+    if type_id == TYPE_ID_BRA and BRA_SIZE_RE.match(name):
+        vid = load_size_dict_for(TYPE_ID_BRA).get(name)
+        return (vid, name, name) if vid else (None, None, None)
+    if type_id in ONE_SIZE_TYPE_IDS and name in ("ONESIZE", "NOSIZE"):
+        return RU_SIZE_UNIVERSAL_ID, "universal", "ONESIZE"
     if name in _LETTERS:
         ru = LETTER_TO_RU_SIZE.get(name)
-    elif name.isdigit() and 32 <= int(name) <= 56 and int(name) % 2 == 0:
+    elif name.isdigit() and (44 if men else 32) <= int(name) <= 56 and int(name) % 2 == 0:
         ru = str(int(name) + 6)
     else:
         return None, None, None
@@ -113,20 +124,22 @@ def offer_id(article, token):
     return f"HM-{article}-{token}"
 
 
-def summarize_hit(hit):
-    """Listing hit -> compact record used by the walk / queue (no Ozon calls except dictionaries)."""
+def summarize_hit(hit, men=False):
+    """Listing hit -> compact record used by the walk / queue (no Ozon calls except dictionaries).
+    men: a product from H&M's men's pages (sizes by ru_size(men=True), record "men": True)."""
     cat, type_id = classify(hit.get("title"))
     color_name = (hit.get("productColor") or {}).get("colorName")
     prices = hit.get("prices") or [{}]
     price = min((p.get("price") for p in prices if isinstance(p.get("price"), (int, float))), default=None)
     sizes = []
     for s in hit.get("sizes") or []:
-        sid, ru, token = ru_size(s.get("name"), is_socks=(type_id == TYPE_ID_SOCKS))
+        sid, ru, token = ru_size(s.get("name"), is_socks=(type_id == TYPE_ID_SOCKS), men=men, type_id=type_id)
         stock = STOCK_BY_CODE.get(s.get("stock"), 0)
         sizes.append({"name": s.get("name"), "token": token, "ru": ru, "size_id": sid, "stock": stock})
     return {"article": hit.get("articleCode"), "title": hit.get("title"), "hm_category": hit.get("category"),
             "color_name": color_name, "ozon_color": hm_color(color_name), "price_try": price,
-            "category_id": cat, "type_id": type_id, "image": hit.get("imageProductSrc"), "sizes": sizes}
+            "category_id": cat, "type_id": type_id, "image": hit.get("imageProductSrc"), "sizes": sizes,
+            "men": bool(men)}
 
 
 def sellable_sizes(rec):
@@ -191,7 +204,8 @@ def build_items(rec, detail, translation, usd_rate, dims):
         attrs = [
             {"id": ATTR_SIZE, "values": [{"dictionary_value_id": s["size_id"]}]},
             {"id": ATTR_COLOR, "values": [{"dictionary_value_id": color_id}]},
-            {"id": ATTR_GENDER, "values": [{"dictionary_value_id": GENDER_FEMALE_ID}]},
+            {"id": ATTR_GENDER, "values": [{"dictionary_value_id": GENDER_MALE_ID if rec.get("men")
+                                            else GENDER_FEMALE_ID}]},
             {"id": ATTR_BRAND, "values": [{"dictionary_value_id": BRAND_HM_ID}]},
             {"id": MERGE_ATTR_ID, "values": [{"value": f"HM-{rec['article'][:7]}"}]},
             {"id": ATTR_CARE, "values": [{"value": translation["care_text"]}]},
@@ -204,7 +218,9 @@ def build_items(rec, detail, translation, usd_rate, dims):
             attrs.append({"id": ATTR_MATERIAL, "values": [{"dictionary_value_id": translation["material_id"]}]})
         if translation.get("planting_type_id"):
             attrs.append({"id": ATTR_PLANTING_TYPE, "values": [{"dictionary_value_id": translation["planting_type_id"]}]})
-        if rec["category_id"] == CATEGORY_ID_CLOTHING:
+        # the first underwear types (panties, sets, socks) never carried attribute 8229; every other type does
+        if rec["category_id"] == CATEGORY_ID_CLOTHING or rec["type_id"] not in (
+                TYPE_ID_PANTIES, TYPE_ID_PANTIES_SET, TYPE_ID_SOCKS):
             attrs.append({"id": ATTR_TYPE, "values": [{"dictionary_value_id": rec["type_id"]}]})
         # Task #223: colour name / maker size are variant aspects -> the H&M text as written.
         attrs += colour_name_attribute(rec.get("color_name")) + maker_size_attribute(s.get("name"))

@@ -28,6 +28,12 @@ def _no_moderation_wait(monkeypatch, tmp_path):
     except Exception:
         return
     monkeypatch.setattr(run_new_products, "REJECT_CHECK_DELAY_S", 0)
+    # owner 2026-12-16: the slow H&M read rests 20-30 s between pages and 20-30 min between groups, and a
+    # run started before the Ozon day waits for it; never in tests (their own tests set these again)
+    monkeypatch.setattr(run_new_products, "HM_PAGE_GAP_S", (0, 0))
+    monkeypatch.setattr(run_new_products, "HM_GROUP_EVERY_S", 0)
+    monkeypatch.setattr(run_new_products, "HM_BLOCK_REST_S", 0)
+    monkeypatch.setattr(run_new_products, "OZON_DAY_LOOKAHEAD_H", 0)
     # run() writes its state files in the cwd; a test once overwrote the real day's status
     # (2026-11-27 19:33: the app showed a "running" job that did not exist)
     for name in ("STATUS_FILE", "HISTORY_FILE", "DRYRUN_FILE", "LOCK_FILE"):

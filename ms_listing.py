@@ -160,6 +160,14 @@ def on_ozon(card, tokens):
     return bool((card.get("article") and card["article"] in tokens) or (card.get("sku") and card["sku"] in tokens))
 
 
+def _label(label_for_name, name, url):
+    """label_for_name(name, url) when it takes the page address (kids are told by it too), else (name)."""
+    try:
+        return label_for_name(name, url)
+    except TypeError:
+        return label_for_name(name)
+
+
 def candidates(cards, tokens, label_for_name):
     """Cards -> (plan candidates in site order, skip counts). A candidate is an M&S product with a
     category we list (label_for_name), not on Ozon in any colour, with an in-stock size. The price
@@ -174,7 +182,7 @@ def candidates(cards, tokens, label_for_name):
         if on_ozon(c, tokens):
             skip("already on Ozon")
             continue
-        label = label_for_name(c["name"]) if c.get("name") else None
+        label = _label(label_for_name, c["name"], c.get("url")) if c.get("name") else None
         if not label:
             skip("category not mapped")
             continue

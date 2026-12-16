@@ -28,9 +28,10 @@ def test_quiet_minutes_parses_and_rejects():
         assert pr.quiet_minutes(bad) is None
 
 
-def test_default_is_02_30_to_06_00_and_bad_settings_are_refused():
-    assert pr.DEFAULT_SETTINGS["H&M"]["stock"]["quiet_hours"] == {"from": "02:30", "until": "06:00"}
-    assert hrs.rolling_settings(pr.settings(path="does-not-exist.json"))["quiet"] == QUIET
+def test_default_is_00_05_to_05_00_and_bad_settings_are_refused():
+    # owner 2026-12-16: the new products job starts at 00:10 and reads H&M slowly until 04:30 (was 02:30-06:00)
+    assert pr.DEFAULT_SETTINGS["H&M"]["stock"]["quiet_hours"] == {"from": "00:05", "until": "05:00"}
+    assert hrs.rolling_settings(pr.settings(path="does-not-exist.json"))["quiet"] == (5, 300)
     cfg = pr.deep_merge(pr.DEFAULT_SETTINGS, {"H&M": {"stock": {"quiet_hours": {"from": "x", "until": "06:00"}}}})
     assert any("quiet_hours" in p for p in pr.settings_problems(cfg))
     off = pr.deep_merge(pr.DEFAULT_SETTINGS, {"H&M": {"stock": {"quiet_hours": None}}})
@@ -76,17 +77,17 @@ def test_a_run_in_the_quiet_hours_is_skipped_without_any_call(tmp_path):
     repo = make_repo(tmp_path)
     env = AtEnv(repo, datetime(2026, 12, 16, 3, 5, 0))
     assert run(repo, env, "--apply") == 0
-    assert env.lines[-1] == ("Done. H&M rolling stock check 2026-12-16 03:05 skipped (quiet hours 02:30-06:00: the "
-                             "03:00 new products job has H&M to itself).")
+    assert env.lines[-1] == ("Done. H&M rolling stock check 2026-12-16 03:05 skipped (quiet hours 00:05-05:00: the "
+                             "new products job has H&M to itself).")
     h = history(repo)[-1]
-    assert h["skipped"].startswith("quiet hours 02:30-06:00") and h["apply"] is True and h["finished_at"]
+    assert h["skipped"].startswith("quiet hours 00:05-05:00") and h["apply"] is True and h["finished_at"]
     assert env.hm.calls == [] and env.pushed == []
     assert checks(repo)["2222222001"]["last_at"] == LAST_GOOD
     assert not (repo / hrs.LOCK_FILE).exists()
 
 
 def test_runs_just_outside_the_quiet_hours_and_a_manual_override_go_ahead(tmp_path):
-    for at, argv in ((datetime(2026, 12, 16, 2, 5), ()), (datetime(2026, 12, 16, 6, 5), ()),
+    for at, argv in ((datetime(2026, 12, 15, 23, 35), ()), (datetime(2026, 12, 16, 5, 5), ()),
                      (datetime(2026, 12, 16, 4, 0), ("--ignore-quiet-hours",))):
         repo = make_repo(tmp_path / at.strftime("%H%M"))
         env = AtEnv(repo, at)

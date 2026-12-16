@@ -19,8 +19,10 @@ use the upload's own cascade. RULES only label the table.
 import re
 
 import daily_plan
+import ozon_mapping
 
 WOMEN, MEN, KIDS = "Women", "Men", "Kids"
+MEN_PREFIX = "Men "   # an H&M men's product of a job category: label "Men T-Shirt" (= run_new_products.MEN_PREFIX)
 DEPARTMENTS = (WOMEN, MEN, KIDS, "Shoes", "Accessories", "Beauty", "Home", "Pets")
 OTHER = "Other (to confirm)"
 KIDS_RE = re.compile(r"çocuk|bebek|\byaş\b|\(\d[^)]*\bay\)|\bay\)|\bkız\b|erkek çocuk|ilk sütyenim|yenidoğan")
@@ -42,7 +44,8 @@ _R = [
     (r"oda spreyi|oda kokusu|kumaş spreyi|diffuser|difüzör|aroma yağ|ortam kokusu|koku yağı|apothecary yağı",
      "Home fragrance", "Aroma Diffuser", 92718, "Home"),
     (r"vazo|saksı|sürahi|demlik|fincan|bardak|süzgeç|kavanoz|kesme tahtası|spatula|şişesi|altlığı|sepet|"
-     r"yapay çiçek|hava bitkisi|sukulent|fırçalığı|servis seti", "Other home", "(to confirm)", None, "Home"),
+     r"yapay çiçek|hava bitkisi|sukulent|fırçalığı|servis seti|yemek takımı|çatal|kaşık", "Other home",
+     "(to confirm)", None, "Home"),
     (r"nevresim", "Bedding set", "Bedding Set", 92603, "Home"),
     (r"çarşaf", "Bed sheet", "Bedsheet", 92612, "Home"),
     (r"yastık kılıfı", "Pillowcase", "Pillowcase", 92606, "Home"),
@@ -88,44 +91,52 @@ _R = [
     (r"kartlık|cüzdan", "Wallet / card holder", "(to confirm)", None, "Accessories"),
     (r"yama\b|aksesuarı", "Other accessory", "(to confirm)", None, "Accessories"),
     # underwear, nightwear, swim
-    (r"külotlu çorab?|denye|\bden\b", "Tights", "(to confirm)", None, None),
+    (r"külotlu çorab?|denye|\bden\b", "Tights", "Pantyhose", 93100, None),
     (r"meme protezi|sütyen desteği|göğüs|bel bandı|vücut bandı|bukle", "Lingerie accessory", "Bra Accessory",
      970669865, None),
     (r"sütyen|bralet|büstiyer|\bbra\b", "Bra", "Bra", 93065, None),
     (r"korse|toparlayıcı|shape\b", "Shapewear", "Corset", 970948371, None),
     (r"içlik|termal", "Thermal underwear", "Thermal Long Sleeve", 970675143, None),
-    (r"jüpon|kombinezon", "Slip / underskirt", "Underskirt", 971107305, None),
-    (r"gecelik", "Nightgown", "Nightgown", 970960142, None),
-    (r"bornoz|sabahlı[kğ]", "Bathrobe", "(to confirm)", None, None),
+    (r"jüpon|kombinezon", "Underskirt", "Underskirt", 971107305, None),
+    (r"geceli[kğ]", "Nightgown", "Nightgown", 970960142, None),
+    (r"bornoz|sabahlı[kğ]", "Bathrobe", "Dressing Gown", 93251, None),
     (r"uyku tulumu", "Baby sleeping bag", "Sleeping Bag", 93529, KIDS),
     (r"önlü[kğ]|zıbın|yenidoğan|bebek seti|müslin", "Baby clothing & sets", "Clothing Set", 93112, KIDS),
     (r"regl külod|külod", "Underwear", "Underwear", None, None),
-    (r"ev giyim altı", "Pajama bottoms", "Pajama", None, None),
-    (r"deniz şortu|swim shorts|mayo şort", "Swim shorts", "Swimming Trunks", 93179, None),
-    (r"mayo|bikini|swimsuit|bottoms|plaj", "Swimwear & beachwear", "Swimwear", 93134, None),
+    (r"ev giyim altı", "Pajama", "Pajama", None, None),
+    (r"deniz şortu|swim shorts|mayo şort|şort mayo", "Swim Shorts", "Swimming Trunks", 93179, None),
+    (r"mayo|bikini|swimsuit|bottoms|plaj", "Swimwear", "Swimwear", 93134, None),
     (r"sarong|pareo", "Pareo", "Pareo", 93168, None),
-    (r"\bbody\b|bodysuit", "Bodysuit", "Bodysuit", 93049, None),
+    # "Body Invisibles Şort", "Body Soft ..." are M&S line names, not bodysuits
+    (r"\bbody\b(?! (invisibles?|soft|sculpt|lace|define|sensor|butter)\b)|bodysuit", "Bodysuit", "Bodysuit",
+     93049, None),
     # clothing
-    (r"eşofman takımı|jarse set|parçalı set|ev giyim seti|\bset\b|takım\b|takımı", "Clothing set",
+    # "Takım Yeleği" / "Takım Pantolonu" is one piece of a suit, not a set
+    (r"eşofman takımı|jarse set|parçalı set|ev giyim seti|\bset\b|takım\b(?! (yeleği|pantolonu|ceketi))|takımı",
+     "Clothing Set",
      "Clothing Set", 93112, None),
     (r"eşofman altı|jogger|sweatpants", "Sweatpants", "Trousers", 93055, None),
     (r"tayt|legging", "Leggings", "Leggings", 93144, None),
-    (r"jean|kot pantolon", "Jeans", "Jeans", 93080, None),
+    # these name real Ozon listings since 2026-12-15 (rule_type), so a garment word later in the name wins:
+    # "Jean Şort" = shorts, "Jean Gömlek" = shirt, "Şişme Yelek" = waistcoat, "Polo Yaka Triko" = sweater
     (r"şort|bermuda|shorts", "Shorts", "Shorts", 93272, None),
-    (r"t[\-‑]?shirt|tişört", "T-Shirt", "T-Shirt", None, None),
-    (r"gömle[kğ]|\bshirt\b|polo", "Shirt", "Shirt", 93209, None),
+    (r"jean(?!.*(gömle|elbise|ete[kğ]|ceket|yele[kğ]|tulum|salopet))|kot pantolon", "Jeans", "Jeans", 93080, None),
+    (r"(?<!swea)t[\-‑]?shirt|tişört", "T-Shirt", "T-Shirt", None, None),
+    (r"\bpolo\b(?! yaka)", "Polo", "Polo", 93194, None),
+    (r"gömle[kğ](?! yaka)|\bshirt\b", "Shirt", "Shirt", 93209, None),
     (r"blazer", "Blazer", "Suit Jacket", 93175, None),
     (r"hırka|cardigan", "Cardigan", "Cardigan", 93092, None),
-    (r"pelerin|panço|poncho", "Poncho / cape", "Poncho", 97151, None),
+    (r"pelerin|panço|poncho", "Poncho", "Poncho", 97151, None),
+    (r"yele[kğ]|vest", "Waistcoat", "Waistcoat", 93086, None),
     (r"trençkot|kaban|coat", "Coat", "Coat", 93186, None),
     (r"parka", "Parka", "Parka Coat", 97010, None),
-    (r"anorak|windbreaker|rüzgarlık|yağmurluk", "Windbreaker / raincoat", "Windbreaker", 93067, None),
-    (r"mont|şişme|kapitone|puffer", "Down / padded jacket", "Down Jacket", 93205, None),
-    (r"yelek|vest", "Waistcoat / vest", "Waistcoat", 93086, None),
+    (r"anorak|windbreaker|rüzgarlı[kğ]|yağmurlu[kğ]", "Windbreaker", "Windbreaker", 93067, None),
+    (r"mont|şişme|kapitone|puffer", "Down Jacket", "Down Jacket", 93205, None),
     (r"salopet", "Dungarees", "Bib & Brace Overall", 970590515, None),
-    (r"tulum|jumpsuit|kayak", "Jumpsuit", "Jumpsuit", 93103, None),
-    (r"hoodie|sweatshirt|polar\b|fleece", "Hoodie / sweatshirt", "Hoodie", 93253, None),
-    (r"süveter|kazak|triko|sweater|jumper", "Sweater", "Sweater", None, None),
+    (r"tulum|jumpsuit", "Jumpsuit", "Jumpsuit", 93103, None),
+    (r"hoodie|kapüşonlu sweatshirt", "Hoodie", "Hoodie", 93253, None),
+    (r"sweatshirt|polar\b|fleece", "Sweatshirt", "Sweatshirt", 93216, None),
+    (r"süveter|kaza[kğ]|triko|sweater|jumper", "Sweater", "Sweater", None, None),
     (r"dress|elbise", "Dress", "Dress", None, None),
     (r"skirt|ete[kğ]", "Skirt", "Skirt", None, None),
     (r"trousers|pantolon|chino", "Trousers", "Trousers", None, None),
@@ -154,38 +165,65 @@ def label_for(brand, name, type_id=None):
         return None
 
 
-def is_kids(name):
-    return bool(KIDS_RE.search((name or "").lower()))
+def rule_type(name):
+    """(description_category_id, type_id) for a name the upload's keyword cascade doesn't know, from the first
+    RULES match -- only when that is an adult clothing kind the job builds (ozon_mapping.TYPE_CATEGORY: the 13
+    cascade types + EXTRA_TYPES); a home / beauty / shoe / accessory match or no match -> (None, None).
+    Called by ozon_mapping.resolve_category_and_type() as its last step (2026-12-15). Never raises."""
+    t = (name or "").lower()
+    for rx, cat, _oz, tid, dep in RULES:
+        if rx.search(t):
+            if dep is not None:
+                return None, None
+            tid = tid if tid is not None else LABEL_TYPE.get(cat)
+            cat_id = ozon_mapping.TYPE_CATEGORY.get(tid)
+            return (cat_id, tid) if cat_id else (None, None)
+    return None, None
 
 
-def classify(brand, name, type_id=None, men=False):
+# M&S page addresses name the department: ".../erkek-cocuk-kirmizi-...gomlek-<sku>/" is a boys' shirt whose name
+# ("Pamuklu Ekose Desenli Gömlek") has no kids word (seen 2026-12-15)
+MS_URL_DEPARTMENTS = (("ev-", "Home"), ("kozmetik-", "Beauty"))
+KIDS_URL_RE = re.compile(r"/(?:erkek-|kiz-)?(?:cocuk|bebek)-|/kiz-cocuk-|/yenidogan-")
+
+
+def is_kids(name, url=None):
+    return bool(KIDS_RE.search((name or "").lower()) or (url and KIDS_URL_RE.search(str(url).lower())))
+
+
+def classify(brand, name, type_id=None, men=False, url=None):
     """-> {department, category, ozon_type, ozon_type_id, label, supported}.
     label: the job's label when the upload's cascade knows the product (any department); supported: a Women
     product with a label -- the only ones the 03:00 job may add. men: an H&M product found only on the men's
     pages. Pure apart from the cascade; never raises."""
     t = (name or "").lower()
-    own = KIDS if is_kids(name) else (MEN if men else WOMEN)
-    label = label_for(brand, name, type_id)
+    own = KIDS if is_kids(name, url) else (MEN if men else WOMEN)
+    # an M&S page address under ev- / kozmetik- is a home / beauty product whatever clothing word its name holds
+    url_dep = next((d for pre, d in MS_URL_DEPARTMENTS if f".com.tr/{pre}" in str(url or "").lower()), None)
+    label = None if url_dep else label_for(brand, name, type_id)
     if label:
+        # H&M men's products of a job category can be added since 2026-12-15 (gender men, men's text); their
+        # label is "Men <label>" so they are planned apart from the women's
+        men_ok = own == MEN and brand == "H&M"
         return {"department": own, "category": label, "ozon_type": label, "ozon_type_id": LABEL_TYPE.get(label),
-                "label": label, "supported": own == WOMEN}
+                "label": MEN_PREFIX + label if men_ok else label, "supported": own == WOMEN or men_ok}
     for rx, cat, oz, tid, dep in RULES:
         if rx.search(t):
             if tid is None and cat in LABEL_TYPE:
                 tid = LABEL_TYPE[cat]
-            return {"department": dep if dep and own != KIDS else own, "category": cat, "ozon_type": oz,
+            return {"department": url_dep or (dep if dep and own != KIDS else own), "category": cat, "ozon_type": oz,
                     "ozon_type_id": tid, "label": None, "supported": False}
-    return {"department": own, "category": OTHER, "ozon_type": "(to confirm)", "ozon_type_id": None,
+    return {"department": url_dep or own, "category": OTHER, "ozon_type": "(to confirm)", "ozon_type_id": None,
             "label": None, "supported": False}
 
 
-def job_label(brand, name, type_id=None, men=False):
+def job_label(brand, name, type_id=None, men=False, url=None):
     """The label the 03:00 job may add the product under, or None (not Women, or a kind it can't build)."""
-    c = classify(brand, name, type_id, men)
+    c = classify(brand, name, type_id, men, url)
     return c["label"] if c["supported"] else None
 
 
-def row_key(department, brand, category, supported=False):
-    """Priority key in new_product_rules.json: "<brand>/<label>" for the job's own categories (unchanged),
-    "<department>/<brand>/<category>" for every other row."""
-    return f"{brand}/{category}" if supported else f"{department}/{brand}/{category}"
+def row_key(department, brand, category, supported=False, label=None):
+    """Priority key in new_product_rules.json: "<brand>/<label>" for the job's own categories (unchanged;
+    "H&M/Men T-Shirt" for a men's one), "<department>/<brand>/<category>" for every other row."""
+    return f"{brand}/{label or category}" if supported else f"{department}/{brand}/{category}"

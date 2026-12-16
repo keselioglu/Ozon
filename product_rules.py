@@ -44,11 +44,24 @@ BRANDS = ("M&S", "H&M")
 
 # Owner's defaults (2026-11-27): what the app shows when no rules were saved yet / the file is broken.
 DEFAULT_DAILY_OFFERS, DEFAULT_MIN_SALE_USD, DEFAULT_MAX_COST_TRY = 500, 15, 8000
+# Owner 2026-12-16 ("add a limit for HM 500 per day"): H&M blocks the job after about 100-140 product pages
+# read quickly, so the job reads H&M slowly and H&M gets at most this many of the day's offers; M&S gets the
+# rest. None (the app's field left empty) = no H&M limit.
+DEFAULT_HM_DAILY_OFFERS = 500
+HM_BRAND = "H&M"
 
 
 def default_rules():
-    return {"version": 1, "daily_offers": DEFAULT_DAILY_OFFERS, "min_sale_usd": DEFAULT_MIN_SALE_USD,
-            "max_cost_try": DEFAULT_MAX_COST_TRY, "priorities": {}}
+    return {"version": 1, "daily_offers": DEFAULT_DAILY_OFFERS, "hm_daily_offers": DEFAULT_HM_DAILY_OFFERS,
+            "min_sale_usd": DEFAULT_MIN_SALE_USD, "max_cost_try": DEFAULT_MAX_COST_TRY, "priorities": {}}
+
+
+def hm_cap(rules):
+    """The day's H&M limit in offers (never above the day's number), or None when there is none."""
+    cap = (rules or {}).get("hm_daily_offers")
+    if cap is None or isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
+        return None
+    return min(cap, max(0, int((rules or {}).get("daily_offers") or 0)))
 
 
 def cat_key(brand, label):
@@ -58,7 +71,46 @@ def cat_key(brand, label):
 def default_level(key):
     """medium for the job's own categories ("<brand>/<label>"); never for the product-list rows the job can't
     add ("<department>/<brand>/<category>", site_categories.row_key, owner 2026-12-15)."""
-    return "never" if str(key).count("/") >= 2 and not str(key).startswith(BRANDS) else DEFAULT_LEVEL
+    key = str(key)
+    if key.startswith(BRANDS):
+        label = key.split("/", 1)[1]
+        # a men's job category ("H&M/Men T-Shirt", 2026-12-15) starts at never: men's items are new on Ozon;
+        # so does a category the job learned on 2026-12-15 (Shirt, Jeans, Bra, ...): the owner switches it on
+        return "never" if label.startswith(MEN_PREFIX) or label in _new_labels() else DEFAULT_LEVEL
+    return "never" if key.count("/") >= 2 else DEFAULT_LEVEL
+
+
+MEN_PREFIX = "Men "   # = site_categories.MEN_PREFIX
+# the product list's category names before 2026-12-15 -> the job label they became
+OLD_CATEGORY_NAMES = {
+    "Swimwear & beachwear": "Swimwear", "Swim shorts": "Swim Shorts", "Down / padded jacket": "Down Jacket",
+    "Clothing set": "Clothing Set", "Waistcoat / vest": "Waistcoat", "Poncho / cape": "Poncho",
+    "Windbreaker / raincoat": "Windbreaker", "Hoodie / sweatshirt": "Hoodie", "Slip / underskirt": "Underskirt",
+}   # "Sweatpants" / "Pajama bottoms" joined Trousers / Pajama: their old priority is dropped, not carried over
+
+
+def _new_labels():
+    try:
+        import ozon_mapping
+        return ozon_mapping.EXTRA_TYPES
+    except Exception:
+        return {}
+
+
+def _migrate_key(key):
+    """A row saved before the job could add its category -> its job key, when the category is one the job
+    builds now: "Men/H&M/T-Shirt" -> "H&M/Men T-Shirt", "Women/M&S/Shirt" -> "M&S/Shirt" (2026-12-15; an old
+    category name through OLD_CATEGORY_NAMES). Any other key unchanged."""
+    parts = str(key).split("/", 2)
+    if len(parts) == 3 and parts[1] in BRANDS and (parts[0] == "Women" or (parts[0], parts[1]) == ("Men", "H&M")):
+        try:
+            import daily_plan
+            label = OLD_CATEGORY_NAMES.get(parts[2], parts[2])
+            if label in daily_plan.CATEGORY_LABELS.values():
+                return f"{parts[1]}/{MEN_PREFIX if parts[0] == 'Men' else ''}{label}"
+        except Exception:
+            pass
+    return key
 
 
 def priority_of_key(rules, key):
@@ -83,6 +135,9 @@ def validate(rules):
     d = rules.get("daily_offers")
     if not isinstance(d, int) or isinstance(d, bool) or not 0 <= d <= MAX_DAILY:
         errs.append(f"daily offers must be a whole number 0-{MAX_DAILY}")
+    h = rules.get("hm_daily_offers")
+    if h is not None and (not isinstance(h, int) or isinstance(h, bool) or not 0 <= h <= MAX_DAILY):
+        errs.append(f"H&M max per day must be a whole number 0-{MAX_DAILY} (or empty = no limit)")
     for k in ("min_sale_usd", "max_cost_try"):
         v = rules.get(k)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
@@ -106,11 +161,11 @@ def load_rules(path=RULES_FILE):
     except (OSError, ValueError):
         return out
     if isinstance(data, dict):
-        for k in ("daily_offers", "min_sale_usd", "max_cost_try"):
+        for k in ("daily_offers", "hm_daily_offers", "min_sale_usd", "max_cost_try"):
             if k in data:
                 out[k] = data[k]
         if isinstance(data.get("priorities"), dict):
-            out["priorities"] = {k: OLD_LEVELS.get(v, v) for k, v in data["priorities"].items()
+            out["priorities"] = {_migrate_key(k): OLD_LEVELS.get(v, v) for k, v in data["priorities"].items()
                                  if OLD_LEVELS.get(v, v) in LEVELS}
         if data.get("updated_at"):
             out["updated_at"] = data["updated_at"]
@@ -126,8 +181,9 @@ def save_rules(rules, path=RULES_FILE):
     errs = validate(rules)
     if errs:
         return None, errs
-    out = {"version": 1, "daily_offers": rules["daily_offers"], "min_sale_usd": rules["min_sale_usd"],
-           "max_cost_try": rules["max_cost_try"],
+    out = {"version": 1, "daily_offers": rules["daily_offers"],
+           "hm_daily_offers": rules.get("hm_daily_offers", DEFAULT_HM_DAILY_OFFERS),
+           "min_sale_usd": rules["min_sale_usd"], "max_cost_try": rules["max_cost_try"],
            "priorities": {k: v for k, v in sorted((rules.get("priorities") or {}).items()) if v != default_level(k)},
            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     d = os.path.dirname(os.path.abspath(path))
@@ -145,7 +201,7 @@ def level(value):
 
 
 def priority_of(rules, brand, label):
-    return level((rules.get("priorities") or {}).get(cat_key(brand, label), DEFAULT_LEVEL))
+    return priority_of_key(rules, cat_key(brand, label))
 
 
 # --- price limits ---------------------------------------------------------------------------
@@ -311,7 +367,16 @@ def build_plan(rules, candidates):
         ok_by_cat[cat].append(c)
     levels = {cat: priority_of(rules, *cat.split("/", 1)) for cat in all_cats}
     available = {cat: sum(p["offers"] for p in ps) for cat, ps in ok_by_cat.items()}
-    alloc = allocate(rules.get("daily_offers") or 0, available, levels)
+    daily = rules.get("daily_offers") or 0
+    alloc = allocate(daily, available, levels)
+    # H&M limit (owner 2026-12-16): H&M's categories share at most the limit (urgent ones first, as always),
+    # M&S's categories share the rest of the day
+    cap = hm_cap(rules)
+    is_hm = lambda cat: cat.split("/", 1)[0] == HM_BRAND   # noqa: E731
+    if cap is not None and sum(n for cat, n in alloc.items() if is_hm(cat)) > cap:
+        hm_alloc = allocate(cap, {c: n for c, n in available.items() if is_hm(c)}, levels)
+        rest = allocate(daily - sum(hm_alloc.values()), {c: n for c, n in available.items() if not is_hm(c)}, levels)
+        alloc = {**hm_alloc, **rest}
     order = sorted(all_cats, key=lambda c: (-WEIGHTS[levels[c]], c))
     picked, used = {}, {}
     for cat in order:
@@ -324,17 +389,22 @@ def build_plan(rules, candidates):
                 room -= p["offers"]
         picked[cat], used[cat] = got, alloc.get(cat, 0) - room
     # whole products leave gaps -> fill the day's number from the next products, best priority first
-    gap = (rules.get("daily_offers") or 0) - sum(used.values())
+    gap = daily - sum(used.values())
+    hm_room = None if cap is None else cap - sum(n for cat, n in used.items() if is_hm(cat))
     for cat in order:
         if gap <= 0 or WEIGHTS[levels[cat]] == 0:
             continue
         for p in ok_by_cat[cat]:
             if gap <= 0:
                 break
+            if is_hm(cat) and hm_room is not None and p["offers"] > hm_room:
+                continue
             if p not in picked[cat] and p["offers"] <= gap:
                 picked[cat].append(p)
                 used[cat] += p["offers"]
                 gap -= p["offers"]
+                if is_hm(cat) and hm_room is not None:
+                    hm_room -= p["offers"]
     cats = []
     for cat in order:
         b, l = cat.split("/", 1)

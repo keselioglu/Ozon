@@ -28,8 +28,8 @@ import run_new_products as rnp
 from hm_site import HMBlocked, HMError
 from ozon_mapping import TYPE_ID_PANTIES
 
-RUN_LIMIT_LINE = "  H&M: stopping the H&M read, the run is 2h30m old (task time limit 4h); {k} section(s) not read"
-SKIP_LINE = "H&M skipped: the run is already 2h30m old (task time limit 4h)"
+RUN_LIMIT_LINE = "  H&M: stopping the H&M read, the run is 4h20m old (task time limit 7h50m); {k} section(s) not read"
+SKIP_LINE = "H&M skipped: the run is already 4h20m old (task time limit 7h50m)"
 BLOCKED_KEY = "product page blocked (403/429)"
 
 
@@ -82,7 +82,7 @@ def logs(monkeypatch):
                                                                  "price_try": 100})
     monkeypatch.setattr(hm_catalog, "skip_reason", lambda rec, live: None)
     monkeypatch.setattr(hm_catalog, "sellable_sizes", lambda rec: [1])
-    monkeypatch.setattr(rnp, "needed", lambda *a: 1000)     # never covered: only a stop ends the read
+    monkeypatch.setattr(rnp, "hm_goal", lambda *a: 1000 * 1.5)     # never covered: only a stop ends the read
     monkeypatch.setattr(rnp, "price_ok", lambda *a: True)
     out = []
     monkeypatch.setattr(rnp, "log", lambda msg="": out.append(msg))
@@ -98,13 +98,13 @@ def run_hm(hm, labels=("Underwear",), deadline=None):
 # --- constants and helpers ------------------------------------------------------------------------
 
 def test_constants_and_signature():
-    assert rnp.HM_READ_UNTIL_S == 9000
-    assert rnp.hm_limit_text() == "2h30m"
+    assert rnp.HM_READ_UNTIL_S == 15600        # owner 2026-12-16: 00:10 start, H&M read until 04:30
+    assert rnp.hm_limit_text() == "4h20m"
     assert rnp.hm_limit_text(3600 + 5 * 60) == "1h05m"
     assert inspect.signature(rnp.hm_candidates).parameters["deadline"].default is None
     assert inspect.signature(rnp.HMBlockStop).parameters["deadline"].default is None
-    # the #367 limits stay as they are
-    assert rnp.HM_BLOCK_STREAK == 10 and rnp.HM_PART_MAX_MINUTES == 60
+    # #367's streak stays; its cap on the H&M part is 4 h since the slow read (owner 2026-12-16)
+    assert rnp.HM_BLOCK_STREAK == 10 and rnp.HM_PART_MAX_MINUTES == 240
 
 
 def test_hm_sections_in_label_order_each_once(monkeypatch):
@@ -161,7 +161,8 @@ def test_deadline_between_sections_leaves_the_rest_unread(logs, monkeypatch):
     assert not any("s2.html: read up to page" in m for m in logs)
 
 
-def test_the_sixty_minute_cap_still_applies_before_the_run_mark(logs):
+def test_the_sixty_minute_cap_still_applies_before_the_run_mark(logs, monkeypatch):
+    monkeypatch.setattr(rnp, "HM_PART_MAX_MINUTES", 60)   # the cap as #367 set it (240 since the slow read)
     hm = FakeHM(step_s=70)
     _out, report = run_hm(hm, deadline=10 ** 6)
     assert report["hm_stopped"]["reason"] == "time_limit"   # task #367's cap, unchanged
@@ -282,7 +283,7 @@ OLD_KEYS = {"date", "dry_run", "started_at", "state", "ms_found", "hm_found", "c
 
 
 def test_run_skips_hm_past_the_mark_and_exits_0(job, capsys):
-    job["ahead"] = 3 * 3600                       # the M&S part took 3 h
+    job["ahead"] = rnp.HM_READ_UNTIL_S + 60       # the steps before took longer than the H&M mark
     assert rnp.main([]) == 0
     assert job["port_waits"] == [] and job["browsers"] == [] and job["deadline_left"] == []
     assert job["hm_found_arg"] == {}
@@ -295,72 +296,52 @@ def test_run_skips_hm_past_the_mark_and_exits_0(job, capsys):
     assert st["sections_not_read"] == len(rnp.hm_sections(["Underwear"]))
     assert SKIP_LINE in capsys.readouterr().out
     text = job["telegram"][0]
-    assert "\nH&M stopped early: the run reached 2h30m (task limit 4h) - 1 section(s) not read" in text
+    assert "\nH&M stopped early: the run reached 4h20m (task limit 7h50m) - 1 section(s) not read" in text
     with open(rnp.STATUS_FILE, encoding="utf-8") as f:
         assert json.load(f)["hm_stopped"]["reason"] == "run_time_limit"
     assert not os.path.exists(rnp.LOCK_FILE)
 
 
-def test_run_bounds_the_port_and_lock_waits_by_the_time_left(job):
-    job["ahead"] = 7800                           # 2h10m old: 20 min left for H&M
+def test_run_gives_the_slow_read_the_time_left(job):
+    # owner 2026-12-16: H&M is read first and slowly; run() opens no browser itself (SlowHM does, a group at a
+    # time) and hands hm_candidates the time left until the HM_READ_UNTIL_S mark
+    job["ahead"] = rnp.HM_READ_UNTIL_S - 1200     # 20 min left for H&M
     assert rnp.main([]) == 0
-    assert len(job["port_waits"]) == 1 and 1190 <= job["port_waits"][0] <= 1200
-    assert len(job["browsers"]) == 1 and 1190 <= job["browsers"][0] <= 1200
+    assert job["port_waits"] == [] and job["browsers"] == []
     assert 1190 <= job["deadline_left"][0] <= 1200
 
 
-def test_run_normal_waits_and_mark(job):
+def test_run_normal_mark(job):
     assert rnp.main([]) == 0
-    assert job["port_waits"] == [1800]
-    assert job["browsers"] == [hm_chrome_lock.WAIT_S]
+    assert job["port_waits"] == [] and job["browsers"] == []
     assert rnp.HM_READ_UNTIL_S - 10 <= job["deadline_left"][0] <= rnp.HM_READ_UNTIL_S
     line = history()[-1]
     assert line["state"] == "completed" and line["hm_stopped"]["reason"] == "blocked"
+    assert line["hm_slow"] == {"groups": 0, "product_pages": 0}
     text = job["telegram"][0]
     assert "\nH&M stopped early: H&M answered 403 (20 read(s)) - 1 section(s) not read" in text
     assert text.count("H&M stopped early") == 1
 
 
-def test_lock_wait_never_below_60_s(job):
-    job["ahead"] = rnp.HM_READ_UNTIL_S - 10      # 10 s left
-    assert rnp.main([]) == 0
-    assert job["browsers"] == [60]
-
-
-def test_port_wait_that_uses_up_the_time_skips_hm(job, capsys):
-    job["ahead"] = rnp.HM_READ_UNTIL_S - 600     # 10 min left ...
-    job["port_takes"] = 900                       # ... and the port wait takes 15
-    assert rnp.main([]) == 0
-    assert len(job["port_waits"]) == 1 and 590 <= job["port_waits"][0] <= 600
-    assert job["browsers"] == [] and job["deadline_left"] == []
-    line = history()[-1]
-    assert line["hm_stopped"]["reason"] == "run_time_limit" and line["state"] == "completed"
-    assert SKIP_LINE in capsys.readouterr().out
-
-
-def test_busy_port_is_still_an_hm_error_with_its_wait_in_the_message(job, monkeypatch):
-    job["ahead"] = 7800
-    monkeypatch.setattr(rnp, "wait_for_hm_port", lambda max_wait_s=1800: False)
+def test_an_error_in_the_hm_part_is_still_an_hm_error(job, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("H&M Chrome port still busy after 2 min")
+    monkeypatch.setattr(rnp, "hm_candidates", boom)
     assert rnp.main([]) == 0
     line = history()[-1]
-    assert line["hm_error"].startswith("RuntimeError: H&M Chrome port still busy after 20 min")
+    assert line["hm_error"] == "RuntimeError: H&M Chrome port still busy after 2 min"
     assert "hm_stopped" not in line and line["state"] == "completed"
-
-
-def test_busy_port_message_unchanged_on_a_normal_run(job, monkeypatch):
-    monkeypatch.setattr(rnp, "wait_for_hm_port", lambda max_wait_s=1800: False)
-    assert rnp.main([]) == 0
-    assert history()[-1]["hm_error"] == "RuntimeError: H&M Chrome port still busy after 30 min"
 
 
 # --- Telegram text ----------------------------------------------------------------------------------
 
 def test_hm_stopped_text_run_time_limit():
     st = {"reason": "run_time_limit", "blocked_reads": 0, "sections_not_read": 12, "at": "05:30:00"}
-    assert rnp.hm_stopped_text(st) == "\nH&M stopped early: the run reached 2h30m (task limit 4h) - 12 section(s) not read"
+    assert rnp.hm_stopped_text(st) == \
+        "\nH&M stopped early: the run reached 4h20m (task limit 7h50m) - 12 section(s) not read"
     # #367's lines are unchanged
     assert rnp.hm_stopped_text({"reason": "time_limit", "sections_not_read": 2}) == \
-        "\nH&M stopped early: 60 min limit - 2 section(s) not read"
+        "\nH&M stopped early: 240 min limit - 2 section(s) not read"
 
 
 # --- hm_site.HMBrowser(lock_wait_s=...) -----------------------------------------------------------------

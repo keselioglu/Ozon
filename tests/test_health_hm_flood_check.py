@@ -157,7 +157,7 @@ def test_real_blocked_reads_log_lines_are_counted(tmp_path, monkeypatch, capsys,
                                                                  "type_id": TYPE_ID_PANTIES, "price_try": 100})
     monkeypatch.setattr(hm_catalog, "skip_reason", lambda rec, live: None)
     monkeypatch.setattr(hm_catalog, "sellable_sizes", lambda rec: [1])
-    monkeypatch.setattr(rnp, "needed", lambda *a: 1000)
+    monkeypatch.setattr(rnp, "hm_goal", lambda *a: 1000 * 1.5)
     monkeypatch.setattr(rnp, "price_ok", lambda *a: True)
     monkeypatch.setattr(hm_site.time, "sleep", lambda s: None)
     if blocked_kind == "urune-gore":         # 30 sections, each page 1 answering 403

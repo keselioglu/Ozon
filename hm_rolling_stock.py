@@ -8,9 +8,9 @@ Scheduled as OzonSales_HMRollingStock (install_hm_rolling_task.py; pythonw.exe h
 run_hm_rolling_stock.bat [dryrun|apply], every 30 min for 24 h). Dry run by default; --apply pushes.
 
 Each run (settings: product_register DEFAULT_SETTINGS["H&M"]["stock"], optionally product_register_settings.json):
- 0. Quiet hours (owner 2026-12-15, settings quiet_hours, default 02:30-06:00): a run starting then is skipped
-    at once ("skipped (quiet hours 02:30-06:00: ...)", a history line, no lock, no Ozon or H&M call), so the
-    03:00 new-products job has H&M to itself; no run window is planned in them. --ignore-quiet-hours (manual).
+ 0. Quiet hours (owner 2026-12-15, settings quiet_hours, default 00:05-05:00 since 2026-12-16, was 02:30-06:00):
+    a run starting then is skipped at once ("skipped (quiet hours 00:05-05:00: ...)", a history line, no lock,
+    no Ozon or H&M call), so the new-products job (00:10, H&M read slowly until 04:30) has H&M to itself; no run window is planned in them. --ignore-quiet-hours (manual).
  1. Run lock hm_rolling.lock (hm_chrome_lock, no wait): a run still going -> this one is skipped.
  2. Live H&M offers Ozon created (refresh_hm_stock.live_hm_offer_ids, /v3/product/list). The products
     list's H&M rows are synced to them under its lock (product_register.sync_hm_offers: join / leave,
@@ -600,7 +600,7 @@ def run(args, env):
     rec = _history_base(started, args.apply)
     quiet = rolling_settings(pr.settings(env.repo))["quiet"]
     if sched.in_quiet(started, quiet) and not getattr(args, "ignore_quiet_hours", False):
-        return _skip(env, rec, started, f"quiet hours {quiet_text(quiet)}: the 03:00 new products job has H&M "
+        return _skip(env, rec, started, f"quiet hours {quiet_text(quiet)}: the new products job has H&M "
                                         f"to itself")
     lock_path = env.path(LOCK_FILE)
     try:

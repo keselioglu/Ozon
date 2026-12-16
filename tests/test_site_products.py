@@ -55,15 +55,40 @@ def test_men_flag_and_unknown_names():
 def test_new_rows_default_to_never_and_job_rows_to_medium(tmp_path):
     rules = pr.default_rules()
     assert pr.priority_of_key(rules, "M&S/T-Shirt") == "medium"
-    assert pr.priority_of_key(rules, "Women/M&S/Bra") == "never"
-    rules["priorities"] = {"Women/M&S/Bra": "urgent", "Kids/M&S/T-Shirt": "never", "M&S/T-Shirt": "medium",
+    assert pr.priority_of_key(rules, "Shoes/M&S/Boots") == "never"
+    rules["priorities"] = {"Shoes/M&S/Boots": "urgent", "Kids/M&S/T-Shirt": "never", "M&S/T-Shirt": "medium",
                            "H&M/Pajama": "never"}
     saved, errs = pr.save_rules(rules, str(tmp_path / "r.json"))
     assert not errs
-    assert saved["priorities"] == {"H&M/Pajama": "never", "Women/M&S/Bra": "urgent"}
+    assert saved["priorities"] == {"H&M/Pajama": "never", "Shoes/M&S/Boots": "urgent"}
     back = pr.load_rules(str(tmp_path / "r.json"))
-    assert pr.priority_of_key(back, "Women/M&S/Bra") == "urgent"
+    assert pr.priority_of_key(back, "Shoes/M&S/Boots") == "urgent"
     assert pr.priority_of(back, "H&M", "Pajama") == "never"
+
+
+def test_categories_the_job_learned_start_at_never_and_old_keys_move(tmp_path):
+    import json
+    rules = pr.default_rules()
+    assert pr.priority_of(rules, "M&S", "Shirt") == "never" and pr.priority_of(rules, "H&M", "Men Jeans") == "never"
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(dict(rules, priorities={
+        "Women/M&S/Shirt": "medium", "Women/H&M/Swimwear & beachwear": "urgent", "Men/H&M/Shorts": "medium",
+        "Kids/M&S/Shirt": "urgent"})), encoding="utf-8")
+    back = pr.load_rules(str(path))
+    assert back["priorities"] == {"M&S/Shirt": "medium", "H&M/Swimwear": "urgent", "H&M/Men Shorts": "medium",
+                                  "Kids/M&S/Shirt": "urgent"}
+    saved, errs = pr.save_rules(back, str(path))
+    assert not errs and saved["priorities"]["M&S/Shirt"] == "medium"   # medium differs from the default never
+
+
+def test_kids_are_told_by_the_page_address_too():
+    url = "https://www.marksandspencer.com.tr/erkek-cocuk-kirmizi-pamuklu-ekose-desenli-gomlek-10000001971330/"
+    c = sc.classify("M&S", "Pamuklu Ekose Desenli Gömlek", url=url)
+    assert c["department"] == "Kids" and not c["supported"]
+    adult = sc.classify("M&S", "Pamuklu Ekose Desenli Gömlek",
+                        url="https://www.marksandspencer.com.tr/erkek-kirmizi-pamuklu-gomlek-1/")
+    assert adult["department"] == "Women" and adult["label"] == "Shirt" and adult["supported"]
+    assert sc.job_label("M&S", "Pamuklu Gömlek", url=url) is None
 
 
 # --- table -----------------------------------------------------------------------------------------------
@@ -85,7 +110,8 @@ def test_table_rows_counts_live_numbers_and_order():
     assert (t["products"], t["offers"], t["offers_in_stock"], t["live"], t["live_in_stock"]) == (2, 9, 3, 100, 40)
     assert t["key"] == "M&S/T-Shirt" and t["supported"] and t["url"] == sp.MS_SOURCE
     assert by[("Kids", "T-Shirt", "M&S")]["live"] == 0            # live numbers only on the Women row
-    assert by[("Women", "Bra", "M&S")]["key"] == "Women/M&S/Bra"
+    assert by[("Women", "Bra", "M&S")]["key"] == "M&S/Bra" and by[("Women", "Bra", "M&S")]["supported"]
+    assert by[("Shoes", "Boots", "M&S")]["key"] == "Shoes/M&S/Boots"
     assert by[("Women", "Swimwear", "M&S")]["live"] == 7          # on Ozon only (no product on the site)
     assert not any(r["brand"] == "Other" for r in rows)
     deps = [r["department"] for r in rows]
@@ -98,7 +124,7 @@ def test_ms_candidates_leave_out_kids_unsupported_on_ozon_and_sold_out(monkeypat
     prods = [dict(_p("M&S", "Pamuklu T-shirt", 5, 3), url="u1", article="T0", sku="1", price_try=500),
              dict(_p("M&S", "Pamuklu T-shirt", 5, 3), url="u2", article="T1", sku="2", price_try=500),
              dict(_p("M&S", "Çocuk T-shirt (2-8 Yaş)", 4, 4), url="u3", article="T3", sku="3", price_try=1),
-             dict(_p("M&S", "Dantelli Sütyen", 4, 4), url="u4", article="T4", sku="4", price_try=1),
+             dict(_p("M&S", "Deri Çizme", 4, 4), url="u4", article="T4", sku="4", price_try=1),
              dict(_p("M&S", "Pamuklu T-shirt", 5, 0), url="u5", article="T5", sku="5", price_try=1)]
     cands, skips = sp.ms_candidates(prods, ["x"])
     assert [c["url"] for c in cands] == ["u1"] and cands[0]["label"] == "T-Shirt" and cands[0]["offers"] == 3

@@ -38,7 +38,7 @@ def _setup(monkeypatch):
                                                                  "price_try": 100})
     monkeypatch.setattr(hm_catalog, "skip_reason", lambda rec, live: None)
     monkeypatch.setattr(hm_catalog, "sellable_sizes", lambda rec: [1])
-    monkeypatch.setattr(rnp, "needed", lambda *a: 100)
+    monkeypatch.setattr(rnp, "hm_goal", lambda *a: 100 * 1.5)
     monkeypatch.setattr(rnp, "price_ok", lambda *a: True)
     # these tests were written for the per-category sections (before 2026-12-14 every category reads the one
     # view-all section); they test the error handling, so they keep their own sections
@@ -68,7 +68,7 @@ def test_reads_past_page_6_while_short_and_stops_when_covered(monkeypatch):
     monkeypatch.setattr(hm_catalog, "summarize_hit", lambda h: {"article": h["article"], "type_id": TYPE_ID_PANTIES,
                                                                  "price_try": 100, "old": h["old"]})
     monkeypatch.setattr(hm_catalog, "skip_reason", lambda rec, live: "already on Ozon" if rec["old"] else None)
-    monkeypatch.setattr(rnp, "needed", lambda *a: 4)          # goal 4 * OVERSHOOT offers
+    monkeypatch.setattr(rnp, "hm_goal", lambda *a: 4 * 1.5)          # goal 4 * OVERSHOOT offers
     hm = DeepHM()
     report = {"hm_found": {}}
     out = rnp.hm_candidates(["Underwear"], {}, {}, report, hm)

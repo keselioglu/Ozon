@@ -61,11 +61,13 @@ run). ..." for --dry-run); the log-new-products health check needs it (task #370
 import argparse
 import json
 import os
+import random
+import subprocess
 import sys
 import time
 import traceback
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -81,14 +83,25 @@ STATUS_FILE = "new_products_status.json"
 HISTORY_FILE = "new_products_history.jsonl"
 DRYRUN_FILE = "new_products_dryrun.json"
 LOCK_FILE = "new_products.lock"
-LOCK_STALE_S = 6 * 3600    # a lock this old is never a live run (the job's time limit is shorter)
+LOCK_STALE_S = 9 * 3600    # a lock this old is never a live run (the job's time limit, 7h50m, is shorter)
 INTERRUPTED_NOTE = "cut off before it finished (PC restart or process killed); no result recorded"
 OVERSHOOT = 1.5            # look at this many more offers than needed (checks drop some)
 # M&S: was 3.0 while the candidates came from products.csv, where ~170 offers a night were archived on
 # Ozon and failed at build; the all-products candidates leave out archived offers too (2026-12-14)
 MS_OVERSHOOT = 1.5
 MAX_MS_PAGES_PER_LABEL = 400  # product pages fetched per M&S category at most (was 60 with the section walk)
-MS_READ_UNTIL_S = 5400        # M&S product reads end 1h30m after the run started (H&M and the upload follow)
+# Owner 2026-12-16 ("start the job at 00.10 and run till 08:00 and check HM site slowly so it doesnt block"):
+# the task starts at 00:10 with a 7h50m limit. Marks from the run's start: the product list (about 25 min),
+# H&M product pages slowly until HM_READ_UNTIL_S (04:30), then the M&S product pages (they also make up what
+# H&M did not deliver) until MS_READ_UNTIL_S (05:10), building / translating until BUILD_UNTIL_S (06:50), then
+# the upload, which never starts before the new Ozon day (03:00 local = 00:00 UTC, see job_day()).
+MS_READ_UNTIL_S = 18000       # M&S product reads end 5 h after the run started
+BUILD_UNTIL_S = 24000         # no further product is built (translated) 6h40m after the run started
+RUN_LIMIT_TEXT = "7h50m"      # the scheduled task's own limit (00:10 -> 08:00)
+PRODUCT_LIST_MAX_AGE_H = 3    # --product-list: a list built less than this long ago is not read again
+PRODUCT_LIST_TIMEOUT_S = 3600
+OZON_DAY_LOOKAHEAD_H = 3      # a run started in the last 3 h of the UTC day works for the next UTC day
+UPLOAD_NOT_BEFORE_S = 300     # ... and uploads only once that day is 5 minutes old (03:05 local)
 MS_SCAN_MAX_S = 2700          # the M&S all-products read stops after 45 min (normally ~10 min)
 # Listing pages (36 products each) read per H&M section at most; a section stops as soon as the
 # categories it supplies are covered. Was 6, then 25 for the per-category sections; the one view-all
@@ -98,22 +111,37 @@ HM_ALL_PRODUCTS_NAME = "view-all"   # /tr_tr/kadin/urune-gore-satin-al/view-all.
 # Task #367: 2026-12-09 14:54-00:11 and 2026-12-10 from 04:07 the H&M part kept reading while H&M
 # answered 403 (~1,800 / 1,400 products, 3 requests each); the 02:00 H&M stock job was then blocked.
 HM_BLOCK_STREAK = 10        # blocked reads in a row -> one fresh session; again -> stop the H&M part
-HM_PART_MAX_MINUTES = 60    # the H&M part normally takes about 5 minutes
+HM_PART_MAX_MINUTES = 240   # the slow H&M read takes up to ~3h50m (was 60 while it read at full speed)
+# The slow read (SlowHM, owner 2026-12-16). 2026-12-15/16 the job read 100-140 H&M product pages in ~12 min
+# (one every 7 s) and H&M answered 403 from then on; the half-hourly stock job reads up to 20 product pages
+# in a new session every 30 min and read 451 on 2026-12-15 without one block. So: groups of HM_GROUP_PAGES
+# pages, HM_PAGE_GAP_S apart, each group in a new browser / new H&M session, one group every HM_GROUP_EVERY_S
+# (about 45 pages an hour). A 403: the browser is closed and the next group starts HM_BLOCK_REST_S later;
+# HM_BLOCKED_GROUPS_STOP blocked groups in a row end the H&M part for the night.
+HM_GROUP_PAGES = 15
+HM_PAGE_GAP_S = (20, 30)
+HM_GROUP_EVERY_S = 20 * 60
+HM_BLOCK_REST_S = 30 * 60
+HM_BLOCKED_GROUPS_STOP = 3
+HM_OPEN_FAILS_STOP = 3      # the H&M Chrome could not be started this many times in a row -> H&M part ends
+HM_OVERSHOOT = 1.15         # H&M pages are scarce: read 15% over the share (M&S builds the reserve)
 # Task #369: 2026-12-09/10 the H&M part ran 7-10 h and at 07:00 Task Scheduler ended the 03:00 job at its
 # 4 h limit (result 0x41306). All H&M reading (the Chrome port and lock waits too) ends this long after
 # the run started, whatever the M&S part took: 1h30m of the 4 h limit stays for pick / translate /
 # upload / the import and price waits / the reject check.
-HM_READ_UNTIL_S = 9000      # 2h30m
+HM_READ_UNTIL_S = 15600     # 4h20m (was 2h30m with the 03:00 start and the 4 h task limit)
 # Task #372: report["hm_blocked"] when hm_site stopped reading product pages (3 products in a row still 403
 # right after a new session); the Telegram message adds "H&M stopped early: <this>" (task #370)
 HM_PRODUCT_PAGES_BLOCKED = "H&M product pages answered 403 even after a new session - H&M part stopped"
 IMPORT_WAIT_S = 900
 # Every category is read from the one all-products section since 2026-12-14 (owner); before, each had its
 # own sections (elbise, pantolon + jean, ust, ic-camasir, ...).
-HM_SECTIONS_FOR = {lbl: [HM_ALL_PRODUCTS_NAME] for lbl in (
-    "Dress", "Trousers", "Skirt", "Blouse", "Top", "T-Shirt", "Tank Top", "Sweater", "Jacket", "Underwear",
-    "Underwear Set", "Pajama", "Socks")}
+HM_SECTIONS_FOR = {lbl: [HM_ALL_PRODUCTS_NAME] for lbl in daily_plan.CATEGORY_LABELS.values()}
 HM_ALL_PRODUCTS_PATH = f"/tr_tr/kadin/urune-gore-satin-al/{HM_ALL_PRODUCTS_NAME}.html"
+# 2026-12-15 (owner set Men H&M T-Shirt to medium): a men's category is the job label with this prefix
+# ("Men T-Shirt", priority key "H&M/Men T-Shirt", site_categories.MEN_PREFIX), read from the men's view-all page
+HM_MEN_ALL_PRODUCTS_PATH = "/tr_tr/erkek/urune-gore-satin-al/view-all.html"
+MEN_PREFIX = "Men "
 # The H&M all-products pages read by scan_listings() this run: {(path, page): (hits, total_pages)}.
 # hm_candidates() gets them through CachedListing, so no page is read twice.
 _HM_PAGES = {}
@@ -124,6 +152,77 @@ PLACEHOLDER_TRANSLATION = {"name": "Проверка", "description": "Пров�
 
 def log(msg=""):
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+# --- the Ozon day (owner 2026-12-16: the job starts at 00:10 local, before Ozon's day begins) ---
+
+def job_day(now=None):
+    """The Ozon day (UTC date, YYYY-MM-DD) this run creates its offers in. Ozon's daily_create limit and
+    daily_plan's dates follow the UTC day, which starts at 03:00 local time: a run started in the last
+    OZON_DAY_LOOKAHEAD_H hours of a UTC day (00:10 local = 21:10 UTC) reads and builds for the NEXT day and
+    uploads once it has begun (seconds_until_day). Any other start: the current UTC day, as before."""
+    now = now or datetime.now(timezone.utc)
+    return (now + timedelta(hours=OZON_DAY_LOOKAHEAD_H)).strftime("%Y-%m-%d")
+
+
+def seconds_until_day(day, now=None):
+    """Seconds until the upload for Ozon day `day` may start (UPLOAD_NOT_BEFORE_S into that UTC day);
+    0 when it already may, or when `day` can't be read. Never raises."""
+    try:
+        start = datetime.strptime(str(day), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return 0
+    now = now or datetime.now(timezone.utc)
+    return max(0.0, (start + timedelta(seconds=UPLOAD_NOT_BEFORE_S) - now).total_seconds())
+
+
+def trim_to_quota(chosen, quota_left):
+    """(kept, dropped): whole products in their order while their offers fit in quota_left (None = no
+    limit known: all kept). Used when the quota could only be read once the Ozon day had begun."""
+    if quota_left is None:
+        return list(chosen), []
+    kept, dropped, room = [], [], max(0, int(quota_left))
+    for entry in chosen:
+        n = len(entry[2])
+        if n <= room:
+            kept.append(entry)
+            room -= n
+        else:
+            dropped.append(entry)
+    return kept, dropped
+
+
+def refresh_product_list(now=None, run=subprocess.run):
+    """--product-list (the 00:10 task, owner 2026-12-16): build the local product list (site_products.py: the
+    M&S and H&M listing pages, about 25 min) as the job's first step, so it never reads H&M at the same time as
+    a separate product-list task. A list built less than PRODUCT_LIST_MAX_AGE_H ago is kept. Output goes to
+    product_list_<local date>.log with the lines the log-product-list check needs. -> "fresh" | "built" |
+    "failed"; never raises (a failed list only means scan_listings() falls back to an older list or its own read)."""
+    try:
+        import site_products
+        if site_products.listing_is_fresh(max_age_hours=PRODUCT_LIST_MAX_AGE_H):
+            log(f"Product list: built less than {PRODUCT_LIST_MAX_AGE_H} h ago -- not read again")
+            return "fresh"
+    except Exception as e:
+        log(f"  (product list age not known: {type(e).__name__}: {e})")
+    now = now or datetime.now()
+    path = os.path.join(HERE, f"product_list_{now:%Y-%m-%d}.log")
+    log(f"Product list: reading the M&S and H&M listing pages (site_products.py, about 25 min; log "
+        f"{os.path.basename(path)})...")
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"[{now:%d/%m/%Y %H:%M:%S}] Starting product list (first step of the new products job)\n")
+            f.flush()
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            r = run([sys.executable, "-u", os.path.join(HERE, "site_products.py")], cwd=HERE, stdout=f,
+                    stderr=subprocess.STDOUT, timeout=PRODUCT_LIST_TIMEOUT_S, creationflags=flags,
+                    env=dict(os.environ, PYTHONUTF8="1"))
+            f.write(f"[{datetime.now():%d/%m/%Y %H:%M:%S}] Finished with exit code {r.returncode}\n")
+        log(f"Product list: finished with exit code {r.returncode}")
+        return "built" if r.returncode == 0 else "failed"
+    except Exception as e:   # timeout, the log not writable, python not started
+        log(f"! Product list not built: {type(e).__name__}: {str(e)[:200]}")
+        return "failed"
 
 
 # --- 1. what is left to create today -------------------------------------------------------
@@ -152,8 +251,10 @@ def live_offer_ids_now():
     return ids
 
 
-def targets_for_today(today, test_products=None, test_offers=None):
-    """-> (remaining dict from daily_plan.remaining_today, {(brand, label): offers wanted},
+def targets_for_today(today, test_products=None, test_offers=None, day_started=True):
+    """day_started=False (the Ozon day `today` has not begun yet, a 00:10 start): the quota Ozon shows now is
+    the day before's, so the plan counts on the full daily limit; run() reads the real one before the upload.
+    -> (remaining dict from daily_plan.remaining_today, {(brand, label): offers wanted},
     open_brands) -- open_brands: brands that may take any category (fill_remainder with no
     allocation for them). test_products=N (owner's pre-run tests, 2026-11-26): a REAL run of
     about N whole products under the saved rules -- the day's number becomes the offers of the
@@ -196,7 +297,10 @@ def targets_for_today(today, test_products=None, test_offers=None):
     q_left = None
     if quota:
         dc = quota.get("daily_create", {})
-        q_left = dc.get("limit", 0) - dc.get("usage", 0)
+        q_left = dc.get("limit", 0) - (dc.get("usage", 0) if day_started else 0)
+    if not day_started:
+        log(f"Ozon day {today} has not begun yet (it starts at 00:00 UTC): planning with the full daily "
+            f"limit ({q_left}); the real quota is read before the upload")
     created_total, created_by_cat = daily_plan.created_today(today=today)
     if test_products or test_offers:
         created_total, created_by_cat = 0, {}
@@ -239,6 +343,42 @@ def needed(brand, label, want, remaining):
     reserve share, so spare products exist to complete the target."""
     n = want.get((brand, label)) or remaining["total"]
     return n + daily_plan.reserve_for(n)
+
+
+def hm_goal(label, want, remaining):
+    """Offers to look for in one H&M category: its share x HM_OVERSHOOT. No reserve on top (needed() adds
+    15%): every H&M page is read slowly, and M&S builds the day's reserve."""
+    return (want.get(("H&M", label)) or remaining["total"]) * HM_OVERSHOOT
+
+
+def ms_top_up(want, remaining, report):
+    """Owner 2026-12-16 (2026-12-16 03:00: H&M was blocked after 100 pages and delivered 272 of its 945
+    offers; the day ended at 1,323 of 1,800): what H&M did not find goes to M&S. The H&M shortfall (each H&M
+    category's share minus the offers found) is shared among the M&S categories that still have products
+    beyond their own share, by the owner's priorities (product_rules.allocate). `want` is changed in place;
+    report["ms_top_up"] = {hm_short, added: {label: n}}. Call after the H&M read, before the M&S read.
+    -> offers added. Without the owner's rules (daily_plan.json, tests) nothing changes."""
+    rules = remaining.get("rules")
+    if not rules:
+        return 0
+    import product_rules as pr
+    short = sum(max(0, n - ((report.get("hm_found") or {}).get(l) or {}).get("offers_est", 0))
+                for (b, l), n in want.items() if b == "H&M")
+    if short <= 0:
+        return 0
+    room = {}
+    for (b, l), cands in (remaining.get("cached") or {}).items():
+        if b == "M&S":
+            spare = sum(c.get("offers") or 0 for c in cands) - want.get((b, l), 0)
+            if spare > 0:
+                room[pr.cat_key(b, l)] = spare
+    extra = pr.allocate(short, room, {k: pr.priority_of_key(rules, k) for k in room})
+    added = {k.split("/", 1)[1]: n for k, n in extra.items() if n > 0}
+    for l, n in added.items():
+        want[("M&S", l)] = want.get(("M&S", l), 0) + n
+    report["ms_top_up"] = {"hm_short": short, "added": added}
+    log(f"H&M found {short} offer(s) fewer than its share -> M&S adds {sum(added.values())}: {added or '-'}")
+    return sum(added.values())
 
 
 # --- 2. M&S candidates -----------------------------------------------------------------------
@@ -409,8 +549,8 @@ class HMBlockStop:
 
     def stop_line(self, sections_not_read):
         if self.reason == "run_time_limit":
-            return (f"  H&M: stopping the H&M read, the run is {hm_limit_text()} old (task time limit 4h); "
-                    f"{sections_not_read} section(s) not read")
+            return (f"  H&M: stopping the H&M read, the run is {hm_limit_text()} old (task time limit "
+                    f"{RUN_LIMIT_TEXT}); {sections_not_read} section(s) not read")
         if self.reason == "time_limit":
             return (f"  H&M: the H&M part has run {HM_PART_MAX_MINUTES} min - stopping "
                     f"({sections_not_read} section(s) not read)")
@@ -429,8 +569,11 @@ def hm_sections(labels):
     """The H&M listing sections the labels are read from, in label order, each once."""
     sections = []
     for lbl in labels:
-        for name in HM_SECTIONS_FOR.get(lbl, []):
-            path = f"/tr_tr/kadin/urune-gore-satin-al/{name}.html"
+        if lbl.startswith(MEN_PREFIX):
+            paths = [HM_MEN_ALL_PRODUCTS_PATH] if lbl[len(MEN_PREFIX):] in HM_SECTIONS_FOR else []
+        else:
+            paths = [f"/tr_tr/kadin/urune-gore-satin-al/{name}.html" for name in HM_SECTIONS_FOR.get(lbl, [])]
+        for path in paths:
             if path not in sections:
                 sections.append(path)
     return sections
@@ -439,7 +582,7 @@ def hm_sections(labels):
 def hm_skipped_for_time(report, labels):
     """Task #369: the run is already past its HM_READ_UNTIL_S mark when the H&M part would start (or
     after the Chrome port wait): no H&M read at all. Logs one line and sets report["hm_stopped"]."""
-    log(f"H&M skipped: the run is already {hm_limit_text()} old (task time limit 4h)")
+    log(f"H&M skipped: the run is already {hm_limit_text()} old (task time limit {RUN_LIMIT_TEXT})")
     report["hm_stopped"] = {"reason": "run_time_limit", "blocked_reads": 0,
                             "sections_not_read": len(hm_sections(labels)),
                             "at": datetime.now().strftime("%H:%M:%S")}
@@ -482,15 +625,14 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
     weights = sorted({_weight(remaining, "H&M", lbl) for lbl in labels}, reverse=True)
     passes = [[lbl for lbl in labels if _weight(remaining, "H&M", lbl) == w] for w in weights]
     work = [(n, plabels, path) for n, plabels in enumerate(passes) for path in hm_sections(plabels)]
-    goal = {lbl: needed("H&M", lbl, want, remaining) * OVERSHOOT for lbl in labels}
+    goal = {lbl: hm_goal(lbl, want, remaining) for lbl in labels}
     got = Counter()
     out = defaultdict(list)
     seen = set()       # (pass, article): each article once per pass
     counted = set()    # articles whose skip reason is counted (once, whatever the passes)
     skips = Counter()
     # labels each section can supply: a section is read only while one of them is still short
-    serves = {p: [l for l in labels if p in {f"/tr_tr/kadin/urune-gore-satin-al/{n}.html"
-                                             for n in HM_SECTIONS_FOR.get(l, [])}] for _n, _l, p in work}
+    serves = {p: [l for l in labels if p in hm_sections([l])] for _n, _l, p in work}
     sections_not_read = 0
     pages_blocked = False    # task #372: hm.product_pages_blocked -> no further H&M read
     for i, (pass_no, plabels, path) in enumerate(work):
@@ -516,8 +658,9 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
                 break
             guard.read_ok()
             page += 1
+            men = path == HM_MEN_ALL_PRODUCTS_PATH
             for h in hits:
-                rec = hc.summarize_hit(h)
+                rec = hc.summarize_hit(h, men=True) if men else hc.summarize_hit(h)
                 if (pass_no, rec["article"]) in seen:
                     continue
                 seen.add((pass_no, rec["article"]))
@@ -525,6 +668,8 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
                 if not why and not price_ok(rec.get("price_try"), remaining):
                     why = "outside the price limits"
                 label = daily_plan.category_label_for_type(rec["type_id"]) if not why else None
+                if label and men:
+                    label = MEN_PREFIX + label
                 if why or label not in goal:
                     if rec["article"] not in counted:
                         counted.add(rec["article"])
@@ -553,7 +698,10 @@ def hm_candidates(labels, want, remaining, report, hm, clock=time.monotonic, dea
                         log(f"  ! H&M product pages blocked (403): H&M part stopped, {n} product(s) found "
                             f"before the block")
                         skips["product pages blocked (403)"] += 1
-                        report["hm_blocked"] = HM_PRODUCT_PAGES_BLOCKED
+                        # SlowHM says why it stopped (3 blocked groups, or the H&M Chrome would not start)
+                        why_stopped = getattr(hm, "stop_text", None)
+                        report["hm_blocked"] = why_stopped if isinstance(why_stopped, str) and why_stopped \
+                            else HM_PRODUCT_PAGES_BLOCKED
                         break
                 else:
                     guard.read_ok()   # a page, or 404/gone (None)
@@ -606,6 +754,153 @@ class CachedListing:
         return getattr(self._hm, name)
 
 
+def open_hm_browser():
+    """The H&M Chrome (not entered yet: SlowHM enters and exits it) for one group of the slow read, opened the
+    way the half-hourly stock job opens it: minimized,
+    a new H&M session (cookies cleared), no session renewals or 403 retries of its own (SlowHM rests instead)."""
+    from hm_site import HMBrowser
+    if not wait_for_hm_port(max_wait_s=120):
+        raise RuntimeError("H&M Chrome port still busy after 2 min")
+    return HMBrowser(lock_wait_s=120, log=log, hidden=True, fresh_start=True, renew=False)
+
+
+class SlowHM:
+    """The H&M browser of the slow read (owner 2026-12-16: "check HM site slowly so it doesnt block").
+    hm_candidates() uses it like an HMBrowser. listing() answers from the pages the product list read
+    (`pages`, {(path, page): (hits, total)}); a page not in there is read through the browser. product():
+    HM_GROUP_PAGES pages a group, HM_PAGE_GAP_S seconds apart; after a group the browser is closed (the H&M
+    Chrome lock released) and the next group starts HM_GROUP_EVERY_S after this one started, in a new browser
+    and H&M session. A read H&M refuses (HMBlocked) or a blocked home page ends the group: the next one starts
+    HM_BLOCK_REST_S later, and after HM_BLOCKED_GROUPS_STOP such groups in a row `product_pages_blocked` is set
+    (hm_candidates then ends the H&M part; `stop_text` says why). The same after HM_OPEN_FAILS_STOP failed
+    browser starts in a row. A rest never runs past `deadline` (a clock() value): product() then raises
+    HMError without a request and hm_candidates' own time check ends the read. close() when done.
+    open_browser / clock / sleep / gap are injectable (tests)."""
+
+    def __init__(self, pages=None, open_browser=open_hm_browser, deadline=None, clock=time.monotonic,
+                 sleep=time.sleep, gap=random.uniform, log=None):
+        self._pages = dict(pages or {})
+        self._open_browser, self.deadline = open_browser, deadline
+        self.clock, self.sleep, self.gap = clock, sleep, gap
+        self.log = log or globals()["log"]
+        self._hm = self._ctx = None   # the entered browser and its context manager
+        self._resume_at = None        # clock() value: no group starts before it
+        self._group_started = None
+        self.group_pages = 0
+        self.groups = 0               # browsers opened
+        self.pages_read = 0
+        self.blocked_groups = 0       # in a row
+        self.open_fails = 0           # in a row
+        self.home_state = None
+        self.product_pages_blocked = False
+        self.stop_text = None
+
+    @property
+    def renewals(self):
+        """New H&M sessions after the first one (report hm_reads.session_resets)."""
+        return max(0, self.groups - 1)
+
+    def fresh_session(self, log=None):
+        """HMBlockStop's fresh session: the slow read rests instead, so this is not a request."""
+        return {"status": None, "title": "", "blocked": False}
+
+    def close(self):
+        ctx, self._hm, self._ctx = self._ctx, None, None
+        if ctx is not None:
+            try:
+                ctx.__exit__(None, None, None)
+            except Exception as e:
+                self.log(f"  H&M: closing the browser failed: {type(e).__name__}: {str(e)[:120]}")
+
+    def _stop(self, text):
+        self.product_pages_blocked = True
+        self.stop_text = text
+        self.log(f"  H&M: {text}")
+
+    def _group_blocked(self, what):
+        from hm_site import HMBlocked
+        self.close()
+        self.blocked_groups += 1
+        if self.blocked_groups >= HM_BLOCKED_GROUPS_STOP:
+            self._stop(f"H&M answered 403 in {self.blocked_groups} groups in a row, each after a rest - "
+                       "H&M part stopped")
+        else:
+            self._resume_at = self.clock() + HM_BLOCK_REST_S
+            self.log(f"  H&M: {what} - resting {HM_BLOCK_REST_S // 60} min before the next group "
+                     f"(blocked group {self.blocked_groups} of {HM_BLOCKED_GROUPS_STOP})")
+        return HMBlocked(f"H&M blocked ({what})", 403)
+
+    def _rest(self):
+        """Wait for the next group's start; HMError when it lies past the deadline (no request then)."""
+        from hm_site import HMError
+        if self._resume_at is None:
+            return
+        wait = self._resume_at - self.clock()
+        if wait <= 0:
+            return
+        if self.deadline is not None and self._resume_at >= self.deadline:
+            self.sleep(max(0, self.deadline - self.clock()))
+            raise HMError("the H&M reading time is over (resting until the next group)")
+        self.sleep(wait)
+
+    def _ensure_open(self):
+        from hm_site import HMError
+        if self._hm is not None:
+            return
+        self._rest()
+        try:
+            ctx = self._open_browser()
+            self._hm = ctx.__enter__()
+            self._ctx = ctx
+        except Exception as e:
+            self._hm = self._ctx = None
+            self.open_fails += 1
+            self._resume_at = self.clock() + 300
+            if self.open_fails >= HM_OPEN_FAILS_STOP:
+                self._stop(f"the H&M Chrome could not be started {self.open_fails} times in a row "
+                           f"({type(e).__name__}: {str(e)[:100]}) - H&M part stopped")
+            raise HMError(f"H&M Chrome not started: {type(e).__name__}: {str(e)[:160]}")
+        self.open_fails = 0
+        self.groups += 1
+        self.group_pages = 0
+        self._group_started = self.clock()
+        self.home_state = getattr(self._hm, "home_state", None)
+        if isinstance(self.home_state, dict) and self.home_state.get("blocked"):
+            raise self._group_blocked("the H&M home page is blocked")
+
+    def listing(self, path, page=1):
+        hit = self._pages.get((path, page))
+        if hit is not None:
+            return hit
+        self._ensure_open()
+        self.group_pages += 1
+        return self._hm.listing(path, page)
+
+    def product(self, article):
+        from hm_site import HMBlocked
+        if self.product_pages_blocked:
+            raise HMBlocked("H&M product pages blocked (403) - not read", 403)
+        if self._hm is not None and self.group_pages >= HM_GROUP_PAGES:
+            self.close()
+            started = self.clock() if self._group_started is None else self._group_started
+            self._resume_at = started + HM_GROUP_EVERY_S
+            self.log(f"  H&M: group {self.groups} read ({self.pages_read} product page(s) so far) - next group "
+                     f"in {max(0, round((self._resume_at - self.clock()) / 60))} min, in a new H&M session")
+        if self._hm is None:
+            self._ensure_open()
+        elif self.group_pages:
+            self.sleep(self.gap(*HM_PAGE_GAP_S))
+        self.group_pages += 1
+        self.pages_read += 1
+        try:
+            detail = self._hm.product(article)
+        except HMBlocked as e:
+            self._group_blocked(f"product page answered {getattr(e, 'status', 403)}")
+            raise
+        self.blocked_groups = 0
+        return detail
+
+
 def ozon_offer_ids_incl_archived():
     """Every offer_id on the account, archived ones too (/v3/product/list, read-only): an archived
     offer_id can't be created again ("offer_id already exists on Ozon"), ~170 M&S offers a night until
@@ -645,7 +940,7 @@ def day_has_room(today=None, test=False):
         if created >= total:
             return False
         q = check_quota()
-        if q:
+        if q and not seconds_until_day(today):   # before the day begins the quota shown is the old day's
             dc = q.get("daily_create", {})
             if dc.get("limit", 0) - dc.get("usage", 0) <= 0:
                 return False
@@ -779,7 +1074,7 @@ def scan_listings(report, started, today=None, test=False):
             # nothing read: the last saved M&S entry stays (never replaced by an empty one)
             raise RuntimeError(f"no page read ({st['stopped'] or 'no products on the page'})")
         import site_categories   # kids products are not women's (2026-12-15): left out like an unlisted category
-        cands, skips = ms_listing.candidates(cards, tokens, lambda n: site_categories.job_label("M&S", n))
+        cands, skips = ms_listing.candidates(cards, tokens, lambda n, url=None: site_categories.job_label("M&S", n, url=url))
         brands["M&S"] = dict(st, read_at=now(), source=ms_listing.ALL_PRODUCTS_URL, products_read=len(cards),
                              skips=skips, minutes=round((time.time() - t0) / 60, 1), candidates=cands)
         log(f"M&S all products: {len(cards)} product(s) on {st['pages_read']}/{st['total_pages'] or '?'} page(s) "
@@ -856,7 +1151,7 @@ def ms_items_for(product, translations, dry_run, dup_checks):
     return items, None if items else "no size/colour could be mapped"
 
 
-def translate(brand, article, name, specs_json, dry_run, client_box, report=None):
+def translate(brand, article, name, specs_json, dry_run, client_box, report=None, men=False):
     """The article's translation entry: the one on file, a placeholder in a dry run, else a new one from
     auto_translate (specs_json = the source page's facts, passed through unchanged; task #398: the
     description is 300-480 characters from them), appended to ozon_translations.py and counted in
@@ -869,9 +1164,11 @@ def translate(brand, article, name, specs_json, dry_run, client_box, report=None
     import anthropic
     import auto_translate as at
     client_box.setdefault("c", anthropic.Anthropic())
-    entry, err = at.generate_translation(article, name, specs_json, client=client_box["c"], brand=brand)
+    entry, err = at.generate_translation(article, name, specs_json, client=client_box["c"], brand=brand, **({"men": True} if men else {}))
     if err:
         return None, err
+    if men and "женск" in json.dumps(entry, ensure_ascii=False).lower():
+        return None, "a men's product got women's words (женск...) - skipped"
     at.append_translation_to_file(article, entry)
     PRODUCT_TRANSLATIONS[article] = entry
     note_new_description(report, entry)
@@ -900,17 +1197,23 @@ def note_new_description(report, entry):
         pass
 
 
-def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, report):
+def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, report, deadline=None,
+                   clock=time.monotonic):
     """Whole products, category by category, in priority order, until each category's
     allocation (and the day's total) is covered. Products past a category's allocation are
     built as the reserve (daily_plan.reserve_for, 15% of the day) -- kept separate and used
     only to complete the day's total: first for categories that came up short, later
     (run()) for offers Ozon did not import.
+    deadline (a clock() value; None = remaining["build_deadline"], the run's BUILD_UNTIL_S mark, or none): no
+    further product is built (translated) once it is reached, so the upload starts in time;
+    report["build_stopped"] says so.
     -> (chosen, spares), both lists of (brand, label, items, source)."""
     import hm_catalog as hc
     import upload_to_ozon as u
     import variant_aspects as va
     from upload_to_ozon import find_existing_offer_ids
+    if deadline is None:
+        deadline = remaining.get("build_deadline")
     total_left = remaining["total"]
     reserve_left = daily_plan.reserve_for(remaining.get("plan_total") or remaining["total"])
     per_left = {k: v for k, v in want.items()}
@@ -944,7 +1247,7 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
         else:
             rec, det = p["rec"], p["detail"]
             tr, err = translate("H&M", rec["article"], rec["title"], hc.specs_for_translation(det), dry_run,
-                                client_box, report=report)
+                                client_box, report=report, men=bool(rec.get("men")))
             if not tr:
                 return None, f"translation: {err}"[:80]
             items = hc.build_items(rec, det, tr, u.TRY_TO_USD_RATE, u.package_dimensions(rec["title"]))
@@ -967,9 +1270,20 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
         built_variants.update(va.keys_for(items))
         return (brand, label, items, p.get("url") or p.get("rec", {}).get("article")), None
 
+    def out_of_time():
+        if deadline is None or clock() < deadline:
+            return False
+        if "build_stopped" not in report:
+            report["build_stopped"] = {"reason": "run_time_limit", "at": datetime.now().strftime("%H:%M:%S")}
+            log(f"  ! building stopped: the run is {hm_limit_text(BUILD_UNTIL_S)} old (task time limit "
+                f"{RUN_LIMIT_TEXT}); the upload goes ahead with what is built")
+        return True
+
     for brand, label, products in queues:
         key = (brand, label)
         for i, p in enumerate(products):
+            if out_of_time():
+                break
             cap = per_left.get(key)
             if cap is None and brand not in open_brands:
                 break
@@ -1009,7 +1323,7 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
     # Still short (whole products / sold out / duplicates): keep building the products found in the
     # planned categories, best priority first, until the day's number is reached (+ the reserve).
     for brand, label, p in later:
-        if total_left <= 0 and reserve_left <= 0:
+        if (total_left <= 0 and reserve_left <= 0) or out_of_time():
             break
         entry, why = build(brand, label, p)
         if why:
@@ -1158,9 +1472,12 @@ def telegram(text):
         log(f"Telegram not sent: {e}")
 
 
-def run(dry_run=False, today=None, test_products=None, test_offers=None):
-    today = today or daily_plan.utc_today()
-    started = datetime.now()
+def run(dry_run=False, today=None, test_products=None, test_offers=None, started=None):
+    """started: when the job began (main() passes its own start, before the product list step), so the time
+    marks count from the task's start; None = now."""
+    today = today or job_day()
+    started = started or datetime.now()
+    day_started = not seconds_until_day(today)   # False: a 00:10 start, the Ozon day begins at 03:00 local
     report = {"date": today, "dry_run": dry_run, "started_at": started.isoformat(timespec="seconds"),
               "state": "running", "ms_found": {}, "hm_found": {}, "created": {}, "failed": {}}
     if test_products:
@@ -1172,7 +1489,8 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None):
     # step 0 (2026-12-14): the all-products pages -> new_products_listing.json, the plan's candidates
     _HM_PAGES.clear()
     scan_listings(report, started, today, bool(test_products or test_offers))
-    remaining, want, open_brands = targets_for_today(today, test_products, test_offers)
+    remaining, want, open_brands = targets_for_today(today, test_products, test_offers,
+                                                     **({} if day_started else {"day_started": False}))
     report["plan"] = {"total": remaining["plan_total"], "left": remaining["total"],
                       "created_before": remaining["created_before"], "quota_left": remaining["quota_left"],
                       "allocations": {f"{b}/{l}": n for (b, l), n in want.items()}, "open_brands": sorted(open_brands)}
@@ -1180,14 +1498,11 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None):
         log("Nothing planned / left for today -- done.")
         report["state"] = "nothing_planned"
         return report
-    ms_labels = labels_for("M&S", want, open_brands)
     hm_labels = labels_for("H&M", want, open_brands)
-
-    ms_deadline = time.monotonic() + (started.timestamp() + MS_READ_UNTIL_S - time.time())
-    ms_found = ms_candidates(ms_labels, want, remaining, report, ms_deadline)
     hm_found = {}
-    # Task #369: H&M reading ends HM_READ_UNTIL_S after the run started, so the job ends inside its
-    # 4 h Task Scheduler limit; the port and lock waits come out of the same time.
+    # Owner 2026-12-16: H&M first and slowly (SlowHM), until HM_READ_UNTIL_S after the run started (task #369's
+    # mark, now 4h20m); the M&S product pages are read after it, so they also cover what H&M did not deliver
+    # (ms_top_up) and their prices and stock are fresh at the upload.
     hm_left = started.timestamp() + HM_READ_UNTIL_S - time.time()
     if hm_labels and hm_left <= 0:
         hm_skipped_for_time(report, hm_labels)
@@ -1195,29 +1510,38 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None):
         # step 0's H&M read was stopped (blocked / out of time): no H&M product reads this run
         log(f"H&M skipped: the all-products read stopped ({report['hm_stopped'].get('reason')})")
     elif hm_labels:
+        hm = None
         try:
             # Inside the try (2026-11-30: an ImportError here killed the M&S part of the day too).
-            from hm_site import HMBrowser
+            import hm_site  # noqa: F401  (SlowHM needs it; an import error must not cost the M&S part)
             hm_deadline = time.monotonic() + hm_left     # the same mark on hm_candidates' clock
-            port_wait = max(1, int(min(1800, hm_left)))   # >= 1 s: the port is looked at once
-            if not wait_for_hm_port(max_wait_s=port_wait):
-                raise RuntimeError(f"H&M Chrome port still busy after {max(1, round(port_wait / 60))} min")
-            left = hm_deadline - time.monotonic()
-            if left <= 0:
-                hm_skipped_for_time(report, hm_labels)
-            else:
-                log(f"H&M: categories {hm_labels}")
-                with HMBrowser(lock_wait_s=max(60, int(min(hm_chrome_lock.WAIT_S, left)))) as hm:
-                    if _HM_PAGES:   # the all-products pages read in step 0 are not read again
-                        hm = CachedListing(hm, dict(_HM_PAGES))
-                    hm_found = hm_candidates(hm_labels, want, remaining, report, hm, deadline=hm_deadline)
+            log(f"H&M: categories {hm_labels}; reading slowly ({HM_GROUP_PAGES} product pages a group, one "
+                f"group every {HM_GROUP_EVERY_S // 60} min, until {hm_limit_text()} after the start)")
+            # the all-products pages of step 0 are not read again (SlowHM answers listing() from them)
+            hm = SlowHM(dict(_HM_PAGES), deadline=hm_deadline)
+            hm_found = hm_candidates(hm_labels, want, remaining, report, hm, deadline=hm_deadline)
+            report["hm_slow"] = {"groups": hm.groups, "product_pages": hm.pages_read}
+            log(f"H&M: {hm.pages_read} product page(s) read in {hm.groups} group(s)")
         except Exception as e:
-            # H&M down must not cost the M&S part of the day (the reserve/other categories fill in).
+            # H&M down must not cost the M&S part of the day (M&S makes up for it, ms_top_up).
             log(f"! H&M unavailable, continuing with M&S only: {type(e).__name__}: {str(e)[:200]}")
             report["hm_error"] = f"{type(e).__name__}: {str(e)[:300]}"
             hm_found = {}
+        finally:
+            if hm is not None:
+                hm.close()
+
+    try:
+        ms_top_up(want, remaining, report)
+    except Exception as e:   # the day then keeps its first split; the reserve still fills a little
+        log(f"! M&S top-up not computed: {type(e).__name__}: {str(e)[:200]}")
+    report["plan"]["allocations_final"] = {f"{b}/{l}": n for (b, l), n in want.items()}
+    ms_labels = labels_for("M&S", want, open_brands)
+    ms_deadline = time.monotonic() + (started.timestamp() + MS_READ_UNTIL_S - time.time())
+    ms_found = ms_candidates(ms_labels, want, remaining, report, ms_deadline)
 
     log("Picking whole products and building Ozon items...")
+    remaining["build_deadline"] = time.monotonic() + (started.timestamp() + BUILD_UNTIL_S - time.time())
     chosen, spares = pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, report)
     if test_products and len(chosen) > test_products:
         # test runs: exactly N products (best priority first); the rest stay spare for failed imports
@@ -1241,6 +1565,34 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None):
     if not items:
         report["state"] = "nothing_found"
         return report
+    if not day_started:
+        # a 00:10 start: the offers are for Ozon day `today`; wait for it, then read its real quota
+        wait = seconds_until_day(today)
+        if wait > 0:
+            log(f"Waiting {round(wait / 60)} min for Ozon day {today} to begin before the upload...")
+            time.sleep(wait)
+        try:
+            from upload_to_ozon import check_quota
+            dc = (check_quota() or {}).get("daily_create") or {}
+            q_left = dc["limit"] - dc.get("usage", 0) if "limit" in dc else None
+        except Exception as e:
+            log(f"  (Ozon quota not read before the upload: {type(e).__name__}: {e})")
+            q_left = None
+        report["plan"]["quota_left_at_upload"] = q_left
+        chosen, dropped = trim_to_quota(chosen, q_left)
+        if dropped:
+            n = sum(len(e[2]) for e in dropped)
+            log(f"! Ozon's daily limit leaves room for {q_left} new offer(s): {n} built offer(s) of "
+                f"{len(dropped)} product(s) are not uploaded today")
+            report["over_quota"] = {"offers": n, "products": len(dropped)}
+            items = [it for (_b, _l, its, _s) in chosen for it in its]
+            sel = Counter()
+            for b, l, its, _s in chosen:
+                sel[f"{b}/{l}"] += len(its)
+            report["selected"] = dict(sel)
+            if not items:
+                report["state"] = "nothing_found"
+                return report
 
     def send(entries):
         its = [it for (_b, _l, x, _s) in entries for it in x]
@@ -1545,7 +1897,8 @@ def hm_stopped_text(stopped):
         return ""
     k = stopped.get("sections_not_read", "?")
     if stopped.get("reason") == "run_time_limit":   # task #369
-        return f"\nH&M stopped early: the run reached {hm_limit_text()} (task limit 4h) - {k} section(s) not read"
+        return (f"\nH&M stopped early: the run reached {hm_limit_text()} (task limit {RUN_LIMIT_TEXT}) - {k} "
+                f"section(s) not read")
     if stopped.get("reason") == "time_limit":
         return f"\nH&M stopped early: {HM_PART_MAX_MINUTES} min limit - {k} section(s) not read"
     return (f"\nH&M stopped early: H&M answered 403 ({stopped.get('blocked_reads', '?')} read(s)) - "
@@ -1613,6 +1966,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Add new M&S + H&M products to Ozon (daily plan).")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--date", help="plan date YYYY-MM-DD (UTC) -- for --dry-run checks of a future day")
+    ap.add_argument("--product-list", action="store_true",
+                    help="first build the local product list (site_products.py) when it is older than "
+                         f"{PRODUCT_LIST_MAX_AGE_H} h -- what the scheduled 00:10 task does")
     ap.add_argument("--test", type=int, metavar="N",
                     help="REAL run of about N whole products under the saved rules, ignoring what was "
                          "already created today (owner's pre-run tests)")
@@ -1637,10 +1993,14 @@ def main(argv=None):
         f.write(str(os.getpid()))
     if not a.dry_run:
         note_interrupted_run()
-    report = {"date": a.date or daily_plan.utc_today(), "dry_run": a.dry_run}
+    report = {"date": a.date or job_day(), "dry_run": a.dry_run}
     rc = 0
     try:
-        report = run(dry_run=a.dry_run, today=a.date, test_products=a.test, test_offers=a.test_offers)
+        began = datetime.now()
+        if a.product_list and not a.dry_run:
+            refresh_product_list()
+        report = run(dry_run=a.dry_run, today=a.date, test_products=a.test, test_offers=a.test_offers,
+                     **({"started": began} if a.product_list else {}))
     except Exception as e:
         rc = 1
         report.update(state="failed", error=f"{type(e).__name__}: {e}", traceback=traceback.format_exc()[-3000:])

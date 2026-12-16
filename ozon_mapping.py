@@ -119,6 +119,31 @@ TYPE_ID_JACKET = 93137           # "Jacket" — matches M&S "ceket" (added 2026-
                                  # cases -- plain Jacket chosen as the general-purpose match, same
                                  # reasoning as Dress vs Sundress.
 
+# --- More clothing types (owner 2026-12-15: "all categories priority editable and planned numbers active") ---
+# Read from Ozon on 2026-12-15 (/v1/description-category/tree + /attribute): every type below sits in Clothing
+# (200000933) or Underwear (200001517) and requires exactly the set the first 13 types need (gender 9163,
+# colour 10096, brand 31, RU size 4295 -- not required for Poncho / Pareo --, type 8229). A product name
+# reaches them only when the keyword cascade in resolve_category_and_type() finds nothing: then
+# site_categories.rule_type() (the product list's RULES, first match) names the type.
+# label -> (description_category_id, type_id). The label is the plan / priority category
+# (daily_plan.CATEGORY_LABELS); a new label starts at priority "never" (product_rules.default_level).
+EXTRA_TYPES = {
+    "Shirt": (200000933, 93209), "Polo": (200000933, 93194), "Shorts": (200000933, 93272),
+    "Jeans": (200000933, 93080), "Leggings": (200000933, 93144), "Blazer": (200000933, 93175),
+    "Cardigan": (200000933, 93092), "Coat": (200000933, 93186), "Parka": (200000933, 97010),
+    "Windbreaker": (200000933, 93067), "Down Jacket": (200000933, 93205), "Waistcoat": (200000933, 93086),
+    "Dungarees": (200000933, 970590515), "Jumpsuit": (200000933, 93103), "Hoodie": (200000933, 93253),
+    "Sweatshirt": (200000933, 93216), "Clothing Set": (200000933, 93112), "Nightgown": (200000933, 970960142),
+    "Bathrobe": (200000933, 93251), "Underskirt": (200000933, 971107305), "Poncho": (200000933, 97151),
+    "Pareo": (200000933, 93168), "Bodysuit": (200001517, 93049), "Swimwear": (200001517, 93134),
+    "Swim Shorts": (200001517, 93179), "Bra": (200001517, 93065), "Tights": (200001517, 93100),
+}
+TYPE_ID_BRA = 93065
+# types whose size attribute takes "universal" for a one-size product (H&M "ONESIZE" / "NOSIZE")
+ONE_SIZE_TYPE_IDS = frozenset({97151, 93168})
+# EU bra sizes ("75B") are values of the Bra type's own size dictionary (read 2026-12-15)
+BRA_SIZE_RE = re.compile(r"^(\d{2,3})(AA|BB|DD|[A-J])$")
+
 ATTR_SIZE = 4295
 ATTR_GENDER = 9163
 ATTR_COLOR = 10096
@@ -207,6 +232,33 @@ def _load_size_dict():
     return _size_dict_cache
 
 
+_type_size_dict_cache = {}
+
+
+def load_size_dict_for(type_id):
+    """value -> id of the RU size dictionary as Ozon offers it for one type (the Bra type lists cup sizes the
+    panties' list doesn't). Cached per type; an unknown type or a failed read -> {} (the caller skips)."""
+    if type_id not in _type_size_dict_cache:
+        cat = TYPE_CATEGORY.get(type_id)
+        if not cat:
+            return {}
+        out, last = {}, 0
+        try:
+            while True:
+                resp = call("/v1/description-category/attribute/values", {
+                    "description_category_id": cat, "type_id": type_id, "attribute_id": ATTR_SIZE,
+                    "language": "EN", "limit": 2000, "last_value_id": last})
+                res = resp.get("result", [])
+                out.update({v["value"]: v["id"] for v in res})
+                if not resp.get("has_next") or not res:
+                    break
+                last = res[-1]["id"]
+        except Exception:
+            return {}
+        _type_size_dict_cache[type_id] = out
+    return _type_size_dict_cache[type_id]
+
+
 def _load_color_dict():
     global _color_dict_cache
     if _color_dict_cache is None:
@@ -280,6 +332,24 @@ def map_size_to_ozon(size_label):
         return None, ru_size, f"RU size {ru_size!r} not found in Ozon's live size dictionary"
 
     return value_id, ru_size, None
+
+
+# UK and EU cups read the same only up to D; "DD" is taken as written when Ozon's list has it (75DD, 80DD, ...).
+# E and above differ between the two systems (UK E = EU F), so they are skipped, never guessed.
+_MS_BRA_LABEL_RE = re.compile(r"^\s*(\d{2,3})\s*[A-Z]{0,2}\s*\(UK\s*\d{2}(A|B|C|D|DD)\)")   # "80 D (UK 36D)" too
+
+
+def map_bra_size_to_ozon(size_label):
+    """M&S bra label '75 (UK 34B)' -> (dictionary_value_id, '75B', None): the EU band M&S shows + the cup,
+    a value of the Bra type's own size list. Anything else -> (None, None, warning)."""
+    m = _MS_BRA_LABEL_RE.match(size_label or "")
+    if not m:
+        return None, None, f"Not a band + cup (A-DD) bra size: {size_label!r}"
+    value = m.group(1) + m.group(2)
+    vid = load_size_dict_for(TYPE_ID_BRA).get(value)
+    if not vid:
+        return None, None, f"Bra size {value!r} is not in Ozon's size list"
+    return vid, value, None
 
 
 def is_letter_only_size_label(size_label):
@@ -433,6 +503,13 @@ def map_color_to_ozon(mands_color):
 # actually translate and upload -- the drift was only caught when adding
 # t-shirt support and finding discovery still reported "0 categories
 # checked" for it.
+# type_id -> description_category_id of every type the job builds (the 13 cascade types + EXTRA_TYPES)
+TYPE_CATEGORY = {t: CATEGORY_ID for t in (TYPE_ID_PANTIES, TYPE_ID_PANTIES_SET, TYPE_ID_SOCKS)}
+TYPE_CATEGORY.update({t: CATEGORY_ID_CLOTHING for t in (
+    TYPE_ID_TANK_TOP, TYPE_ID_PAJAMA, TYPE_ID_TSHIRT, TYPE_ID_TOP, TYPE_ID_SWEATER, TYPE_ID_DRESS,
+    TYPE_ID_TROUSERS, TYPE_ID_BLOUSE, TYPE_ID_SKIRT, TYPE_ID_JACKET)})
+TYPE_CATEGORY.update({tid: cat for cat, tid in EXTRA_TYPES.values()})
+
 UNDERWEAR_KEYWORDS = ("kulot", "külot", "tanga", "boxer", "trunk", "brief", "slip", "hipster")
 TANK_TOP_KEYWORDS = ("atlet",)
 PAJAMA_KEYWORDS = ("pijama", "pyjama")
@@ -550,8 +627,9 @@ def resolve_category_and_type(name, is_set_hint):
     unknown required fields."""
     lower = (name or "").lower()
     # Tights ("Külotlu Çorap") are neither panties nor socks -- skipped (added 2026-11-26).
+    # 2026-12-15: they have their own Ozon type (Pantyhose) through the product list's rules.
     if "külotlu" in lower or "kulotlu" in lower:
-        return None, None
+        return _rule_type(name)
     # Pajama pieces ("Pijama Üstü", "Pijama Altı") are pajamas whatever word follows.
     if any(kw in lower for kw in PAJAMA_KEYWORDS):
         return CATEGORY_ID_CLOTHING, TYPE_ID_PAJAMA
@@ -559,7 +637,9 @@ def resolve_category_and_type(name, is_set_hint):
     # Etekli Midi Elbise" = dress, "Etek Ucu Balon Kesimli Ceket" = jacket), so the keyword
     # that occurs last in the name wins. The old fixed-order cascade sent those to
     # Underwear/Skirt/Skirt. Ties (same position) keep the old order below.
-    lower = re.sub(r"sweatshirt", "sweat-shirt_", lower)  # "sweatshirt" is not a t-shirt
+    # "sweatshirt" is not a t-shirt. Until 2026-12-15 this wrote "sweat-shirt_", which still holds "t-shirt",
+    # so every sweatshirt was listed as a T-Shirt; now it reaches the Sweatshirt / Hoodie rule.
+    lower = re.sub(r"sweatshirt", "sweat_shirt_", lower)
     lower = re.sub(r"tak[iı]m\s+elbise", "takim-suit", lower)  # men's suit is not a dress
     lower = lower.replace("bluzon", "bomber-ceket")  # "Bluzon" = bomber jacket, not a blouse
     candidates = [
@@ -582,7 +662,18 @@ def resolve_category_and_type(name, is_set_hint):
     top = list(re.finditer(r"(?<![a-zçğıöşü])(üst|ust)(ü|u)?(?![a-zçğıöşü])", lower))
     if top and top[-1].start() > best_pos:
         best = (CATEGORY_ID_CLOTHING, TYPE_ID_TOP)
+    if best == (None, None) and "takim-suit" not in lower:
+        # 2026-12-15: a kind the cascade doesn't know (shirt, jeans, coat, bra, ...) -> the product list's rules
+        return _rule_type(name)
     return best
+
+
+def _rule_type(name):
+    try:
+        import site_categories   # lazy: site_categories -> daily_plan -> this module
+        return site_categories.rule_type(name)
+    except Exception:
+        return None, None
 
 
 def is_socks(name):

@@ -128,10 +128,11 @@ DEFAULT_SETTINGS = {
     "H&M": {"stock": {"mode": "rolling", "cycle_hours": 72, "overdue_grace_hours": 2, "nightly_at": "02:00",
                       "run_interval_minutes": 30, "listing_pass_hours": 24, "max_product_pages_per_run": 20,
                       "run_max_minutes": 20, "chrome_window": "minimized",
-                      "quiet_hours": {"from": "02:30", "until": "06:00"}}},
+                      "quiet_hours": {"from": "00:05", "until": "05:00"}}},
 }
 # quiet_hours (owner 2026-12-15): the H&M rolling job doesn't run from..until (local time; over midnight
-# when from > until), so the 03:00 new-products job has H&M to itself; null = no quiet hours.
+# when from > until), so the new-products job has H&M to itself; null = no quiet hours. 00:05-05:00 since
+# 2026-12-16 (was 02:30-06:00): the new-products job starts at 00:10 and reads H&M slowly until 04:30.
 # Positive numbers a brand's stock settings may carry (the rolling job's); checked only when present.
 ROLLING_NUMBERS = ("run_interval_minutes", "listing_pass_hours", "run_max_minutes")
 # The H&M rolling job (task #401): its checks' job / scheduled_by, and the live-list source it records in

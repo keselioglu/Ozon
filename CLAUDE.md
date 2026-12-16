@@ -26,11 +26,11 @@ start-when-available, no parallel instance):
 
 | Time | Task | Launcher | What |
 |---|---|---|---|
-| 00:15 | `OzonSales_ProductList` | `hidden_launch.pyw` -> `run_product_list.bat` | `site_products.py` (owner 2026-12-15): the local product list of the M&S all-products page and 6 H&M all-products pages (listing pages only), the job's candidates in `new_products_listing.json` and the app's category table; see "Local product list". Log `product_list_YYYY-MM-DD.log`, last line `Done. Product list <date>: ...` |
+| (00:15, retired 2026-12-16) | `OzonSales_ProductList` | `run_product_list.bat` (manual use only) | **Task removed 2026-12-16**: the local product list (`site_products.py`, see "Local product list") is now the first step of the 00:10 new products job. Log `product_list_YYYY-MM-DD.log`, last line `Done. Product list <date>: ...` |
 | 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock; then writes `ms_stock_last_run.json` and rebuilds the products list (task #400, see "Product list") |
 | 02:00 (retired at go-live, task #401) | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | **Disabled by `python install_hm_rolling_task.py --go-live`** (until then it still runs nightly); now a manual full read. `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture, and (task #397) the H&M page facts for the content job's descriptions in `hm_product_facts.json`, from the pages it already reads (no extra H&M request; log line `H&M product facts saved for N article(s) (M with attributes) -> hm_product_facts.json`); then `product_register.py` rebuilds the products list (task #400; the end line keeps refresh_hm_stock.py's exit code) |
 | every 30 min, 24 h (00:05, 00:35, ...) | `OzonSales_HMRollingStock` | `hidden_launch.pyw` -> `run_hm_rolling_stock.bat [dryrun\|apply]` | `hm_rolling_stock.py` (task #401): H&M stock around the clock, every live H&M product at least once every 72 h, nothing on screen. Each run reads its share of H&M's women's category pages (all of them every 24 h, ~6 pages) and product pages only for products still unseen at their 72 h deadline (max 20 a run, 20 min); pushes 2/1/0 for what it read (no 20% abort), writes H&M cost rows with `at` and the products list's checks. Registered in dry-run mode by `python install_hm_rolling_task.py` (pushes nothing; `--cross-check 3`), with `--apply` after `--go-live`. Log `hm_rolling_stock_YYYY-MM-DD.log`, last line `Done. H&M rolling stock check YYYY-MM-DD HH:MM: due G, via category page S, via product page R, not read N; pushed K offer(s).` (see "H&M stock around the clock") |
-| 03:00 | `OzonSales_DailyNewProducts` | `run_new_products.bat` | `run_new_products.py`: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Each new product's description is 300-480 characters, written from the full source page facts (M&S: description paragraph, detail bullets, composition, care; H&M: description, composition, care, colour, product attributes; task #398, see "New products' descriptions"). Log ends with `Done. New products <date>: ...` (task #370) |
+| 00:10, at most until 08:00 (was 03:00 until 2026-12-16) | `OzonSales_DailyNewProducts` | `hidden_launch.pyw` -> `run_new_products.bat` | `run_new_products.py --product-list` (owner 2026-12-16, see "New products: 00:10 start, slow H&M read, H&M limit"): product list, H&M product pages slowly until 04:30, then M&S (which also makes up what H&M did not deliver), upload after 03:00. Before: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Each new product's description is 300-480 characters, written from the full source page facts (M&S: description paragraph, detail bullets, composition, care; H&M: description, composition, care, colour, product attributes; task #398, see "New products' descriptions"). Log ends with `Done. New products <date>: ...` (task #370) |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply` (ladder + Elastic Boosting campaign price, owner 2026-12-15), `price_verify.py` (every offer read back from Ozon), `archive_pending.py`, `price_management.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 100 --max-minutes 100`, then (task #397) `improve_content_hm.py --only annotation --limit-offers 50 --max-minutes 50` (150 offers a day in all, inside the task's PT3H limit; both parts always run, same log): content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the source page has real facts, written from them (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the source label where they differ. M&S facts: the M&S page; H&M facts: `hm_product_facts.json` from the H&M stock job's product-page reads (the 02:00 job until task #401's go-live, then `hm_rolling_stock.py`; the H&M part never opens H&M). Each part's log ends with `Descriptions (M&S): ...` / `Descriptions (H&M): candidates N offer(s), rewritten M offer(s), ...` then its `Done.` line (see Content rating); photos/video wait for the Yandex media host (MEDIA_S3_*). A part whose brand's batch lowered the rating yesterday pushes nothing (`STOP:`, exit 2); the .bat exits with the first non-zero code of the two and writes one `Finished with exit code N` line |
@@ -456,6 +456,53 @@ Rules shared by the jobs (2026-11-30):
   - Tests: `tests/test_new_products_all_products.py`, `tests/test_health_all_products_check.py`; conftest
     stubs `scan_listings` (the real one is `run_new_products._real_scan_listings`) and points
     `product_rules.LISTING_FILE` at a tmp file.
+- **New products: 00:10 start, slow H&M read, H&M limit** (owner 2026-12-16: "add a limit for HM 500 per day and
+  start the job at 00.10 and run till 08:00 and check HM site slowly so it doesnt block"). 2026-12-16 the 03:00 run
+  created 1,323 of the 1,800 offers set: H&M answered 403 after ~100 product pages read in 12 min (one every 7 s),
+  delivered 272 of its 945, and nothing made up for it (12-15: blocked after 140 pages, 1,581 of 2,000). This
+  replaces the older timings in the bullets below (03:00, 2h30m, 4 h; their stop rules still exist).
+  - **Task**: `OzonSales_DailyNewProducts` daily 00:10, `PT7H50M` (08:00), hidden, `python
+    install_new_products_task.py` (`--dry-run` prints the XML). `run_new_products.bat` runs `run_new_products.py
+    --product-list`. `LOCK_STALE_S` 9 h. `OzonSales_ProductList` (00:15) was deleted.
+  - **Order and marks** (seconds from the start; `main()` passes its own start, before the list step):
+    1. `refresh_product_list()`: `site_products.py` as a subprocess (about 25 min, timeout 60 min) into
+    `product_list_<local date>.log` with the lines `log-product-list` needs; a list built under 3 h ago is kept; a
+    failure only means `scan_listings()` falls back. 2. H&M product pages through `SlowHM` until `HM_READ_UNTIL_S`
+    (15600 = 04:30). 3. `ms_top_up()`. 4. M&S product pages until `MS_READ_UNTIL_S` (18000 = 05:10), fresh
+    prices / stock for the upload. 5. `pick_and_build` until `BUILD_UNTIL_S` (24000 = 06:50,
+    `remaining["build_deadline"]`; then `report["build_stopped"]` and the upload goes ahead with what is built).
+    6. upload, import wait, stock push, reject check.
+  - **The Ozon day**: Ozon's daily_create limit and `daily_plan`'s dates follow the UTC day (03:00 local).
+    `job_day()` = the UTC date 3 h ahead (`OZON_DAY_LOOKAHEAD_H`), so a 00:10 start works for the day that begins
+    at 03:00: `targets_for_today(..., day_started=False)` plans with the full daily limit (the quota shown then is
+    the old day's), the upload waits for `seconds_until_day()` (00:05 UTC = 03:05 local), then the real quota is
+    read and `trim_to_quota()` drops whole products that no longer fit (`plan.quota_left_at_upload`,
+    `over_quota`). A start at any other time behaves as before.
+  - **Slow H&M read** (`SlowHM`, used like an HMBrowser by `hm_candidates`): groups of `HM_GROUP_PAGES` (15)
+    product pages, `HM_PAGE_GAP_S` (20-30 s) apart, a group every `HM_GROUP_EVERY_S` (20 min) = about 45 pages an
+    hour, each group in a new browser and H&M session opened like the half-hourly stock job's
+    (`open_hm_browser()`: hidden, `fresh_start`, `renew=False` = hm_site never renews or retries a 403 itself; that
+    job read 451 product pages on 2026-12-15 without a block). Between groups the browser is closed and the H&M
+    Chrome lock released. A 403 (or a blocked home page) ends the group, the next starts `HM_BLOCK_REST_S` (30
+    min) later; `HM_BLOCKED_GROUPS_STOP` (3) blocked groups in a row end the H&M part (`product_pages_blocked`,
+    `stop_text` -> `report["hm_blocked"]`), so a blocked night sends 3 blocked requests. A rest never runs past
+    the 04:30 mark. Listing pages come from the product list's saved pages. Goal per category = its share x
+    `HM_OVERSHOOT` (1.15, no reserve: M&S builds the reserve). `HM_PART_MAX_MINUTES` is 240. Report
+    `hm_slow {groups, product_pages}`. Never make this read faster to "catch up": a longer window is the safe way.
+  - **H&M limit**: rule `hm_daily_offers` (`new_product_rules.json`, default 500, null = no limit; app field "H&M
+    max per day", empty = no limit). `product_rules.build_plan`: when H&M's categories would get more, they share
+    the limit (urgent first) and M&S's categories share the rest; the gap fill never takes H&M past it.
+  - **M&S makes up for H&M** (`ms_top_up`, after the H&M read): each H&M category's share minus the offers found
+    is shared among the M&S categories with products beyond their own share, by the owner's priorities
+    (`allocate`); `want` grows for them, report `ms_top_up {hm_short, added}` and `plan.allocations_final`.
+  - **H&M stock job quiet hours** are 00:05-05:00 (were 02:30-06:00); the 177 groups planned in 00:05-02:30
+    were re-planned once on 2026-12-16.
+  - A translation answer cut off mid-text or empty is asked for once more with `RETRY_MAX_TOKENS` (3000);
+    14 products were lost to that on 2026-12-16.
+  - **Known limits**: one upload at about 06:30, so a restart during the night costs the whole day (no
+    checkpoint yet); M&S had about 2,100 addable products on 2026-12-16 (about a week at 1,300 offers a night).
+  - Check `new-products-day-filled`. Tests: `tests/test_new_products_slow_run.py`; conftest sets the rests and
+    `OZON_DAY_LOOKAHEAD_H` to 0 for every other test.
 - **A cut-off new-products run is recoverable** (task #350). On 2026-12-09 at 03:59 Windows Update
   restarted the PC during the 03:00 run: no `Done.`, no offers, a dead pid in `new_products.lock`
   that blocked any re-run for 6 h, and `new_products_status.json` stuck on "running". Now
@@ -608,6 +655,28 @@ medium / never, and "make a list of products and keep local so daily job doesnt 
   words; "(to confirm)" = no Ozon type looked up yet). Only **supported** = Women + a job label can be added by the
   03:00 job; everything else is shown so the owner can prioritise what to build next. Kids products are no longer
   candidates (before, "Çocuk T-shirt" counted as a women's T-Shirt).
+- **H&M men** (owner 2026-12-15): an H&M men's product with a job label gets label `Men <label>`, key `H&M/Men <label>`
+  (old `Men/H&M/<cat>` keys are migrated), default **never**; set to urgent/medium and the 03:00 job builds it from the
+  men view-all page with gender 22880 and a men's translation prompt. Sizes: the same table as women (the human-added
+  men's offers on Ozon use M = 46), plain numbers under 44 (waist sizes) skipped. Tests: `tests/test_hm_men.py`.
+- **More clothing types** (owner 2026-12-15: "all categories priority editable and planned numbers active").
+  `ozon_mapping.EXTRA_TYPES` (label -> description category, type): Shirt, Polo, Shorts, Jeans, Leggings, Blazer,
+  Cardigan, Coat, Parka, Windbreaker, Down Jacket, Waistcoat, Dungarees, Jumpsuit, Hoodie, Sweatshirt, Clothing Set,
+  Nightgown, Bathrobe, Underskirt, Poncho, Pareo, Bodysuit, Swimwear, Swim Shorts, Bra, Tights. Read from Ozon that
+  day: each requires only gender / colour / brand / RU size / type (8229 value id = the type_id), like the first 13.
+  `resolve_category_and_type()` asks `site_categories.rule_type(name)` (first `RULES` match, adult clothing only)
+  when its keyword cascade finds nothing, so the M&S build, the H&M build, the labels (`daily_plan.CATEGORY_LABELS`),
+  `TYPE_DIMS` and the translation hint ("other clothing (Shirt)") all follow. Tights are no longer skipped
+  (Pantyhose); a sweatshirt is no longer a T-Shirt ("sweat-shirt_" held "t-shirt"). A new label starts at **never**
+  (`product_rules.default_level`); saved rows move to the job key (`Women/M&S/Shirt` -> `M&S/Shirt`,
+  `OLD_CATEGORY_NAMES`). Sizes: H&M bra cup sizes ("75B") and M&S "75 (UK 34B)" -> the Bra type's own list
+  (`load_size_dict_for`, `map_bra_size_to_ozon`; cups A-DD only, UK E and above skipped, offer_id token "75B");
+  ONESIZE -> universal for Poncho / Pareo; men's jeans waist sizes ("30/32") stay skipped. Kids are also told by
+  the M&S page address (`KIDS_URL_RE`: 904 more products than by name), `ev-` / `kozmetik-` addresses are Home /
+  Beauty. **Not yet addable** (table rows grey, Planned "not yet"): Kids, Shoes (RU shoe size 4298),
+  Accessories, Home (brand attribute 85), Beauty (Ozon requires country, shelf life, composition), Pets,
+  Shapewear, Thermal, Lingerie accessory. M&S men's products still sit in the M&S rows (gender from the URL).
+  `python site_products.py --recount`: table and candidates again from the saved list (Ozon ids only).
 - **Files** (gitignored): `site_products.json` `{version, built_at, finished_at, sources {url: {pages_read,
   total_pages, products, complete, stopped}}, ozon, table [rows], products [one per product]}`,
   `site_products_hm_pages.json` (women view-all pages as read, for the job's `CachedListing`), and the same
@@ -630,9 +699,21 @@ medium / never, and "make a list of products and keep local so daily job doesnt 
   (the saved table plus any missing supported row), fixed order (a priority change doesn't move rows), the URL
   opens the listing page, unsupported rows dimmed with Planned "n/a". Loaded on the worker thread with the
   candidates; rows not drawn keep their saved priority.
+- **Tab texts** (owner 2026-12-15): top right "Next run: Wed 16 Dec 03:00 · in 9 h 13 min" (Task Scheduler's own
+  next run through `task_status`, else the next 03:00; `next_run_at` / `next_run_label`, re-drawn every minute; a
+  disabled task says so in red), "Planned: N offers from M products", then Ozon's daily limit with what is left
+  today and `last_run_text(new_products_status.json)`. The lower title is "Planned for the next run: N offers · M
+  products (H&M a · M&S b)" (`planned_totals_text`). The Planned column shows every plan category (men's too), 0
+  for a switched-on row that gets nothing that day, "not yet" for rows the job can't build.
+- **Table speed** (owner 2026-12-15: "there are some performance issues"): the category table is ONE `ttk.Treeview`
+  (`cat_tree`, style `Cat.Treeview`), not a grid of ~3,500 widgets (tab build 1.1 s -> 0.1 s, data load 20 s -> 0.2 s,
+  filter / search / sort 5-9 s -> under 50 ms). Priority: click the row's Priority cell (or right-click, or keys U / M /
+  N) -> urgent / medium / never; with several rows selected (Ctrl / Shift) the choice applies to all of them
+  (`_set_level`). State: `self.levels` {key: level}, `self.cat_rows`; filters detach / re-attach rows
+  (`_regrid_categories`), nothing is rebuilt. Never go back to one widget per cell.
 - **CLI**: `python site_products.py` (the job), `--table` (table again from the saved products, no site / Ozon
   call, after a `RULES` change), `--excel PATH` (the table as .xlsx with the priorities, clickable URLs).
-- **Task**: `OzonSales_ProductList` daily 00:15 (hidden, PT2H, IgnoreNew, start when available), `python
+- **Task**: none since 2026-12-16 (`OzonSales_ProductList`, 00:15, was deleted): the 00:10 new products job builds the list as its first step. Manual: `run_product_list.bat` / `python site_products.py`; `install_product_list_task.py` would register the old task again (not wanted). Was: daily 00:15 (hidden, PT2H, IgnoreNew, start when available), `python
   install_product_list_task.py` (`--dry-run`); undo `schtasks /delete /tn OzonSales_ProductList /f`. A missing list only means the 03:00 job reads the sites itself. Checks `job-product-list`, `log-product-list`, `new-products-all-products`.
 - Tests: `tests/test_site_products.py`.
 
@@ -740,6 +821,14 @@ What the Ozon checks cover:
   `pages_failed` > 50, prices `urls_failed` + `urls_unverifiable` > 50 (a missing key counts 0, exactly 50
   passes), or a file has no valid line. (2026-12-02..07: ~1,800 M&S offers showed as sold out for 6 days
   while both jobs ended with "Done." and exit 0.)
+- `new-products-day-filled` (owner 2026-12-16, not pre_merge: it reads live data): `health_new_products_fill_check.py`
+  (stdlib, read-only; `--date`, `--history`) reads the day's last real line of `new_products_history.jsonl`. It fails
+  when the run created under 85% (`MIN_SHARE`) of the day's number (plan left, or `plan.quota_left_at_upload` when
+  lower), naming what the run recorded (build / M&S time stop, over the quota, H&M skipped, top 3 build skips), or
+  when `hm_blocked` is set (H&M blocked the slow read, or its Chrome would not start). No line for the day or
+  `nothing_planned` passes. Prints one summary line (created of the number, M&S / H&M, slow-read pages and groups,
+  the M&S top-up), the PROBLEM lines, then `New products day OK` or `New products day: N problem(s)`.
+  `job-product-list` is disabled (task removed); `log-product-list` now waits on `OzonSales_DailyNewProducts`.
 - `new-products-hm-flood` (task #367, not pre_merge: it reads live logs): `health_hm_flood_check.py` (stdlib,
   read-only, no H&M or Ozon call) counts today's (local date; `--date YYYY-MM-DD`, `--log-dir PATH`)
   `new_products_daily_<date>.log` lines matching `! H&M .*unreadable.*\b(403|429)\b`, i.e. blocked H&M

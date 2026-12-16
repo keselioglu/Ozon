@@ -80,7 +80,7 @@ def setup(monkeypatch):
                                                                  "price_try": 100})
     monkeypatch.setattr(hm_catalog, "skip_reason", lambda rec, live: None)
     monkeypatch.setattr(hm_catalog, "sellable_sizes", lambda rec: [1])
-    monkeypatch.setattr(rnp, "needed", lambda *a: 1000)     # never covered: only the stop rule ends the read
+    monkeypatch.setattr(rnp, "hm_goal", lambda *a: 1000 * 1.5)     # never covered: only the stop rule ends the read
     monkeypatch.setattr(rnp, "price_ok", lambda *a: True)
     logs = []
     monkeypatch.setattr(rnp, "log", lambda msg="": logs.append(msg))
@@ -113,7 +113,7 @@ def stop_line(n, k):
 
 def test_constants():
     assert rnp.HM_BLOCK_STREAK == 10
-    assert rnp.HM_PART_MAX_MINUTES == 60
+    assert rnp.HM_PART_MAX_MINUTES == 240       # 60 until the slow read (owner 2026-12-16)
 
 
 def test_everything_403_after_a_few_good_reads_stops_after_20_blocked_reads(setup):
@@ -258,8 +258,9 @@ def test_429_counts_like_403(setup):
     assert "  H&M: 10 reads in a row answered 429 - fresh session, cookies cleared" in logs
 
 
-def test_sixty_minute_limit_stops_with_reason_time_limit(setup):
+def test_sixty_minute_limit_stops_with_reason_time_limit(setup, monkeypatch):
     logs = setup
+    monkeypatch.setattr(rnp, "HM_PART_MAX_MINUTES", 60)   # the cap as task #367 set it (240 since the slow read)
     hm = FakeHM(step_s=70)                              # every read takes 70 s (fake clock)
     out, report = run_hm(hm)
     # time_up is checked before each read: read n starts at 70*n s; 70*52 = 3640 s > 3600 s
@@ -274,6 +275,7 @@ def test_sixty_minute_limit_stops_with_reason_time_limit(setup):
 
 def test_time_limit_before_a_new_section_counts_the_rest_as_not_read(setup, monkeypatch):
     logs = setup
+    monkeypatch.setattr(rnp, "HM_PART_MAX_MINUTES", 60)
     many_sections(monkeypatch, 4)
     hm = FakeHM(pages=1, hits=1, step_s=1900)          # 2 reads per section, 1900 s each
     _out, report = run_hm(hm)
@@ -387,9 +389,12 @@ def test_run_blocked_hm_part_keeps_the_ms_part_and_reaches_pick(setup, monkeypat
     assert rep["state"] == "dry_run_ok"
     assert picked["ms"] is ms                                   # the M&S part goes on
     assert len(picked["hm"]["Underwear"]) == 2                  # H&M found before the block: kept
-    assert rep["hm_stopped"]["reason"] == "blocked" and rep["hm_blocked_reads"] == 20
+    # owner 2026-12-16, the slow read: each 403 ends its group (browser closed, H&M Chrome lock released),
+    # and 3 blocked groups in a row end the H&M part
+    assert "hm_stopped" not in rep and rep["hm_blocked_reads"] == 3
+    assert rep["hm_blocked"].startswith("H&M answered 403 in 3 groups in a row")
     assert "hm_error" not in rep
-    assert FakeBrowser.exited == 1                              # H&M Chrome closed / lock released
+    assert FakeBrowser.entered == 3 and FakeBrowser.exited == 3
 
 
 def _main_with(monkeypatch, report_extra):
@@ -422,7 +427,7 @@ def test_main_history_and_telegram_when_stopped(setup, monkeypatch):
 def test_main_telegram_time_limit_line(setup, monkeypatch):
     stopped = {"reason": "time_limit", "blocked_reads": 0, "sections_not_read": 2, "at": "05:07:00"}
     _line, sent = _main_with(monkeypatch, {"hm_blocked_reads": 0, "hm_stopped": stopped})
-    assert "\nH&M stopped early: 60 min limit - 2 section(s) not read" in sent[0]
+    assert "\nH&M stopped early: 240 min limit - 2 section(s) not read" in sent[0]
 
 
 def test_main_no_stop_no_telegram_line(setup, monkeypatch):

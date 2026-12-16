@@ -35,6 +35,7 @@ if sys.platform == "win32":
 from ozon_mapping import resolve_category_and_type
 
 MODEL = "claude-opus-5"
+RETRY_MAX_TOKENS = 3000   # an answer cut off or empty is asked for once more with this room (2026-12-16)
 
 # Material dictionary IDs verified against Ozon's live attribute dictionary (attribute
 # 4496 "Material", CATEGORY_ID_CLOTHING/TYPE_ID_SWEATER — confirmed live, 2026-09-07:
@@ -304,6 +305,18 @@ def _length_hint(entry):
     return ""
 
 
+def _extra_kind(type_id):
+    """'other clothing (Shirt)' for a type of ozon_mapping.EXTRA_TYPES, else None. Never raises."""
+    try:
+        import ozon_mapping
+        for label, (_cat, tid) in ozon_mapping.EXTRA_TYPES.items():
+            if tid == type_id:
+                return f"other clothing ({label})"
+    except Exception:
+        pass
+    return None
+
+
 def _trimmed_entry(entries, is_underwear, source_text):
     """Last resort after both tries (same as content_text.build_annotation): an answer whose description is
     only too long, with the description cut back to its whole leading sentences (300-480 characters, nothing
@@ -331,7 +344,11 @@ HM_COLOUR_RULE = ('Name the item\'s colour ("Renk") in Russian: one H&M article 
                   'description is used for that colour only.')
 
 
-def system_prompt_for(brand):
+MEN_RULE = ("This is a MEN'S product (H&M men's department): call it men's in Russian (мужской / мужская / "
+            "мужские), never женский / женская, and use men's hashtags (e.g. #мужскаяфутболка), never #женское...")
+
+
+def system_prompt_for(brand, men=False):
     """SYSTEM_PROMPT is written for M&S; for H&M (2026-11-25) the brand/storefront words are
     swapped, every other rule stays the same.
     Colour (task #398 review): an M&S translation is stored per article code and reused for every colour page
@@ -343,11 +360,13 @@ def system_prompt_for(brand):
                 .replace("Marks & Spencer women's underwear and loungewear", "H&M women's clothing")
                 .replace("a Turkish M&S storefront", "the Turkish H&M storefront")
                 .replace('no "MarksSpencer", no "marks", no "spencer" in any form', 'no "H&M", no "HM", no "эйчэндэм" in any form')
-                .replace(MS_COLOUR_RULE, HM_COLOUR_RULE))
+                .replace(MS_COLOUR_RULE, HM_COLOUR_RULE)
+                .replace("H&M women's clothing", "H&M men's clothing" if men else "H&M women's clothing")
+                + ("\n\n" + MEN_RULE if men else ""))
     return SYSTEM_PROMPT
 
 
-def generate_translation(article_code, name, specs_json, client=None, brand="M&S"):
+def generate_translation(article_code, name, specs_json, client=None, brand="M&S", men=False):
     """Calls the Anthropic API to generate one translation entry for a product.
     Returns (entry_dict, None) on success, or (None, error_reason) on failure —
     caller should skip (never guess) on failure, same policy as the rest of the pipeline.
@@ -363,14 +382,17 @@ def generate_translation(article_code, name, specs_json, client=None, brand="M&S
             f"Could not determine Ozon category from product name {name!r} "
             "(no 'kulot'/'atlet' keyword match) — cannot translate without knowing the category."
         )
-    is_underwear = category_id == 200001517  # ozon_mapping.CATEGORY_ID
+    # "underwear" = the first Underwear-category types (panties, sets, socks). The types added 2026-12-15 in that
+    # Ozon category (bra, swimwear, bodysuit, tights) are written as other clothing, with their kind named.
+    is_underwear = category_id == 200001517 and type_id in (93238, 970617577, 93157)
+    kind = _extra_kind(type_id)
 
     user_prompt = (
         f"{FEW_SHOT_EXAMPLES}\n\n"
         f"Now generate the entry for this product:\n"
         f"Source name (Turkish): {name}\n"
         f"Scraped specs (JSON, may include Turkish field names): {specs_json}\n"
-        f"Category: {'underwear' if is_underwear else 'tank top / other clothing'}\n\n"
+        f"Category: {'underwear' if is_underwear else kind or 'tank top / other clothing'}\n\n"
         "Respond with only the JSON object."
     )
 
@@ -380,29 +402,41 @@ def generate_translation(article_code, name, specs_json, client=None, brand="M&S
     source_text = _source_text(specs_json)
     messages = [{"role": "user", "content": user_prompt}]
     entries = []
+    max_tokens = 1500
+    cut_off_retry_left = 1
     for attempt in range(2):
-        try:
-            response = client.messages.create(
-                model=MODEL,
-                max_tokens=1500,
-                system=system_prompt_for(brand),
-                output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
-                messages=messages,
-            )
-        except anthropic.APIError as e:
-            return None, f"Anthropic API call failed: {e}"
+        while True:
+            try:
+                response = client.messages.create(
+                    model=MODEL,
+                    max_tokens=max_tokens,
+                    system=system_prompt_for(brand, men),
+                    output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
+                    messages=messages,
+                )
+            except anthropic.APIError as e:
+                return None, f"Anthropic API call failed: {e}"
 
-        if response.stop_reason == "refusal":
-            return None, "Model refused to generate this translation (safety classifier) — skipping, needs manual review."
+            if response.stop_reason == "refusal":
+                return None, "Model refused to generate this translation (safety classifier) — skipping, needs manual review."
 
-        text_block = next((b for b in response.content if b.type == "text"), None)
-        if text_block is None:
-            return None, "No text content in model response."
-
-        try:
-            entry = json.loads(text_block.text)
-        except json.JSONDecodeError as e:
-            return None, f"Model output was not valid JSON: {e}"
+            text_block = next((b for b in response.content if b.type == "text"), None)
+            try:
+                if text_block is None:
+                    raise ValueError("No text content in model response.")
+                entry = json.loads(text_block.text)
+                break
+            except ValueError as e:   # json.JSONDecodeError is a ValueError
+                # 2026-12-16: 14 products of the 03:00 run were lost to an answer cut off mid-text
+                # ("Unterminated string ...") or empty; the same request is sent once more, with room for a
+                # longer answer
+                if cut_off_retry_left > 0:
+                    cut_off_retry_left -= 1
+                    max_tokens = RETRY_MAX_TOKENS
+                    continue
+                if text_block is None:
+                    return None, str(e)
+                return None, f"Model output was not valid JSON: {e}"
 
         entries.append(entry)
         try:

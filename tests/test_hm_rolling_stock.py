@@ -611,7 +611,7 @@ def test_the_real_env_opens_a_hidden_browser_with_a_new_session():
     assert b.hidden is True and b.window == "minimized" and b.fresh_start is True
     assert b.lock_wait_s == hrs.BROWSER_LOCK_WAIT_S == 60
     assert s == {"cycle_hours": 72.0, "grace_hours": 2.0, "interval": 30.0, "pass_hours": 24.0, "max_pages": 20,
-                 "run_max_minutes": 20.0, "window": "minimized", "quiet": (150, 360)}
+                 "run_max_minutes": 20.0, "window": "minimized", "quiet": (5, 300)}
 
 
 def test_the_real_env_uses_the_task_397_facts_store(tmp_path):

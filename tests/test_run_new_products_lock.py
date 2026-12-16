@@ -85,11 +85,13 @@ def test_written_before_boot_is_stale_even_with_a_live_pid():
 
 
 def test_six_hours_old_is_stale_even_with_a_live_pid():
-    write_lock("4321", mtime=NOW - 6 * 3600)
-    stale, reason, _ = rnp.lock_state(rnp.LOCK_FILE, now=NOW, alive=lambda p: True, boot_ts=NOW - 10 * 3600)
+    # 9 h since 2026-12-16 (was 6): the job may now run 7h50m (00:10 -> 08:00)
+    assert rnp.LOCK_STALE_S == 9 * 3600
+    write_lock("4321", mtime=NOW - 9 * 3600)
+    stale, reason, _ = rnp.lock_state(rnp.LOCK_FILE, now=NOW, alive=lambda p: True, boot_ts=NOW - 20 * 3600)
     assert stale and "h old" in reason
-    write_lock("4321", mtime=NOW - 6 * 3600 + 60)
-    assert rnp.lock_state(rnp.LOCK_FILE, now=NOW, alive=lambda p: True, boot_ts=NOW - 10 * 3600)[0] is False
+    write_lock("4321", mtime=NOW - 9 * 3600 + 60)
+    assert rnp.lock_state(rnp.LOCK_FILE, now=NOW, alive=lambda p: True, boot_ts=NOW - 20 * 3600)[0] is False
 
 
 def test_unknown_boot_time_keeps_the_pid_rule(monkeypatch):
@@ -137,7 +139,7 @@ def test_lock_from_before_the_boot_is_taken_over_even_with_a_live_pid(job, capsy
 
 def test_six_hour_old_lock_is_taken_over(job, monkeypatch):
     monkeypatch.setattr(hm_chrome_lock, "last_boot_ts", lambda: time.time() - 24 * 3600)
-    write_lock("4321", mtime=time.time() - 6 * 3600 - 5)
+    write_lock("4321", mtime=time.time() - 9 * 3600 - 5)
     assert rnp.main([]) == 0
     assert job == [False]
 

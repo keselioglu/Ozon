@@ -3578,13 +3578,30 @@ def rules_category_rows(plan, labels=None):
     return rows
 
 
+CATEGORY_LEGEND = ("Priority: urgent = all of it first · medium = shares what is left · never = nothing.  Women's "
+                   "clothing (M&S, H&M) and H&M men's clothing can be added; kids, shoes, accessories, home and beauty "
+                   "say \"not yet\".  Click a Priority cell to change it (select several rows to set them together); click a heading to sort.")
 # owner 2026-12-15: the New Product Adding categories are the Excel list -- (key, heading, width in chars)
 CATEGORY_TABLE_COLUMNS = (("department", "Department", 11), ("category", "Category", 20), ("brand", "Brand", 5),
                           ("ozon_type", "Ozon category", 20), ("products", "Products", 8), ("offers", "Offers", 7),
                           ("offers_in_stock", "Offers w stock>0", 9), ("live", "Ozon live", 8),
                           ("live_in_stock", "Ozon live in stock", 9), ("priority", "Priority", 9),
-                          ("planned", "Planned", 7), ("url", "Category URL", 26), ("examples", "Examples", 60))
+                          ("planned", "Planned offers", 8), ("url", "Category URL", 26), ("examples", "Examples", 60))
 CATEGORY_NUM_KEYS = ("products", "offers", "offers_in_stock", "live", "live_in_stock")
+
+
+# column widths of the category table, px at 96 dpi
+CATEGORY_COLUMN_PX = {"department": 85, "category": 150, "brand": 55, "ozon_type": 150, "products": 75, "offers": 70,
+                      "offers_in_stock": 110, "live": 80, "live_in_stock": 115, "priority": 95, "planned": 105,
+                      "url": 250, "examples": 620}
+
+
+def planned_cell_text(planned, supported, level):
+    """Planned offers cell: the number; 'not yet' for a row the job can't build; '' for never; 0 for a
+    switched-on row that gets nothing today (the urgent ones took the day). Pure."""
+    if planned:
+        return f"{planned:,}"
+    return "not yet" if not supported else "" if level == "never" else "0"
 
 
 def category_table_rows(table, labels=None):
@@ -3658,9 +3675,25 @@ def category_cell_text(row, key):
     return _text(v)
 
 
-def parse_rules_inputs(daily, min_sale, max_cost):
-    """Entry texts -> (partial rules dict, errors). Empty = 0 (= no limit for the prices)."""
+def parse_rules_inputs(daily, min_sale, max_cost, hm_max=None):
+    """Entry texts -> (partial rules dict, errors). Empty = 0 (= no limit for the prices).
+    hm_max (owner 2026-12-16, "H&M max per day"): None = the field isn't there (key left out); empty text =
+    no H&M limit (None); else a whole number."""
     out, errs = {}, []
+    if hm_max is not None:
+        t = hm_max.strip()
+        if not t:
+            out["hm_daily_offers"] = None
+        else:
+            try:
+                v = int(t)
+            except ValueError:
+                v = None
+                errs.append("H&M max per day: not a whole number")
+            if v is not None and v < 0:
+                errs.append("H&M max per day: must be 0 or more")
+            elif v is not None:
+                out["hm_daily_offers"] = v
     for key, text, kind, label in (("daily_offers", daily, int, "Offers per day"),
                                    ("min_sale_usd", min_sale, float, "Min sale price"),
                                    ("max_cost_try", max_cost, float, "Max cost price")):
@@ -3683,6 +3716,83 @@ def parse_rules_inputs(daily, min_sale, max_cost):
 PRODUCT_COLUMNS = (("level", "Priority", 70), ("brand", "Brand", 55), ("category", "Category", 100),
                    ("name", "Product", 260), ("cost", "Cost ₺", 75), ("sale", "Sale $", 70),
                    ("offers", "Offers", 55))
+
+
+NEW_PRODUCTS_RUN_AT = (0, 10)   # its daily start, local time (owner 2026-12-16: 00:10, was 03:00)
+
+
+def parse_next_run(text, now):
+    """Task Scheduler's 'next run' text ("16/12/2026 03:00:00", "12/16/2026 3:00:00 AM", ...) -> local datetime,
+    or None. Day/month order is not known, so the reading that lies within the next 8 days wins. Pure."""
+    t = _text(text).strip()
+    out = []
+    for fmt in ("%d/%m/%Y %H:%M:%S", "%d.%m.%Y %H:%M:%S", "%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %H:%M:%S",
+                "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%d-%m-%Y %H:%M:%S"):
+        try:
+            dt = datetime.strptime(t, fmt)
+        except ValueError:
+            continue
+        if timedelta(0) <= dt - now <= timedelta(days=8):
+            out.append(dt)
+    return min(out) if out else None
+
+
+def next_run_at(now=None, scheduled=None):
+    """When the new-products job starts next, local time: Task Scheduler's own next run when it is known
+    (`scheduled`, its text), else the next NEW_PRODUCTS_RUN_AT (00:10). Pure, never raises."""
+    now = now or datetime.now()
+    try:
+        dt = parse_next_run(scheduled, now) if scheduled else None
+    except Exception:
+        dt = None
+    if dt:
+        return dt
+    run = now.replace(hour=NEW_PRODUCTS_RUN_AT[0], minute=NEW_PRODUCTS_RUN_AT[1], second=0, microsecond=0)
+    return run if run > now else run + timedelta(days=1)
+
+
+def next_run_label(when, now=None):
+    """'Wed 16 Dec 03:00 · in 9 h 20 min' (in 12 min / starting now). Pure."""
+    now = now or datetime.now()
+    mins = int((when - now).total_seconds() // 60)
+    if mins < 1:
+        left = "starting now"
+    elif mins < 60:
+        left = f"in {mins} min"
+    else:
+        left = f"in {mins // 60} h {mins % 60:02d} min"
+    return f"{when:%a %d %b %H:%M} · {left}"
+
+
+def planned_totals_text(plan):
+    """'2,000 offers · 360 products (H&M 1,772 · M&S 228)' for the plan the tab shows; '' without a plan. Pure."""
+    if not isinstance(plan, dict):
+        return ""
+    products = plan.get("products") or []
+    total = sum(int(p.get("offers") or 0) for p in products)
+    by = {}
+    for p in products:
+        by[p.get("brand")] = by.get(p.get("brand"), 0) + int(p.get("offers") or 0)
+    split = " · ".join(f"{b} {n:,}" for b, n in sorted(by.items(), key=lambda kv: -kv[1]) if b)
+    return f"{total:,} offers · {len(products):,} products" + (f" ({split})" if len(by) > 1 else "")
+
+
+def last_run_text(status):
+    """'Last run Tue 15 Dec 03:00: 1,581 offers created' from new_products_status.json; '' when unknown. Pure."""
+    st = _as_dict(status)
+    try:
+        started = datetime.fromisoformat(_text(st.get("started_at")))
+    except ValueError:
+        return ""
+    if st.get("dry_run"):
+        return ""
+    created = st.get("created")
+    n = sum(v for v in created.values() if isinstance(v, int)) if isinstance(created, dict) else None
+    state = _text(st.get("state"))
+    if state == "running":
+        return f"A run started {started:%a %d %b %H:%M} and is still going"
+    tail = f"{n:,} offers created" if n is not None else (state or "no result recorded")
+    return f"Last run {started:%a %d %b %H:%M}: {tail}"
 
 
 def candidates_source_text(listing, n_ms, n_hm, ms_when="?", hm_when="?"):
@@ -3734,7 +3844,7 @@ class NewProductRulesTab(_WidgetHelpers):
         self.candidates = None
         self.plan = None
         self.quota = None
-        self.level_vars = {}
+        self.levels = {}           # row key -> priority shown in the table
         self._save_after = None
         self._loading = False
 
@@ -3750,9 +3860,12 @@ class NewProductRulesTab(_WidgetHelpers):
         s = tk.Frame(outer, bg=CARD, padx=12, pady=10)
         s.pack(fill="x", pady=(10, 0))
         self.daily_var = tk.StringVar(value=str(self.rules["daily_offers"] or ""))
+        hm_max = self.rules.get("hm_daily_offers")
+        self.hm_max_var = tk.StringVar(value="" if hm_max is None else str(hm_max))
         self.min_var = tk.StringVar(value=self._fmt(self.rules["min_sale_usd"]))
         self.max_var = tk.StringVar(value=self._fmt(self.rules["max_cost_try"]))
         for col, (text, var, hint) in enumerate((("Offers to add per day", self.daily_var, ""),
+                                                 ("H&M max per day", self.hm_max_var, "of them · empty = no limit"),
                                                  ("Min sale price ($)", self.min_var, "empty = no limit"),
                                                  ("Max cost price (₺)", self.max_var, "empty = no limit"))):
             box = tk.Frame(s, bg=CARD)
@@ -3764,12 +3877,27 @@ class NewProductRulesTab(_WidgetHelpers):
             if hint:
                 self.label(box, hint, 8, DIM).pack(anchor="w")
             var.trace_add("write", lambda *a: self._changed())
-        s.columnconfigure(3, weight=1)
-        self.summary = self.label(s, "", 11, FG, True, wraplength=self.px(520))
-        self.summary.grid(row=0, column=3, sticky="e")
+        s.columnconfigure(4, weight=1)
+        # the next run, in plain lines (owner 2026-12-15): when, how many offers, Ozon's limit, the last run
+        sbox = tk.Frame(s, bg=CARD)
+        sbox.grid(row=0, column=4, sticky="e")
+        self.summary = self.label(sbox, "", 12, FG, True, wraplength=self.px(560))
+        self.summary.pack(anchor="e")
+        self.summary_plan = self.label(sbox, "", 12, FG, True, wraplength=self.px(560))
+        self.summary_plan.pack(anchor="e")
+        self.summary_note = self.label(sbox, "", 9, MUTED, wraplength=self.px(560), anchor="e")
+        self.summary_note.configure(justify="right")
+        self.summary_note.pack(anchor="e", pady=(2, 0))
+        self.scheduled = None      # Task Scheduler's (next run text, state) for the job, read on the worker thread
         self.msg = self.label(outer, "", 9, MUTED, wraplength=self.px(1100))
         self.msg.pack(fill="x", pady=(6, 0))
 
+        # packed before the tables, at the bottom, so a small window never pushes it out of sight
+        self.label(outer, "Double-click a product to open its page. Every change is saved at once and the next run "
+                          "uses the last saved settings. The list above is a preview: the run reads the product list "
+                          "again when it starts, reads H&M slowly (about 45 pages an hour), and M&S makes up what "
+                          "H&M does not deliver.", 8, MUTED,
+                   wraplength=self.px(1100)).pack(side="bottom", anchor="w", pady=(6, 0))
         body = tk.Frame(outer, bg=BG)
         body.pack(fill="both", expand=True, pady=(8, 0))
         # owner 2026-12-15: the category table is the Excel list (every department x category x brand of the
@@ -3777,16 +3905,17 @@ class NewProductRulesTab(_WidgetHelpers):
         body.columnconfigure(0, weight=1)
         body.rowconfigure(1, weight=3)
         body.rowconfigure(3, weight=2)
-        self.cat_title = self.label(body, "Categories -- urgent: all of it first · medium: share the rest · never: "
-                                          "none · only Women rows in the job's categories can be added now", 10, FG,
-                                    True)
-        self.cat_title.grid(row=0, column=0, sticky="w")
-        self.products_title = self.label(body, "Planned products", 10, FG, True)
+        chead = tk.Frame(body, bg=BG)
+        chead.grid(row=0, column=0, sticky="ew")
+        self.cat_title = self.label(chead, "Categories", 11, FG, True)
+        self.cat_title.pack(anchor="w")
+        self.label(chead, CATEGORY_LEGEND, 9, MUTED, wraplength=self.px(1120)).pack(anchor="w", pady=(1, 0))
+        self.products_title = self.label(body, "Planned for the next run", 11, FG, True)
         self.products_title.grid(row=2, column=0, sticky="w", pady=(8, 0))
         self.table = None          # site_products.json's table (None until loaded)
         self.table_built = None
 
-        # categories (scrollable grid: the CATEGORY_TABLE_COLUMNS, a priority dropdown per row)
+        # categories (one Treeview: the CATEGORY_TABLE_COLUMNS; a click on a Priority cell opens the urgent / medium / never menu)
         left = tk.Frame(body, bg=CARD)
         left.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
         # filters (owner 2026-12-15: "sortable and filterable"); a header click sorts, again reverses
@@ -3815,26 +3944,44 @@ class NewProductRulesTab(_WidgetHelpers):
         self.f_count = tk.Label(fb, text="", bg=CARD, fg=MUTED, font=(FONT, 9))
         self.f_count.pack(side="right")
         self.sort_col, self.sort_rev = None, False
-        self.cat_canvas = tk.Canvas(left, bg=CARD, highlightthickness=0, bd=0)
-        sb = ttk.Scrollbar(left, orient="vertical", command=self.cat_canvas.yview)
-        hsb = ttk.Scrollbar(left, orient="horizontal", command=self.cat_canvas.xview)
-        self.cat_canvas.configure(yscrollcommand=sb.set, xscrollcommand=hsb.set)
+        # one Treeview (2026-12-15): the earlier grid of ~3,500 labels and dropdowns took 20 s to open and
+        # seconds per filter keystroke. A click on a Priority cell (or a right-click / the keys U, M, N on the
+        # selected rows) sets the priority; a click on a Category URL opens the page.
+        st = ttk.Style(self.app.root)
+        st.configure("Cat.Treeview", background=CARD, fieldbackground=CARD, foreground=FG, bordercolor=LINE,
+                     rowheight=self.px(26), font=(FONT, 10))
+        st.configure("Cat.Treeview.Heading", background=LINE, foreground=FG, font=(FONT, 9, "bold"),
+                     bordercolor=LINE, relief="flat")
+        st.map("Cat.Treeview", background=[("selected", "#3a4a66")], foreground=[("selected", FG)])
+        st.map("Cat.Treeview.Heading", background=[("active", "#4a4a46")])
+        self.cat_cols = [c[0] for c in CATEGORY_TABLE_COLUMNS]
+        self.cat_tree = ttk.Treeview(left, columns=self.cat_cols, show="headings", selectmode="extended",
+                                     style="Cat.Treeview", height=8)
+        for key, text, _chars in CATEGORY_TABLE_COLUMNS:
+            num = key in CATEGORY_NUM_KEYS or key == "planned"
+            self.cat_tree.heading(key, text=text, anchor="e" if num else "w", command=lambda k=key: self._sort_by(k))
+            self.cat_tree.column(key, width=self.px(CATEGORY_COLUMN_PX[key]), minwidth=self.px(40),
+                                 anchor="e" if num else "w", stretch=False)
+        self.cat_tree.tag_configure("off", foreground=DIM)
+        sb = ttk.Scrollbar(left, orient="vertical", command=self.cat_tree.yview)
+        hsb = ttk.Scrollbar(left, orient="horizontal", command=self.cat_tree.xview)
+        self.cat_tree.configure(yscrollcommand=sb.set, xscrollcommand=hsb.set)
         sb.pack(side="right", fill="y")
         hsb.pack(side="bottom", fill="x")
-        self.cat_canvas.pack(side="left", fill="both", expand=True)
-        self.cat_grid = tk.Frame(self.cat_canvas, bg=CARD, padx=8, pady=6)
-        self._cat_win = self.cat_canvas.create_window((0, 0), window=self.cat_grid, anchor="nw")
-        self.cat_grid.bind("<Configure>", lambda e: self.cat_canvas.configure(scrollregion=self.cat_canvas.bbox("all")))
-        self.cat_canvas.bind("<Enter>", lambda e: self.cat_canvas.bind_all("<MouseWheel>", self._on_wheel))
-        self.cat_canvas.bind("<Leave>", lambda e: self.cat_canvas.unbind_all("<MouseWheel>"))
-        self.cat_cells = {}
-        self.cat_widgets = {}
+        self.cat_tree.pack(side="left", fill="both", expand=True)
+        self.cat_tree.bind("<Button-1>", self._cat_click)
+        self.cat_tree.bind("<Button-3>", self._cat_menu_click)
+        self.cat_tree.bind("<Motion>", self._cat_motion)
+        for ch, lvl in (("u", "urgent"), ("m", "medium"), ("n", "never")):
+            for k in (ch, ch.upper()):
+                self.cat_tree.bind(f"<KeyPress-{k}>", lambda e, lv=lvl: self._set_level(self.cat_tree.selection(), lv))
+        self.cat_rows, self._planned, self._cat_shown = {}, {}, {}
 
         # planned products
         right = tk.Frame(body, bg=BG)
         right.grid(row=3, column=0, sticky="nsew", pady=(4, 0))
         self.tree = ttk.Treeview(right, columns=[c[0] for c in PRODUCT_COLUMNS], show="headings",
-                                 selectmode="browse")
+                                 selectmode="browse", height=6)   # the category table gets the spare height
         for key, heading, width in PRODUCT_COLUMNS:
             self.tree.heading(key, text=heading)
             self.tree.column(key, width=self.px(width), anchor="e" if key in ("cost", "sale", "offers") else "w",
@@ -3845,12 +3992,10 @@ class NewProductRulesTab(_WidgetHelpers):
         self.tree.pack(side="left", fill="both", expand=True)
         psb.pack(side="right", fill="y")
         self.tree.bind("<Double-1>", self._open_product)
-        self.label(outer, "Double-click a product to open its page. The 03:00 job uses the last saved settings; "
-                          "on the websites it may find a product sold out or a new one -- it keeps the day's number "
-                          "with spare products.", 8, MUTED, wraplength=self.px(1100)).pack(anchor="w", pady=(6, 0))
 
         self._build_category_rows()
         self._render_summary()
+        self.app.root.after(60_000, self._tick_summary)
         self.app.root.after(50, self._load_data)
         self.app.root.after(15 * 60_000, self._periodic_reload)
 
@@ -3858,12 +4003,6 @@ class NewProductRulesTab(_WidgetHelpers):
     @staticmethod
     def _fmt(v):
         return "" if not v else (str(int(v)) if float(v) == int(v) else str(v))
-
-    def _on_wheel(self, event):
-        try:
-            self.cat_canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
-        except Exception:
-            pass
 
     def _next_day(self):
         return next_new_products_day(load_json(HERE / NEW_PRODUCTS_STATUS_FILE, {}) or {})
@@ -3885,6 +4024,12 @@ class NewProductRulesTab(_WidgetHelpers):
             else:
                 err = None
             q = read_quota()
+            try:   # the job's real next start (read-only schtasks query, never changes a task)
+                tasks = task_status.collect_status().get("tasks") or []
+                me = next((t for t in tasks if _text(t.get("name")).lower() == NEW_PRODUCTS_TASK), None)
+                self.scheduled = (me.get("next_run"), me.get("state")) if me else None
+            except Exception:
+                self.scheduled = None
             try:   # owner 2026-12-15: the Excel-style category table from the local product list
                 import site_products
                 saved = site_products.load(str(HERE))
@@ -3903,9 +4048,8 @@ class NewProductRulesTab(_WidgetHelpers):
         if table[0] and table[1] != self.table_built:
             self.table, self.table_built = table
             self._build_category_rows()
-            self.cat_title.configure(text=f"Categories ({len(self.cat_widgets)} rows, product list {table[1][:16].replace('T', ' ')}) "
-                                          "-- urgent: all of it first · medium: share the rest · never: none · only Women "
-                                          "rows of the job's categories (black) can be added now")
+            self.cat_title.configure(text=f"Categories ({len(self.cat_rows)} rows · product list read "
+                                          f"{table[1][:16].replace('T', ' ')})")
         inv = load_json(HERE / HM_INVENTORY_FILE, {}) or {}
         hm_when = _text(inv.get("walked_at"))[:16].replace("T", " ") or "?"
         try:
@@ -3925,10 +4069,11 @@ class NewProductRulesTab(_WidgetHelpers):
 
     # ---------- plan ----------
     def _current_rules(self):
-        vals, errs = parse_rules_inputs(self.daily_var.get(), self.min_var.get(), self.max_var.get())
+        vals, errs = parse_rules_inputs(self.daily_var.get(), self.min_var.get(), self.max_var.get(),
+                                        self.hm_max_var.get())
         rules = dict(self.rules, **vals)
         # rows not drawn (yet) keep their saved priority
-        rules["priorities"] = dict(self.rules.get("priorities") or {}, **{k: v.get() for k, v in self.level_vars.items()})
+        rules["priorities"] = dict(self.rules.get("priorities") or {}, **self.levels)
         return rules, errs + (product_rules.validate(rules) if not errs else [])
 
     def replan(self):
@@ -3965,56 +4110,47 @@ class NewProductRulesTab(_WidgetHelpers):
             return
         self.rules = product_rules.load_rules(self.rules_path)
         self.saved_exists = True
-        self.msg.configure(text=f"Saved {datetime.now():%H:%M:%S} -- the {self._next_day()} 03:00 run uses these "
-                                "settings.", fg=STATUS["good"])
+        sched_text, sched_state = self.scheduled or (None, None)
+        when = next_run_at(datetime.now(), None if _text(sched_state).lower() == "disabled" else sched_text)
+        self.msg.configure(text=f"Saved {datetime.now():%H:%M:%S} -- the next run ({when:%a %d %b %H:%M}) uses "
+                                "these settings.", fg=STATUS["good"])
         self._render_summary()
 
     # ---------- drawing ----------
     def _build_category_rows(self):
-        tk, ttk = self.tk, self.ttk
-        for w in self.cat_grid.winfo_children():
-            w.destroy()
-        self.cat_headers = {}
-        for c, (key, text, width) in enumerate(CATEGORY_TABLE_COLUMNS):
-            h = tk.Label(self.cat_grid, text=text, bg=CARD, fg=MUTED, font=(FONT, 9, "bold"), width=width,
-                         anchor="w", wraplength=self.px(width * 8), cursor="hand2")
-            h.grid(row=0, column=c, sticky="sw", padx=(0, 6), pady=(0, 4))
-            h.bind("<Button-1>", lambda e, k=key: self._sort_by(k))
-            self.cat_headers[key] = (h, text)
+        """The table's rows from the saved list (category_table_rows), priorities from the saved rules."""
         self._loading = True
-        self.level_vars, self.cat_cells, self.cat_widgets, self.cat_rows = {}, {}, {}, {}
+        self.cat_rows, self.levels, self._cat_shown = {}, {}, {}
         for r in category_table_rows(self.table):
-            key = r["key"]
-            if key in self.cat_widgets:
-                continue
-            cells = []
-            for col, _text_, width in CATEGORY_TABLE_COLUMNS:
-                if col == "priority":
-                    var = tk.StringVar(value=product_rules.priority_of_key(self.rules, key))
-                    w = ttk.Combobox(self.cat_grid, textvariable=var, values=list(product_rules.LEVELS),
-                                     state="readonly", width=width - 1)
-                    # the wheel scrolls the list -- it must never change a priority by accident
-                    w.bind("<MouseWheel>", lambda e: (self._on_wheel(e), "break")[1])
-                    var.trace_add("write", lambda *a: self._level_changed())
-                    self.level_vars[key] = var
-                elif col == "url":
-                    url = r.get("url") or ""
-                    w = tk.Label(self.cat_grid, text=category_cell_text(r, col), bg=CARD, fg=LINK if url else DIM,
-                                 font=(FONT, 9, "underline" if url else ""), anchor="w", width=width,
-                                 cursor="hand2" if url else "")
-                    if url:
-                        w.bind("<Button-1>", lambda e, u=url: __import__("webbrowser").open(u))
-                else:
-                    num = col in CATEGORY_NUM_KEYS or col == "planned"
-                    w = tk.Label(self.cat_grid, text=category_cell_text(r, col), bg=CARD,
-                                 fg=MUTED if col == "examples" else FG, font=(FONT, 9 if col == "examples" else 10),
-                                 anchor="e" if num else "w", width=width)
-                cells.append(w)
-            self.cat_rows[key] = r
-            self.cat_widgets[key] = cells
-            self.cat_cells[key] = cells
+            if r["key"] not in self.cat_rows:
+                self.cat_rows[r["key"]] = r
+                self.levels[r["key"]] = product_rules.priority_of_key(self.rules, r["key"])
+        tree = self.cat_tree
+        tree.delete(*tree.get_children(""))
+        tree.delete(*[k for k in getattr(self, "_cat_detached", ()) if tree.exists(k)])
+        self._cat_detached = set()
+        for key in self.cat_rows:
+            tree.insert("", "end", iid=key)
+        self._draw_rows()
         self._regrid_categories()
         self._loading = False
+
+    def _draw_rows(self, keys=None):
+        """Cell texts and the dim tag of the given rows (default all); only rows whose text changed are touched."""
+        for key in (keys if keys is not None else self.cat_rows):
+            row, level = self.cat_rows[key], self.levels[key]
+            values = []
+            for col in self.cat_cols:
+                if col == "priority":
+                    values.append(f"{level}  ▾")
+                elif col == "planned":
+                    values.append(planned_cell_text(self._planned.get(key), row.get("supported"), level))
+                else:
+                    values.append(category_cell_text(row, col))
+            shown = (tuple(values), "off" if level == "never" or not row.get("supported") else "")
+            if self._cat_shown.get(key) != shown:
+                self._cat_shown[key] = shown
+                self.cat_tree.item(key, values=values, tags=(shown[1],) if shown[1] else ())
 
     def _sort_by(self, col):
         """Header click: sort by that column; the same header again reverses; a third time back to the list's
@@ -4025,62 +4161,101 @@ class NewProductRulesTab(_WidgetHelpers):
             self.sort_rev = True
         else:
             self.sort_col, self.sort_rev = col, col in CATEGORY_NUM_KEYS or col == "planned"
-        for key, (h, text) in getattr(self, "cat_headers", {}).items():
-            h.configure(text=text + ((" ▼" if self.sort_rev else " ▲") if key == self.sort_col else ""))
+        for key, text, _chars in CATEGORY_TABLE_COLUMNS:
+            self.cat_tree.heading(key, text=text + ((" ▼" if self.sort_rev else " ▲") if key == self.sort_col else ""))
         self._regrid_categories()
 
     def _regrid_categories(self):
         """The rows the filters keep, sorted by the clicked header (else the list's own order: Women, Men,
-        Kids, ... like the Excel); hidden rows are grid_remove'd. A priority change doesn't move rows unless
-        the table is sorted or filtered by priority."""
-        if not hasattr(self, "cat_rows"):
+        Kids, ... like the Excel); the others are detached. A priority change doesn't move rows unless the
+        table is sorted or filtered by priority."""
+        if not getattr(self, "cat_rows", None) or not hasattr(self, "f_dep"):
             return
-        levels = {k: v.get() for k, v in self.level_vars.items()}
-        planned = {k: (self._planned or {}).get(k, 0) for k in self.cat_rows} if hasattr(self, "_planned") else {}
         keys = filter_sort_category_rows(
-            self.cat_rows, levels, planned, dep=self.f_dep.get(), brand=self.f_brand.get(),
+            self.cat_rows, self.levels, self._planned, dep=self.f_dep.get(), brand=self.f_brand.get(),
             prio=self.f_prio.get(), text=self.f_text.get(), addable=self.f_addable.get(),
-            sort_col=self.sort_col, reverse=self.sort_rev) if hasattr(self, "f_dep") else list(self.cat_widgets)
-        shown = set(keys)
-        for key, cells in self.cat_widgets.items():
-            if key not in shown:
-                for w in cells:
-                    w.grid_remove()
-        for i, key in enumerate(keys, start=1):
-            cells = self.cat_widgets[key]
-            for c, w in enumerate(cells):
-                w.grid(row=i, column=c, sticky="ew" if c != len(cells) - 1 else "w", padx=(0, 6), pady=1)
-        if hasattr(self, "f_count"):
-            self.f_count.configure(text=f"{len(keys)} of {len(self.cat_widgets)} rows")
-        try:
-            self.cat_canvas.yview_moveto(0)
-        except Exception:
-            pass
+            sort_col=self.sort_col, reverse=self.sort_rev)
+        tree, shown = self.cat_tree, set(keys)
+        hidden = [k for k in self.cat_rows if k not in shown]
+        if hidden:
+            tree.detach(*hidden)
+        self._cat_detached = set(hidden)
+        for i, key in enumerate(keys):
+            tree.move(key, "", i)
+        self.f_count.configure(text=f"{len(keys)} of {len(self.cat_rows)} rows")
+        tree.yview_moveto(0)
 
-    def _level_changed(self):
-        if self._loading:
+    # ---------- priority editing ----------
+    def _cat_cell(self, event):
+        """(row key, column key) under the mouse, or (None, None)."""
+        tree = self.cat_tree
+        if tree.identify_region(event.x, event.y) != "cell":
+            return None, None
+        key = tree.identify_row(event.y)
+        try:
+            col = self.cat_cols[int(tree.identify_column(event.x).lstrip("#")) - 1]
+        except (ValueError, IndexError):
+            return None, None
+        return (key, col) if key in self.cat_rows else (None, None)
+
+    def _cat_motion(self, event):
+        key, col = self._cat_cell(event)
+        hand = key and (col == "priority" or (col == "url" and self.cat_rows[key].get("url")))
+        want = "hand2" if hand else ""
+        if self.cat_tree.cget("cursor") != want:
+            self.cat_tree.configure(cursor=want)
+
+    def _cat_click(self, event):
+        key, col = self._cat_cell(event)
+        if col == "priority":
+            return self._cat_menu_click(event)
+        if col == "url" and self.cat_rows[key].get("url"):
+            import webbrowser
+            webbrowser.open(self.cat_rows[key]["url"])
+        return None
+
+    def _cat_menu_click(self, event):
+        """Priority menu for the clicked row -- or for every selected row when the click is inside a selection
+        of several (select with Shift / Ctrl, then one click sets them all)."""
+        key, _col = self._cat_cell(event)
+        if not key:
+            return None
+        sel = self.cat_tree.selection()
+        keys = list(sel) if key in sel and len(sel) > 1 else [key]
+        if key not in sel:
+            self.cat_tree.selection_set(key)
+        menu = self.tk.Menu(self.cat_tree, tearoff=0, bg=CARD, fg=FG, activebackground="#3a4a66",
+                            activeforeground=FG, font=(FONT, 10))
+        if len(keys) > 1:
+            menu.add_command(label=f"Set {len(keys)} rows to:", state="disabled")
+        for lvl, what in (("urgent", "all of it first"), ("medium", "shares what is left"), ("never", "nothing")):
+            mark = "●  " if len(keys) == 1 and self.levels.get(key) == lvl else "     "
+            menu.add_command(label=f"{mark}{lvl}  --  {what}", command=lambda lv=lvl: self._set_level(keys, lv))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    def _set_level(self, keys, level):
+        changed = [k for k in keys if k in self.levels and self.levels[k] != level]
+        if not changed or self._loading:
             return
-        self._render_categories()
+        for k in changed:
+            self.levels[k] = level
+        self._draw_rows(changed)
+        self._changed()          # re-plans (the Planned offers of every row) and saves
         if self.sort_col == "priority" or self.f_prio.get() != "All":
             self._regrid_categories()
-        self._changed()
 
     def _render_categories(self):
-        plan = {product_rules.cat_key(r["brand"], r["label"]): r for r in rules_category_rows(self.plan)}
-        pcol = [c[0] for c in CATEGORY_TABLE_COLUMNS].index("planned")
-        for key, cells in self.cat_cells.items():
-            row = self.cat_rows.get(key) or {}
-            p = plan.get(key) if row.get("supported") else None
-            never = self.level_vars[key].get() == "never"
-            for col, w in zip((c[0] for c in CATEGORY_TABLE_COLUMNS), cells):
-                if col in ("priority", "url", "examples"):
-                    continue
-                w.configure(fg=DIM if never or not row.get("supported") else FG)
-            planned = (p or {}).get("planned")
-            self._planned = getattr(self, "_planned", {})
-            self._planned[key] = planned or 0
-            cells[pcol].configure(text=f"{planned:,}" if planned else ("" if row.get("supported") else "n/a"),
-                                  fg=STATUS["good"] if planned else DIM)
+        # every category of the plan, men's ("H&M/Men T-Shirt") included: rules_category_rows() only lists the
+        # women's labels, so a men's row never showed its planned number (owner 2026-12-15)
+        plan = {product_rules.cat_key(c["brand"], c["label"]): c
+                for c in (self.plan or {}).get("categories") or []}
+        self._planned = {key: ((plan.get(key) or {}).get("planned") or 0) if row.get("supported") else 0
+                         for key, row in self.cat_rows.items()}
+        self._draw_rows()
 
     def _render_products(self):
         self.tree.delete(*self.tree.get_children())
@@ -4093,29 +4268,54 @@ class NewProductRulesTab(_WidgetHelpers):
                 f"{product_rules.sale_usd(cost):,.2f}" if isinstance(cost, (int, float)) else "?",
                 p.get("offers")), tags=(p.get("level"),))
             self._product_urls[iid] = p.get("url")
-        n = len((self.plan or {}).get("products") or [])
-        self.products_title.configure(text=f"Planned products ({n})")
+        totals = planned_totals_text(self.plan)
+        self.products_title.configure(text=f"Planned for the next run: {totals}" if totals
+                                      else "Planned for the next run")
 
     def _render_summary(self):
         rules, errs = self._current_rules()
-        day = self._next_day()
         if errs:
             return
-        if not rules.get("daily_offers"):
-            text, color = f"Next run {day} 03:00: nothing planned (offers per day is 0)", STATUS["warning"]
+        now = datetime.now()
+        sched_text, sched_state = self.scheduled or (None, None)
+        off = _text(sched_state).lower() == "disabled"
+        when = next_run_at(now, None if off else sched_text)
+        self.summary.configure(text="Next run: the new-products task is switched off in Task Scheduler" if off
+                               else f"Next run: {next_run_label(when, now)}",
+                               fg=STATUS["critical"] if off else FG)
+        daily = rules.get("daily_offers") or 0
+        if not daily:
+            text, color = "Planned: nothing (offers per day is 0)", STATUS["warning"]
         elif self.plan is None:
-            text, color = f"Next run {day} 03:00: planning…", MUTED
+            text, color = "Planned: counting…", MUTED
         else:
-            t = self.plan["total"]
-            text = f"Next run {day} 03:00: {t:,} offers from {len(self.plan['products'])} products"
-            color = FG if t >= rules["daily_offers"] else STATUS["warning"]
-            if t < rules["daily_offers"]:
-                text += f" (only {t} of {rules['daily_offers']} fit the settings)"
+            t, n = self.plan["total"], len(self.plan["products"])
+            text, color = f"Planned: {t:,} offers from {n:,} products", STATUS["good"]
+            if t < daily:
+                text += f" -- only {t:,} of {daily:,} fit the settings"
+                color = STATUS["warning"]
+        self.summary_plan.configure(text=text, fg=color)
+        notes = []
         if self.quota:
-            text += f"\nOzon quota now {self.quota['limit'] - self.quota['usage']:,} / {self.quota['limit']:,}"
+            limit, left = self.quota["limit"], self.quota["limit"] - self.quota["usage"]
+            note = (f"Ozon lets us create {limit:,} new offers a day · {left:,} left today, full again at 03:00 "
+                    "(the run uploads after that)")
+            if daily > limit:
+                note += f" · {daily:,} a day is over that limit: the run stops at {limit:,}"
+            notes.append(note)
+        last = last_run_text(load_json(HERE / NEW_PRODUCTS_STATUS_FILE, {}) or {})
+        if last:
+            notes.append(last)
         if not self.saved_exists:
-            text += "\nNot saved yet -- change any value to save"
-        self.summary.configure(text=text, fg=color)
+            notes.append("Not saved yet -- change any value to save")
+        self.summary_note.configure(text="\n".join(notes))
+
+    def _tick_summary(self):
+        """The 'in 9 h 20 min' countdown stays right while the window is open."""
+        try:
+            self._render_summary()
+        finally:
+            self.app.root.after(60_000, self._tick_summary)
 
     def _open_product(self, event):
         iid = self.tree.identify_row(event.y)
@@ -4631,6 +4831,7 @@ class OzonSalesApp(_WidgetHelpers):
         self.root.option_add("*TCombobox*Listbox.background", CARD)
         self.root.option_add("*TCombobox*Listbox.foreground", FG)
         s.configure("Vertical.TScrollbar", background=LINE, troughcolor=BG, arrowcolor=FG, bordercolor=BG)
+        s.configure("Horizontal.TScrollbar", background=LINE, troughcolor=BG, arrowcolor=FG, bordercolor=BG)
         s.configure("TNotebook", background=BG, bordercolor=LINE, tabmargins=(0, 4, 0, 0))
         s.configure("TNotebook.Tab", background=LINE, foreground=FG, bordercolor=LINE,
                     lightcolor=LINE, padding=(self.px(14), self.px(5)), font=(FONT, 9))

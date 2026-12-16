@@ -510,7 +510,7 @@ def _hm_candidates_setup(monkeypatch, need):
                                                                  "type_id": TYPE_ID_PANTIES, "price_try": 100})
     monkeypatch.setattr(hm_catalog, "skip_reason", lambda rec, live: None)
     monkeypatch.setattr(hm_catalog, "sellable_sizes", lambda rec: [1])
-    monkeypatch.setattr(rnp, "needed", lambda *a: need)
+    monkeypatch.setattr(rnp, "hm_goal", lambda *a: need * 1.5)
     monkeypatch.setattr(rnp, "price_ok", lambda *a: True)
     logs = []
     monkeypatch.setattr(rnp, "log", lambda msg="": logs.append(msg))

@@ -29,7 +29,7 @@ and the run in that window (the task starts at :05 and :35) reads it. R = cycle 
   due_groups     never-checked first, then the oldest group_due; at most `cap`.
   quiet hours    (owner 2026-12-15) quiet = (from_minute, until_minute) of the local day, e.g. 02:30-06:00
                  = (150, 360), over midnight when from > until; None = no quiet hours. The job does not run
-                 then (the 03:00 new-products job has H&M to itself), so no slot is planned in a window whose
+                 then (the new-products job has H&M to itself), so no slot is planned in a window whose
                  start is quiet (least_loaded), and a next_due that falls in it moves to its end (out_of_quiet).
 """
 import re
