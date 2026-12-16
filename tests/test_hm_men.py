@@ -1,5 +1,15 @@
+import pytest
+
 import hm_catalog as hc
 import product_rules as pr
+
+
+@pytest.fixture(autouse=True)
+def size_dict(monkeypatch):
+    """Ozon's RU size dictionary stubbed (as in test_hm_catalog.py): no Ozon call, no credentials needed."""
+    sizes = {str(n): 1000 + n for n in range(32, 66, 2)}
+    sizes["universal"] = 35646
+    monkeypatch.setattr(hc, "_load_size_dict", lambda: sizes)
 
 
 def test_men_letter_sizes_follow_the_human_table():
