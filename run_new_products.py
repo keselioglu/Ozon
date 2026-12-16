@@ -37,7 +37,9 @@ Steps (each logged; any failure stops before the upload and is reported):
      to complete the day's total (short categories now, failed imports after step 8)
   5. translate only the picked products that have no translation yet (auto_translate; task #398: the
      description is 300-480 characters from the source page's facts, M&S specs_json / H&M
-     hm_catalog.specs_for_translation; report new_descriptions = {generated, min_chars, max_chars})
+     hm_catalog.specs_for_translation; report new_descriptions = {generated, min_chars, max_chars}).
+     Task #413: up to TRANSLATE_WORKERS at once, TRANSLATE_AHEAD products ahead of the build, which still
+     picks one product at a time in its own order (Translations; report translations)
   6. build Ozon items (same builders/rules as the existing uploads), drop offer_ids that
      already exist on Ozon and any offer_id that appears twice (ambiguous -> skip)
   7. upload (/v3/product/import), log to new_items_submitted.json / upload_tasks.jsonl
@@ -64,9 +66,11 @@ import os
 import random
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 if sys.platform == "win32":
@@ -148,6 +152,15 @@ _HM_PAGES = {}
 PLACEHOLDER_TRANSLATION = {"name": "Проверка", "description": "Проверка", "material_id": None,
                            "material_text": "Проверка", "material_composition": "Состав: проверка",
                            "care_text": "Проверка", "hashtags": "#a #b #c #d #e"}
+# Task #413: one translation takes about 14 s (2026-12-15: 450 in 103 min, 12-16: 299 in 72 min); a 2,000-offer
+# night needs about 500 new ones, ~120 min one at a time, in a ~130 min window between the end of the M&S reads
+# and BUILD_UNTIL_S. The build now translates the next TRANSLATE_AHEAD products of its own order in the
+# background, TRANSLATE_WORKERS at a time (Translations); every pick decision stays in the build loop, in order.
+# 1 = one at a time inside the build loop, as before.
+TRANSLATE_WORKERS = 4
+TRANSLATE_AHEAD = 8
+_TRANSLATION_LOCK = threading.Lock()   # ozon_translations.py is read and rewritten whole by every append
+_CLIENT_LOCK = threading.Lock()        # one Anthropic client per run, shared by the translation threads
 
 
 def log(msg=""):
@@ -1155,24 +1168,35 @@ def translate(brand, article, name, specs_json, dry_run, client_box, report=None
     """The article's translation entry: the one on file, a placeholder in a dry run, else a new one from
     auto_translate (specs_json = the source page's facts, passed through unchanged; task #398: the
     description is 300-480 characters from them), appended to ozon_translations.py and counted in
-    report["new_descriptions"]. -> (entry, None) or (None, reason)."""
+    report["new_descriptions"]. -> (entry, None) or (None, reason).
+    Task #413: runs in the build's translation threads too; the file append, PRODUCT_TRANSLATIONS and
+    new_descriptions are updated under one lock, and the Anthropic client is made once per client_box."""
     from ozon_translations import PRODUCT_TRANSLATIONS
     if article in PRODUCT_TRANSLATIONS:
         return PRODUCT_TRANSLATIONS[article], None
     if dry_run:
         return dict(PLACEHOLDER_TRANSLATION), None
-    import anthropic
     import auto_translate as at
-    client_box.setdefault("c", anthropic.Anthropic())
-    entry, err = at.generate_translation(article, name, specs_json, client=client_box["c"], brand=brand, **({"men": True} if men else {}))
+    client = anthropic_client(client_box)
+    entry, err = at.generate_translation(article, name, specs_json, client=client, brand=brand, **({"men": True} if men else {}))
     if err:
         return None, err
     if men and "женск" in json.dumps(entry, ensure_ascii=False).lower():
         return None, "a men's product got women's words (женск...) - skipped"
-    at.append_translation_to_file(article, entry)
-    PRODUCT_TRANSLATIONS[article] = entry
-    note_new_description(report, entry)
+    with _TRANSLATION_LOCK:
+        at.append_translation_to_file(article, entry)
+        PRODUCT_TRANSLATIONS[article] = entry
+        note_new_description(report, entry)
     return entry, None
+
+
+def anthropic_client(client_box):
+    """client_box["c"], made on first use (one client per run, shared by the translation threads)."""
+    with _CLIENT_LOCK:
+        if "c" not in client_box:
+            import anthropic
+            client_box["c"] = anthropic.Anthropic()
+        return client_box["c"]
 
 
 def note_new_description(report, entry):
@@ -1197,6 +1221,112 @@ def note_new_description(report, entry):
         pass
 
 
+class Translations:
+    """Task #413: the build's translations, up to `workers` at once, for the next `ahead` products of the build
+    order (prefetch(), called by the build loop before each product). The build takes each product's result with
+    get(): it waits for a translation started ahead, or calls translate() itself, as before. translate() is
+    looked up at call time (tests replace it). One translate() call per article key -- ("M&S", T-code) or
+    ("H&M", 10-digit article) -- in a run, a failed one included: a second page of the article gets the same
+    result. Nothing is started once clock() reaches the deadline. A dry run or workers 1 starts no thread
+    (translations one at a time in the build loop). finish() drops the translations not started and waits for
+    the running ones: what they made is in ozon_translations.py, for the night the product is built. Every pick
+    decision stays with the caller, so the chosen products are the same as one at a time."""
+
+    def __init__(self, dry_run, client_box, report, workers=None, ahead=None, deadline=None, clock=time.monotonic):
+        self.dry_run, self.client_box, self.report = dry_run, client_box, report
+        self.workers = max(1, int(TRANSLATE_WORKERS if workers is None else workers))
+        self.ahead = max(0, int(TRANSLATE_AHEAD if ahead is None else ahead))
+        self.deadline, self.clock = deadline, clock
+        self.pool = None
+        self.jobs = {}          # key -> Future, translations started ahead
+        self.results = {}       # key -> (entry, err), taken by the build
+        self.new_ok = set()     # keys translated (new) in this run
+        self.generated = self.failed = 0
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def key_for(brand, p):
+        if brand == "M&S":
+            art = p["rows"][0].get("ms_article_code")
+            return ("M&S", art) if art else None
+        return ("H&M", p["rec"]["article"])
+
+    def _call(self, brand, p):
+        """translate() for one product (the same arguments as before task #413), counted when it is new."""
+        import hm_catalog as hc
+        import ozon_translations
+        key = self.key_for(brand, p)
+        new = not self.dry_run and key[1] not in ozon_translations.PRODUCT_TRANSLATIONS
+        try:
+            if brand == "M&S":
+                res = translate("M&S", key[1], p["name"], p["rows"][0].get("specs_json"), self.dry_run,
+                                self.client_box, report=self.report)
+            else:
+                rec, det = p["rec"], p["detail"]
+                res = translate("H&M", rec["article"], rec["title"], hc.specs_for_translation(det), self.dry_run,
+                                self.client_box, report=self.report, men=bool(rec.get("men")))
+        except BaseException:
+            if new:
+                with self._lock:
+                    self.failed += 1
+            raise
+        if new:
+            with self._lock:
+                if res[0]:
+                    self.generated += 1
+                    self.new_ok.add(key)
+                else:
+                    self.failed += 1
+        return res
+
+    def prefetch(self, order, start):
+        """Starts the translations of the `ahead` products order[start:start + ahead] (order = (brand, label,
+        product) in build order, order[start] = the product about to be built) that have none on file and none
+        started."""
+        if self.dry_run or self.workers <= 1:
+            return
+        import ozon_translations
+        for brand, _label, p in order[start:start + self.ahead]:
+            if self.deadline is not None and self.clock() >= self.deadline:
+                return
+            try:
+                key = self.key_for(brand, p)
+            except (KeyError, IndexError, TypeError, AttributeError):
+                continue                                # the build reports it when it gets there
+            if key is None or key in self.jobs or key in self.results \
+                    or key[1] in ozon_translations.PRODUCT_TRANSLATIONS:
+                continue
+            if self.pool is None:
+                try:
+                    anthropic_client(self.client_box)   # made once, before the first translation starts
+                except Exception:
+                    pass                                # translate() makes it (and reports the error) itself
+                self.pool = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="translate")
+            self.jobs[key] = self.pool.submit(self._call, brand, p)
+
+    def get(self, brand, p):
+        """-> translate()'s (entry, None) or (None, reason) for the product the build handles now."""
+        key = self.key_for(brand, p)
+        if key is None:
+            return None, "no article"
+        if key not in self.results:
+            job = self.jobs.get(key)
+            self.results[key] = job.result() if job is not None else self._call(brand, p)
+        return self.results[key]
+
+    def finish(self):
+        """Stops the pool (translations not started are dropped, running ones finish) -> report["translations"]
+        = {workers, generated, failed, ahead_unused}."""
+        if self.pool is not None:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+        with self._lock:
+            out = {"workers": 1 if self.dry_run else self.workers, "generated": self.generated,
+                   "failed": self.failed, "ahead_unused": len(self.new_ok - set(self.results))}
+        if isinstance(self.report, dict):
+            self.report["translations"] = out
+        return out
+
+
 def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, report, deadline=None,
                    clock=time.monotonic):
     """Whole products, category by category, in priority order, until each category's
@@ -1207,6 +1337,8 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
     deadline (a clock() value; None = remaining["build_deadline"], the run's BUILD_UNTIL_S mark, or none): no
     further product is built (translated) once it is reached, so the upload starts in time;
     report["build_stopped"] says so.
+    Task #413: the next TRANSLATE_AHEAD products' translations run in the background, TRANSLATE_WORKERS at a
+    time (Translations; report["translations"]); the products are still built one by one, in this order.
     -> (chosen, spares), both lists of (brand, label, items, source)."""
     import hm_catalog as hc
     import upload_to_ozon as u
@@ -1233,21 +1365,25 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
     later, overflow = [], []   # not built yet / built but too big for its category's share
     built_ids = set()
     built_variants = set()   # variant_aspects.variant_key of every item built in this run
+    translations = Translations(dry_run, client_box, report, deadline=deadline, clock=clock)
+    # the build order, for the translations started ahead: the queues the loop below does not leave at once
+    flat, flat_at = [], {}
+    for qi, (brand, label, products) in enumerate(queues):
+        flat_at[qi] = len(flat)
+        if not (per_left.get((brand, label)) is None and brand not in open_brands):
+            flat.extend((brand, label, p) for p in products)
 
     def build(brand, label, p):
         """-> (entry, None) or (None, reason)."""
         if brand == "M&S":
             art = p["rows"][0].get("ms_article_code")
-            specs = p["rows"][0].get("specs_json")
-            tr, err = translate("M&S", art, p["name"], specs, dry_run, client_box, report=report) if art \
-                else (None, "no article")
+            tr, err = translations.get("M&S", p)
             if not tr:
                 return None, f"translation: {err}"[:80]
             items, why = ms_items_for(p, {art: tr}, dry_run, dup_checks)
         else:
             rec, det = p["rec"], p["detail"]
-            tr, err = translate("H&M", rec["article"], rec["title"], hc.specs_for_translation(det), dry_run,
-                                client_box, report=report, men=bool(rec.get("men")))
+            tr, err = translations.get("H&M", p)
             if not tr:
                 return None, f"translation: {err}"[:80]
             items = hc.build_items(rec, det, tr, u.TRY_TO_USD_RATE, u.package_dimensions(rec["title"]))
@@ -1279,64 +1415,69 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
                 f"{RUN_LIMIT_TEXT}); the upload goes ahead with what is built")
         return True
 
-    for brand, label, products in queues:
-        key = (brand, label)
-        for i, p in enumerate(products):
-            if out_of_time():
+    try:
+        for qi, (brand, label, products) in enumerate(queues):
+            key = (brand, label)
+            for i, p in enumerate(products):
+                if out_of_time():
+                    break
+                cap = per_left.get(key)
+                if cap is None and brand not in open_brands:
+                    break
+                main_open = total_left > 0 and (cap is None or cap > 0)
+                if not main_open and reserve_left <= 0:
+                    later.extend((brand, label, q) for q in products[i:])
+                    break
+                translations.prefetch(flat, flat_at[qi] + i)
+                entry, why = build(brand, label, p)
+                if why:
+                    skipped[why] += 1
+                    continue
+                n = len(entry[2])
+                if main_open and n <= total_left and (cap is None or n <= cap):
+                    chosen.append(entry)
+                    total_left -= n
+                    if cap is not None:
+                        per_left[key] = cap - n
+                elif reserve_left > 0:
+                    spares.append(entry)
+                    reserve_left -= n
+                else:
+                    overflow.append(entry)
+        # Reserve, step 1: categories came up short -> complete the day's total from the spares.
+        used = 0
+        for entry in list(spares) + overflow:
+            if total_left <= 0:
                 break
-            cap = per_left.get(key)
-            if cap is None and brand not in open_brands:
+            n = len(entry[2])
+            if n <= total_left:
+                chosen.append(entry)
+                if entry in spares:
+                    spares.remove(entry)
+                else:
+                    overflow.remove(entry)
+                total_left -= n
+                used += n
+        # Still short (whole products / sold out / duplicates): keep building the products found in the
+        # planned categories, best priority first, until the day's number is reached (+ the reserve).
+        for j, (brand, label, p) in enumerate(later):
+            if (total_left <= 0 and reserve_left <= 0) or out_of_time():
                 break
-            main_open = total_left > 0 and (cap is None or cap > 0)
-            if not main_open and reserve_left <= 0:
-                later.extend((brand, label, q) for q in products[i:])
-                break
+            translations.prefetch(later, j)
             entry, why = build(brand, label, p)
             if why:
                 skipped[why] += 1
                 continue
             n = len(entry[2])
-            if main_open and n <= total_left and (cap is None or n <= cap):
+            if 0 < total_left and n <= total_left:
                 chosen.append(entry)
                 total_left -= n
-                if cap is not None:
-                    per_left[key] = cap - n
+                used += n
             elif reserve_left > 0:
                 spares.append(entry)
                 reserve_left -= n
-            else:
-                overflow.append(entry)
-    # Reserve, step 1: categories came up short -> complete the day's total from the spares.
-    used = 0
-    for entry in list(spares) + overflow:
-        if total_left <= 0:
-            break
-        n = len(entry[2])
-        if n <= total_left:
-            chosen.append(entry)
-            if entry in spares:
-                spares.remove(entry)
-            else:
-                overflow.remove(entry)
-            total_left -= n
-            used += n
-    # Still short (whole products / sold out / duplicates): keep building the products found in the
-    # planned categories, best priority first, until the day's number is reached (+ the reserve).
-    for brand, label, p in later:
-        if (total_left <= 0 and reserve_left <= 0) or out_of_time():
-            break
-        entry, why = build(brand, label, p)
-        if why:
-            skipped[why] += 1
-            continue
-        n = len(entry[2])
-        if 0 < total_left and n <= total_left:
-            chosen.append(entry)
-            total_left -= n
-            used += n
-        elif reserve_left > 0:
-            spares.append(entry)
-            reserve_left -= n
+    finally:
+        translations.finish()
     if overflow:
         skipped["does not fit in what is left of the plan"] += len(overflow)
     report["skipped_at_build"] = dict(skipped)
@@ -1347,6 +1488,10 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
     if isinstance(nd, dict):
         log(f"New descriptions (task #398): {nd.get('generated')} generated, "
             f"{nd.get('min_chars')}-{nd.get('max_chars')} characters")
+    tr = report.get("translations") or {}
+    log(f"Translations: {tr.get('generated', 0)} generated (up to {tr.get('workers', 1)} at a time), "
+        f"{tr.get('failed', 0)} failed, {tr.get('ahead_unused', 0)} translated ahead but not built "
+        f"(kept for a later run)")
     return chosen, spares
 
 

@@ -13,9 +13,15 @@ M&S call, no writes):
   state nothing_planned                        -> OK
   created < MIN_SHARE (85%) of the day's number -> PROBLEM (the number = plan total, or Ozon's quota left at the
                                                  upload when that was lower), with what the run recorded about
-                                                 why (H&M short, M&S top-up, building stopped, over the quota)
+                                                 why: first H&M's shortfall against the H&M part of the plan
+                                                 ("H&M delivered C of its S, M&S top-up added T" / ", nothing
+                                                 made up for it", task #413), then building stopped, over the
+                                                 quota, the drops at build
   hm_blocked set (H&M answered 403 in 3 groups in a row, or the H&M Chrome would not start)
                                                -> PROBLEM: the slow read is still too fast, or H&M is down
+                                                 (a run from before the slow read, without hm_slow: "H&M blocked
+                                                 the read: ... (N product page(s) requested, run from before the
+                                                 slow read)", N = hm_reads.product_reads, task #413)
 Prints one summary line, then the PROBLEM lines, then `New products day OK` or `New products day: N problem(s)`.
 
   python health_new_products_fill_check.py
@@ -62,6 +68,12 @@ def created_by_brand(rec):
     return out
 
 
+def hm_planned(plan):
+    """The H&M part of the day's plan: the sum of plan.allocations' "H&M/<label>" values (0 when none)."""
+    allocations = plan.get("allocations") if isinstance(plan.get("allocations"), dict) else {}
+    return sum(_int(n) for key, n in allocations.items() if str(key).split("/", 1)[0] == "H&M")
+
+
 def check(rec, day, min_share=MIN_SHARE):
     """-> (lines, problems) for one history line (None = no run recorded). Pure; never raises."""
     if not isinstance(rec, dict):
@@ -89,6 +101,11 @@ def check(rec, day, min_share=MIN_SHARE):
     problems = []
     if total and created < min_share * total:
         why = []
+        hm_share = hm_planned(plan)
+        if hm_share > 0 and by.get("H&M", 0) < hm_share:
+            made_up = (f", M&S top-up added {sum(_int(n) for n in (top.get('added') or {}).values()):,}"
+                       if isinstance(rec.get("ms_top_up"), dict) else ", nothing made up for it")
+            why.append(f"H&M delivered {by.get('H&M', 0):,} of its {hm_share:,}{made_up}")
         if state == "failed":
             why.append(f"the run failed: {str(rec.get('error'))[:160]}")
         if isinstance(rec.get("build_stopped"), dict):
@@ -105,9 +122,15 @@ def check(rec, day, min_share=MIN_SHARE):
             why.append("dropped at build: " + ", ".join(f"{k} {v}" for k, v in top3))
         problems.append(f"PROBLEM: the run created {created:,} of the day's {total:,} offers, under "
                         f"{min_share:.0%}" + (f" ({'; '.join(why)})" if why else ""))
-    if rec.get("hm_blocked"):
+    if rec.get("hm_blocked") and isinstance(rec.get("hm_slow"), dict):
         problems.append(f"PROBLEM: H&M stopped the slow read: {str(rec['hm_blocked'])[:200]} "
                         f"({_int(slow.get('product_pages'))} product page(s) read before)")
+    elif rec.get("hm_blocked"):
+        # a run from before the slow read (no hm_slow): its own count of H&M product pages, not "0 read"
+        reads = rec.get("hm_reads") if isinstance(rec.get("hm_reads"), dict) else {}
+        problems.append(f"PROBLEM: H&M blocked the read: {str(rec['hm_blocked'])[:200]} "
+                        f"({_int(reads.get('product_reads'))} product page(s) requested, run from before the "
+                        f"slow read)")
     return [line], problems
 
 

@@ -499,6 +499,27 @@ Rules shared by the jobs (2026-11-30):
     were re-planned once on 2026-12-16.
   - A translation answer cut off mid-text or empty is asked for once more with `RETRY_MAX_TOKENS` (3000);
     14 products were lost to that on 2026-12-16.
+  - **Translations in parallel** (task #413). One translation takes about 14 s (12-15: 450 in 103 min, 12-16: 299
+    in 72 min). A 2,000-offer night needs about 500 new ones, about 120 min one at a time, and the window from the
+    end of the M&S reads (~04:40) to 06:50 is about 130 min. `pick_and_build` now translates the next
+    `TRANSLATE_AHEAD` (8) products of its own build order in the background, up to `TRANSLATE_WORKERS` (4) at a time
+    (`Translations`, a `ThreadPoolExecutor` started with the first translation). The build loop still handles one
+    product at a time, in the same order: it waits for that product's translation, and every pick / reserve /
+    overflow / dedupe / variant-clash decision stays in it, so chosen and spares are the same as one at a time.
+    - **One call per article key**, ("M&S", T-code) or ("H&M", 10-digit article), per run. This includes a failed
+      one: a second colour page of the article gets the same result, skip reason `translation: ...` as before.
+    - **Deadline**: nothing is started once `BUILD_UNTIL_S` is reached.
+    - **Locking**: `translate()` appends to `ozon_translations.py` (read and rewritten whole) and updates
+      `PRODUCT_TRANSLATIONS` / `new_descriptions` under `_TRANSLATION_LOCK`. The Anthropic client is made once
+      (`anthropic_client()`, `_CLIENT_LOCK`). `translate` is looked up at call time, so tests can still replace it.
+    - **Leftovers**: at the end, translations not started are dropped and running ones finish. Products translated
+      ahead but not built stay candidates, and their translation is used on a later night.
+    - **Dry run**, or `TRANSLATE_WORKERS` 1: no thread, one at a time in the loop as before.
+    - **Report / history** (additive): `translations` = `{workers, generated, failed, ahead_unused}`, plus the log
+      line `Translations: N generated (up to 4 at a time), F failed, U translated ahead but not built (kept for a
+      later run)`. The Done line, the Telegram text and the exit codes are unchanged.
+    - Lower `TRANSLATE_WORKERS` if Anthropic rate limits show up as more `translation:` skips. Tests:
+      `tests/test_new_products_parallel_translate.py`.
   - **Known limits**: one upload at about 06:30, so a restart during the night costs the whole day (no
     checkpoint yet); M&S had about 2,100 addable products on 2026-12-16 (about a week at 1,300 offers a night).
   - Check `new-products-day-filled`. Tests: `tests/test_new_products_slow_run.py`; conftest sets the rests and
@@ -850,10 +871,18 @@ What the Ozon checks cover:
 - `new-products-day-filled` (owner 2026-12-16, not pre_merge: it reads live data): `health_new_products_fill_check.py`
   (stdlib, read-only; `--date`, `--history`) reads the day's last real line of `new_products_history.jsonl`. It fails
   when the run created under 85% (`MIN_SHARE`) of the day's number (plan left, or `plan.quota_left_at_upload` when
-  lower), naming what the run recorded (build / M&S time stop, over the quota, H&M skipped, top 3 build skips), or
-  when `hm_blocked` is set (H&M blocked the slow read, or its Chrome would not start). No line for the day or
-  `nothing_planned` passes. Prints one summary line (created of the number, M&S / H&M, slow-read pages and groups,
-  the M&S top-up), the PROBLEM lines, then `New products day OK` or `New products day: N problem(s)`.
+  lower), naming what the run recorded, or when `hm_blocked` is set (H&M blocked the slow read, or its Chrome would
+  not start). No line for the day or `nothing_planned` passes. Prints one summary line (created of the number, M&S /
+  H&M, slow-read pages and groups, the M&S top-up), the PROBLEM lines, then `New products day OK` or `New products
+  day: N problem(s)`.
+  - **Reasons**: H&M's shortfall first (task #413): when the "H&M/..." values of `plan.allocations` add up to S > 0
+    and H&M created C < S, "H&M delivered C of its S" plus ", M&S top-up added T" (`ms_top_up.added` summed) or
+    ", nothing made up for it". Then build / M&S time stop, over the quota, H&M skipped, and the top 3 build skips.
+  - **A run from before the slow read** (`hm_blocked` but no `hm_slow`): "PROBLEM: H&M blocked the read: ... (N
+    product page(s) requested, run from before the slow read)", N = `hm_reads.product_reads`. Lines with `hm_slow`
+    keep "H&M stopped the slow read: ... (N product page(s) read before)".
+  - 2026-12-16 (03:00 run, old code) gives "H&M delivered 272 of its 945, nothing made up for it" and "102 product
+    page(s) requested".
   `job-product-list` is disabled (task removed); `log-product-list` now waits on `OzonSales_DailyNewProducts`.
 - `new-products-hm-flood` (task #367, not pre_merge: it reads live logs): `health_hm_flood_check.py` (stdlib,
   read-only, no H&M or Ozon call) counts today's (local date; `--date YYYY-MM-DD`, `--log-dir PATH`)
