@@ -760,6 +760,32 @@ pairs only those 2 were one design): `lookalike_fixtures.json` keeps the 8 pairs
   install_lookalike_task.py` (dry-run mode) / `--go-live` (apply); PT1H, IgnoreNew, start when available. Checks `job-lookalike-merge` / `log-lookalike-merge`.
 - Tests: `tests/test_lookalike_merge.py` (Ozon and Claude faked).
 
+## Claude model and AI spend (owner 2026-12-16)
+
+Owner: "translation w anthropic api is very expensive" -> test, then "switch both to haiku low effort and add a
+log of daily/weekly spent in the ozon sales ui".
+- **Model**: `auto_translate.MODEL` = `claude-haiku-5-5`, `auto_translate.EFFORT` = `"low"` (`output_config.effort`),
+  used by the 03:00 new-products translations (`generate_translation`) and the 07:30 content job
+  (`content_text.build_annotation` / `build_label`, `content_attributes.ask_model` import both). Test on the same
+  30 real products (15 M&S, 15 H&M) through the job's own code: Opus 5 30/30 valid descriptions at $0.047 a
+  product; Haiku 5.5 effort medium 30/30 at $0.0024 but content descriptions 3/8 (thinking used the whole
+  1,200-token answer -> empty text); Haiku 5.5 effort **low** 30/30 (302-460 characters) at **$0.0015** a product,
+  content 8/8 descriptions + 8/8 labels at $0.0009 a group. Before: about $17-24 a day ($14-21 new products,
+  ~$1.50 content, ~$1 lookalike). Thinking counts against `max_tokens`: keep effort low, or answers get cut off.
+  `lookalike_merge.py` stays on Sonnet 5.5 (photos), `fix_hashtags.py` (manual) keeps its own model.
+- **Spend log** `ai_usage.py`: every call site runs `ai_usage.record(response, job)` right after
+  `messages.create` (jobs `new_products`, `content`, `lookalike`, `hashtags`) -> gitignored `ai_usage.jsonl`
+  `{at, date, job, model, in, out, cache_read, cache_write, cost_usd}` (list prices in `PRICES`, cache read 0.1x,
+  write 1.25x, Haiku over 100K-token prompts $0.50/$2.50; an unknown model -> cost null, "unpriced"). `record()`
+  never raises and skips a response without usage (test fakes); conftest points `LOG_FILE` at a tmp file.
+  `spend_summary(lines, today)`: today, yesterday, last 7 / 30 days, the last 7 days by job, the last 4 Mon-Sun
+  weeks. `python ai_usage.py` prints it.
+- **App**: the first card of the Daily tasks tab, "AI spend (Anthropic API)" (`planner_ui.ai_spend_section`,
+  collected on the worker thread by `collect_ai_spend`, local file only): Today / Yesterday / Last 7 days / Last
+  30 days / This week (Mon-Sun) / Last week ($ and calls), a "last 7 days" table Day | New products | Content |
+  Lookalike | Other | Total (`_render_table`), note "spend logged since <first day>". The log starts 2026-12-16
+  (no history before). Check `ai-spend`. Tests `tests/test_ai_usage.py`.
+
 ## Health checks
 
 `health_checks.json` (in this folder) lists what must keep working. Dev Manager runs every check daily at
@@ -1404,7 +1430,23 @@ shows all six (the new-products card, `planner_ui.new_products_metrics`, and the
   (every 30 min)"; the card has the three stock metrics (`TASK_METRIC_APPLIES` /
   `TASK_SECTION_FIELDS`), the examples panel (`STOCK_EXAMPLE_KEYS`) and the note "today: N run(s), K
   skipped" (`hm_rolling_note()`; " · dry run (nothing pushed to Ozon)" as a warning while it runs dry).
-  A disabled task's result reads "... (disabled)" (the retired 02:00 "H&M stock update" card).
+  A disabled task's result reads "... (disabled)". Owner 2026-12-16: the retired 02:00 "H&M stock update"
+  card is hidden while its task is disabled (`HIDDEN_WHEN_DISABLED`; re-enabling it shows the card again),
+  and the 30 min card adds five stock-age steps counted in H&M OFFERS (one per size) that Ozon shows on sale
+  or ready to sell ("Продаётся" / "Готов к продаже", = `fix_product_errors.FOR_SALE`; owner "change it to
+  offers, include all that are ready to sale"): "Up to date (last 24 h)", "Updated in 24-48 hours", "Updated
+  in 48-72 hours", "Updated in 72-96 hours", "Older than 96 h or never read" (the last two, past the 72 h
+  cycle, in the warning colour when above 0). An offer's age = its colour article row's
+  `checks.stock.last_good_at` in `product_register.json`; an offer on sale with no row = never read. The
+  sale status comes from `hm_sale_status.py` (read-only Ozon: `/v3/product/list` H&M + `/v3/product/info/list`
+  statuses -> gitignored `hm_sale_status.json` `{version, built_at, offers {offer_id: status_name}}`), re-read
+  by the Daily tasks worker (`collect_daily_status` -> `hm_sale_status.refresh_if_old`) at most once an hour
+  (~20 s; a failed read keeps the old file and adds an error line). Without the file every H&M offer is
+  counted and the card's note says so (warning). The note adds "stock age: N H&M offers on sale or ready to
+  sell (Ozon status HH:MM)". Data: `task_status.hm_stock_age(register, now, for_sale)` ->
+  `task_metrics["hm_stock_age"]`, card text `planner_ui.hm_stock_age_metrics()` / `hm_stock_age_note()`.
+  Check `hm-stock-age` (`python hm_sale_status.py --check`). conftest stubs `hm_sale_status.refresh_if_old`
+  (tests call `_refresh_if_old` with a fake `call`). Tests: `tests/test_hm_stock_age.py`.
 - `OzonSales_DailyFixProductErrors` (task #241): key `fix_errors`, from the last
   valid line of `product_error_fixes_history.jsonl` (`fix_product_errors.py`;
   `task_status._fix_errors_metrics`): `date` (the line's `date`, else `at` as
