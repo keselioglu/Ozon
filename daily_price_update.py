@@ -31,6 +31,12 @@ cost rises so far that cost / 0.48 > the ladder price, the price is held at
 cost / 0.48 (counted as "held_at_campaign_limit"); old_price is raised to match
 if needed, since Ozon rejects old_price < price.
 
+Ozon also refuses a price whose crossed-out price is above it by too little (2026-12-16: 148 offers
+whose campaign price was just under the first price, "скидка должна быть больше 5%" / "больше 4.90"):
+price up to 3.90 USD -> more than 0.20 above, up to 97.00 -> more than 5% above, over 97.00 -> more
+than 4.90 above. Then old_price = price (no crossed-out price), which Ozon accepts: crossed_out(),
+counted as "no_crossed_out".
+
 BRANDS (from the offer_id): M&S = MS_FAMILY_PREFIXES, cost (TRY) from
 price_history.jsonl (refresh_prices.py). H&M = HM-, HM1-, 1-HM- ... (HM_RE),
 cost (TRY) from hm_price_history.jsonl (written by the 02:00 refresh_hm_stock.py
@@ -131,7 +137,8 @@ BRANDS = ("M&S", "H&M")
 COST_LABEL = {"M&S": "M&S price", "H&M": "H&M cost"}
 LADDER_COUNTERS = ("new_at_4x", "drop_to_3x", "drop_to_2_7x", "drop_to_2_43x", "sold_clock_reset",
                    "waiting", "held_at_campaign_limit", "skipped_non_usd", "skipped_no_cost",
-                   "skipped_old_cost")    # task #401: an H&M cost older than hm_cost_max_age_hours()
+                   "skipped_old_cost",    # task #401: an H&M cost older than hm_cost_max_age_hours()
+                   "no_crossed_out")      # 2026-12-16: crossed-out price left off, gap under Ozon's minimum
 HM_COST_EXTRA_HOURS = 12               # task #401: an H&M cost may be the H&M stock cycle (72 h) + 12 h old
 START_KINDS = ("backdated_14", "from_upload", "fresh")   # H&M ladder start, see hm_start_entry
 INFO_BATCH = 100                       # offer_ids per /v3/product/info/list call (H&M start read)
@@ -158,6 +165,34 @@ def floor_price(cost_usd):
 
 def ladder_price(first_price, stage):
     return round(first_price * LADDER[stage], 2)
+
+
+# Ozon's minimum gap between old_price (crossed out) and price, by price (USD; Ozon's refusals 2026-12-16:
+# "Предельная цена в промежутке от 3.9 до 97 — скидка должна быть больше 5%",
+# "Предельная цена выше 97.00 — скидка должна быть больше 4.90"; up to 3.90 it is 20 RUB, about 0.20 USD)
+OLD_PRICE_TIERS = (3.90, 97.00)
+OLD_PRICE_MIN_GAP_LOW = 0.20
+OLD_PRICE_MIN_SHARE = 0.05
+OLD_PRICE_MIN_GAP_HIGH = 4.90
+
+
+def crossed_out(first_price, price):
+    """old_price to send: the first price when it is above the price by more than Ozon's minimum gap, else the
+    price itself (no crossed-out price; Ozon refuses the whole price update otherwise). The 5% is taken of the
+    crossed-out price (the stricter reading), and a cent is kept as margin. Pure."""
+    price = round(float(price), 2)
+    old = round(max(float(first_price), price), 2)
+    gap = round(old - price, 2)
+    if gap <= 0:
+        return price
+    low, high = OLD_PRICE_TIERS
+    if price > high:
+        need = OLD_PRICE_MIN_GAP_HIGH
+    elif price > low:
+        need = OLD_PRICE_MIN_SHARE * old
+    else:
+        need = max(OLD_PRICE_MIN_GAP_LOW, OLD_PRICE_MIN_SHARE * old)
+    return old if gap >= need + EPS else price
 
 
 def in_stock_days_to_add(entry, today, in_stock):
@@ -455,7 +490,9 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
                 campaign.append((item.get("product_id"), oid, new_price, kind))
             if kind in ("deep", "shallow") and len(camp_examples) < 8:
                 camp_examples.append((oid, kind, round(cost_usd, 2), ladder_new, new_price, new_min))
-        new_old = max(entry["first_price"], new_price)  # Ozon rejects old_price < price
+        new_old = crossed_out(entry["first_price"], new_price)  # never < price, never a too-small discount
+        if new_old <= new_price and entry["first_price"] > new_price + EPS:
+            s["no_crossed_out"] += 1
         if event == "new":
             s["new_at_4x"] += 1
         elif event == "drop":
@@ -501,6 +538,7 @@ def print_plan(brand, bp, show_rows=False):
     print(f"  sold, clock restarted {s['sold_clock_reset']:,}")
     print(f"  waiting               {s['waiting']:,}")
     print(f"  held at campaign limit (ladder price was below cost/0.48) {s['held_at_campaign_limit']:,}")
+    print(f"  no crossed-out price (discount under Ozon's minimum: 5%, $4.90 over $97) {s.get('no_crossed_out', 0):,}")
     if bp.get("cost_max_age_hours") is not None:   # task #401: H&M's per-offer cost age rule
         print(f"  skipped: {s['skipped_no_cost']:,} no {COST_LABEL[brand]}, {s['skipped_old_cost']:,} "
               f"{COST_LABEL[brand]} older than {bp['cost_max_age_hours']:g} h, {s['skipped_non_usd']:,} non-USD")

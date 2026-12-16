@@ -133,6 +133,23 @@ def _with_campaign(monkeypatch, state, records, rejected=None):
     return sent, camp
 
 
+def test_campaign_price_just_under_the_first_price_has_no_crossed_out_price(env, monkeypatch):
+    """2026-12-16: Ozon refused 148 updates whose campaign price was under 5% below the crossed-out price.
+    M&S cost $10: ladder 40.00; deep 39.00 (2.5% off) -> old_price 39.00, counted; deep 30.00 keeps 40.00."""
+    tmp_path, state, _ = env
+    records = {11: {"enrolled": True, "deep": 39.0, "shallow": 45.0},
+               12: {"enrolled": True, "deep": 30.0, "shallow": 45.0}}
+    sent, camp = _with_campaign(monkeypatch, state, records)
+    assert _run(monkeypatch, "--apply") == 0
+    price = {u["offer_id"]: u for u in sent}
+    assert (price["MS-A-1"]["price"], price["MS-A-1"]["old_price"]) == ("39.00", "39.00")
+    assert (price["MS-B-1"]["price"], price["MS-B-1"]["old_price"]) == ("30.00", "40.00")
+    plan = json.loads((tmp_path / dpu.PLAN_FILE).read_text(encoding="utf-8"))
+    assert plan["offers"]["MS-A-1"]["old_price"] == 39.0
+    hist = [json.loads(x) for x in (tmp_path / dpu.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
+    assert hist[-1]["by_brand"]["M&S"]["no_crossed_out"] == 1
+
+
 def test_price_job_pushes_min_of_ladder_and_campaign(env, monkeypatch):
     """M&S cost $10 (ladder 40.00, limit 20.83), H&M cost $20 (ladder 80.00, limit 41.67)."""
     tmp_path, state, _ = env

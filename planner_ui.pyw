@@ -4369,6 +4369,46 @@ def price_mgmt_cells(row):
     return out
 
 
+PRICE_MGMT_CAMPAIGN_FOOTNOTE = (
+    "Campaigns: offers live on Ozon. Elastic Boosting \"in\" is split by how the last 05:00 price job priced the "
+    "offer (deep / shallow / own price, or an earlier price it kept), then by the boost Ozon gives now; \"not in\" "
+    "has one reason per offer, the first that applies. Other campaigns: in it, or offered by Ozon and not in.")
+
+
+def price_mgmt_campaign_cells(row):
+    """Display cells for one campaign summary row: label (parts indented), then M&S / H&M / Other. Pure."""
+    label = str(row.get("label") or row.get("key") or "")
+    out = [("      " + label) if row.get("level") else label]
+    for b in PRICE_MGMT_BRANDS:
+        v = row.get(b)
+        out.append(f"{v:,}" if isinstance(v, int) else "-" if v is None else str(v))
+    return out
+
+
+def price_mgmt_campaign_note(doc, today=None):
+    """One line under the campaign table: the price plan's date (flagged when not today) and the offers Ozon is
+    reviewing (quarantine). '' without an Elastic Boosting summary. Pure, never raises."""
+    el = (doc or {}).get("elastic") if isinstance(doc, dict) else None
+    if not isinstance(el, dict):
+        return ""
+    today = today or _date.today().isoformat()
+    plan = el.get("plan_date")
+    parts = [f"Elastic Boosting {el.get('id')}"]
+    if not plan:
+        parts.append("no price plan saved yet (price_plan.json): \"in\" counts as kept, \"not in\" by Ozon only")
+    elif plan != today:
+        parts.append(f"priced by the price job of {plan} (not today)")
+    else:
+        parts.append(f"priced by today's price job ({plan})")
+    try:
+        q = int(el.get("quarantined") or 0)
+    except (TypeError, ValueError):
+        q = 0
+    if q:
+        parts.append(f"{q:,} in it under Ozon's price review (quarantine)")
+    return " · ".join(parts)
+
+
 def price_mgmt_asof(doc, now=None):
     """(text, stale) for the header. Pure, never raises."""
     built = parse_iso((doc or {}).get("built_at")) if isinstance(doc, dict) else None
@@ -4418,7 +4458,27 @@ class PriceManagementTab(_WidgetHelpers):
         self.summary.pack(anchor="w", pady=(6, 0))
         self.msg = self.label(outer, "", 9, MUTED, wraplength=self.px(1100))
         self.msg.pack(anchor="w", pady=(2, 0))
-        self.label(outer, PRICE_MGMT_FOOTNOTE, 8, MUTED, wraplength=self.px(1100)).pack(anchor="w", pady=(6, 0))
+        # footnotes at the bottom first, so the campaign table takes the height that is left (scrolls if short)
+        self.label(outer, PRICE_MGMT_FOOTNOTE + " " + PRICE_MGMT_CAMPAIGN_FOOTNOTE, 8, MUTED,
+                   wraplength=self.px(1100)).pack(side="bottom", anchor="w", pady=(6, 0))
+        self.camp_note = self.label(outer, "", 9, MUTED, wraplength=self.px(1100))
+        self.camp_note.pack(side="bottom", anchor="w", pady=(4, 0))
+        # campaign summary (owner 2026-12-16): Elastic Boosting in / not in with reasons, then other campaigns
+        self.label(outer, "Campaigns", 11, bold=True).pack(anchor="w", pady=(10, 0))
+        cbox = tk.Frame(outer, bg=BG)
+        cbox.pack(anchor="w", fill="y", expand=True, pady=(4, 0))
+        self.ctree = ttk.Treeview(cbox, columns=("step",) + PRICE_MGMT_BRANDS, show="headings",
+                                  selectmode="none", height=6)
+        self.ctree.heading("step", text="Campaign", anchor="w")
+        self.ctree.column("step", width=self.px(470), anchor="w", stretch=False)
+        for b in PRICE_MGMT_BRANDS:
+            self.ctree.heading(b, text=b, anchor="e")
+            self.ctree.column(b, width=self.px(110), anchor="e", stretch=False)
+        self.ctree.tag_configure("group", font=(FONT, 9, "bold"), background="#2c2f36")
+        cscroll = ttk.Scrollbar(cbox, orient="vertical", command=self.ctree.yview)
+        self.ctree.configure(yscrollcommand=cscroll.set)
+        self.ctree.pack(side="left", fill="y", expand=True)
+        cscroll.pack(side="left", fill="y")
         self.app.root.after(DAILY_FIRST_REFRESH_MS, self._first_load)
 
     def _load(self):
@@ -4434,11 +4494,19 @@ class PriceManagementTab(_WidgetHelpers):
 
     def render(self, doc):
         self.tree.delete(*self.tree.get_children())
+        self.ctree.delete(*self.ctree.get_children())
         text, stale = price_mgmt_asof(doc)
         self.asof_label.configure(text=text, fg=STATUS["warning"] if stale else MUTED)
         if not doc:
             self.summary.configure(text="")
+            self.camp_note.configure(text="")
             return
+        crows = doc.get("campaign_rows") or []
+        for row in crows:
+            self.ctree.insert("", "end", values=price_mgmt_campaign_cells(row),
+                              tags=() if row.get("level") else ("group",))
+        self.camp_note.configure(text=price_mgmt_campaign_note(doc) if crows else
+                                 "No campaign summary yet: click Refresh.")
         for row in doc.get("rows") or []:
             tag = ()
             if str(row.get("key", "")).startswith("campaign"):

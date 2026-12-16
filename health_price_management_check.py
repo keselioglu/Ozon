@@ -4,8 +4,12 @@ Health check `price-management` (owner 2026-12-15): is the app's Price Managemen
 Reads price_management.json (written by price_management.py: the 05:00 run_price_update.bat after the price
 push, and the tab's Refresh). No Ozon call, no writes. Fails when the file is missing or unreadable, its
 built_at is older than 26 h, a row of price_management.ROWS is missing, the ladder rows count no offer at
-all, or the tab's own helpers (planner_ui.price_mgmt_cells / price_mgmt_asof) raise. Prints the table, then
-`Price management OK` or `Price management: N problem(s)`; exit 1 on a problem.
+all, or the tab's own helpers (planner_ui.price_mgmt_cells / price_mgmt_asof / price_mgmt_campaign_cells /
+price_mgmt_campaign_note) raise. Campaign summary (owner 2026-12-16): fails when the file has no
+campaign_rows, or, with an Elastic Boosting summary, a CAMPAIGN_ROWS row is missing, a group's parts don't add
+up to it, the boost group differs from "in", or in + not in differs from the live offers of a brand. No Elastic
+Boosting campaign on Ozon is a note. Prints the tables, then `Price management OK` or
+`Price management: N problem(s)`; exit 1 on a problem.
   python health_price_management_check.py [--file PATH]
 """
 import argparse
@@ -42,13 +46,50 @@ def check(doc, now=None):
                  for b in pm.LADDER_BRANDS)
     if not ladder:
         problems.append("the ladder rows count 0 offers (price_ladder_state.json empty or no live offer on it)")
+    problems += campaign_problems(doc)
     try:
         import planner_ui as ui
         for r in doc.get("rows") or []:
             ui.price_mgmt_cells(r)
         ui.price_mgmt_asof(doc)
+        for r in doc.get("campaign_rows") or []:
+            ui.price_mgmt_campaign_cells(r)
+        ui.price_mgmt_campaign_note(doc)
     except Exception as e:
         problems.append(f"the Price Management tab's helpers fail: {e}")
+    return problems
+
+
+GROUPS = {"el_in": ("el_in_deep", "el_in_shallow", "el_in_own", "el_in_kept"),
+          "el_boost": ("el_boost_55", "el_boost_25_54", "el_boost_under_25"),
+          "el_out": ("el_out_not_priced", "el_out_rule", "el_out_above", "el_out_in_range", "el_out_no_stock",
+                     "el_out_not_offered")}
+
+
+def campaign_problems(doc):
+    """The campaign summary's problems (list of str). Pure."""
+    rows = doc.get("campaign_rows")
+    if not isinstance(rows, list):
+        return ["no campaign summary in price_management.json (campaign_rows): run python price_management.py"]
+    if not doc.get("elastic"):
+        return []                                   # no Elastic Boosting campaign on Ozon: a note in main()
+    by = {r.get("key"): r for r in rows if isinstance(r, dict)}
+    missing = [k for k, _, _ in pm.CAMPAIGN_ROWS if k not in by]
+    if missing:
+        return [f"campaign rows missing: {', '.join(missing)}"]
+    n = lambda key, b: int(by[key].get(b) or 0)    # noqa: E731
+    problems = []
+    for b in pm.BRANDS:
+        for group, parts in GROUPS.items():
+            if n(group, b) != sum(n(k, b) for k in parts):
+                problems.append(f"{b}: '{by[group].get('label')}' is {n(group, b):,} but its rows add up to "
+                                f"{sum(n(k, b) for k in parts):,}")
+        if n("el_boost", b) != n("el_in", b):
+            problems.append(f"{b}: boost rows count {n('el_boost', b):,}, in the campaign {n('el_in', b):,}")
+        live = int((doc.get("live") or {}).get(b) or 0)
+        if n("el_in", b) + n("el_out", b) != live:
+            problems.append(f"{b}: in {n('el_in', b):,} + not in {n('el_out', b):,} is not the "
+                            f"{live:,} live offers (an offer is missing from the summary)")
     return problems
 
 
@@ -59,6 +100,11 @@ def main(argv=None):
     doc = pm.load(args.file)
     if doc:
         print(pm.table_text(doc))
+        if doc.get("campaign_rows"):
+            print()
+            print(pm.campaign_table_text(doc))
+        if isinstance(doc.get("campaign_rows"), list) and not doc.get("elastic"):
+            print("Note: no Elastic Boosting campaign active on Ozon at the last refresh - its summary is empty.")
     problems = check(doc)
     for p in problems:
         print(f"PROBLEM: {p}")

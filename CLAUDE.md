@@ -777,7 +777,11 @@ What the Ozon checks cover:
 - `price-management` (owner 2026-12-15, not pre_merge: live data): `health_price_management_check.py` (read-only,
   no Ozon call; `--file PATH`) fails when `price_management.json` is missing / unreadable, older than 26 h, misses
   a row of `price_management.ROWS`, counts 0 ladder offers, or the tab's helpers (`price_mgmt_cells`,
-  `price_mgmt_asof`) raise. Prints the table, then `Price management OK` or `Price management: N problem(s)`.
+  `price_mgmt_asof`, `price_mgmt_campaign_cells`, `price_mgmt_campaign_note`) raise. Campaign summary (owner
+  2026-12-16): fails when the file has no `campaign_rows`, or (with an Elastic Boosting summary) a
+  `CAMPAIGN_ROWS` row is missing, a group's parts don't add up to it, the boost group differs from "in", or in +
+  not in differs from a brand's live offers; no Elastic Boosting campaign on Ozon is a note. Prints the tables,
+  then `Price management OK` or `Price management: N problem(s)`.
 - `windows-update-restart` (task #352, not pre_merge: it reads this PC's registry): `python
   windows_update_policy.py --check`, see "Windows Update restarts" below. It fails until the owner has run
   `apply_windows_update_policy.bat` as administrator once: that is expected, never weaken or disable it.
@@ -1133,8 +1137,21 @@ tkinter window with five tabs (the fifth, **Price Management**, is described bel
   line `Price management not refreshed: ...`, exit 1, no traceback), run by the tab's Refresh (worker thread,
   `COMMANDS["price_management"]`, 15 min timeout), once on open when the file is missing or older than 26 h,
   and as step 5 of `run_price_update.bat` after the 05:00 push (its result never changes the job's exit code).
-  `python price_management.py --print` prints the saved table. Check `price-management`. Campaign pricing
-  work starts from this tab next.
+  `python price_management.py --print` prints the saved tables. Check `price-management`.
+  **Campaigns** table under it (owner 2026-12-16: "put a summary to pricemanagement tab for elastic search and
+  other campaigns"; `campaign_rows` in the file, `price_management.CAMPAIGN_ROWS`, bold group rows with their
+  total, parts indented, scrolls when the window is short): **Elastic Boosting: in the campaign** split by how
+  the last price job priced the offer (`price_plan.json` kind: deep / shallow / own price, else "kept an earlier
+  price": Ozon refused the push, not in the plan), then **boost Ozon gives now** (55% / 25-54% / under 25%);
+  **not in the campaign**, one reason per offer, the first that applies: not priced by the price job (its
+  `not_priced`, or live but not in the plan), the rule gives no price (kind none), price above Ozon's range
+  (price > `price_min_elastic`, the max campaign price: Ozon moved it after the job read it, the next run
+  reprices), price in the range but not entered, out of stock (`/v4/product/info/stocks` for these offers only:
+  Ozon offers the campaign only in stock), in stock but not offered by Ozon (new offers). Then per other active
+  campaign "<title>: in the campaign" / "offered, not in" (`/v1/actions/products`, `/v1/actions/candidates`).
+  A note line names the plan's date (flagged when not today) and the products under Ozon's price review
+  (`is_quarantined`). Elastic Boosting is read with `elastic_campaign.read_campaign` (v2), which also gives its
+  action prices for the price-step rows (no v1 read of it); a refresh takes about 3-4 min.
 - **Products** (task #400, `ProductsTab`, after New Product Adding): every live
   M&S and H&M product with its last stock check; see "Product list
   (`product_register.py`) and Products tab".
@@ -1756,7 +1773,19 @@ counts), top-level `elastic_campaign`; gitignored `price_plan.json` = `{date, bu
 not_priced: {offer_id: reason}}` (every live offer is in one of the two: not an M&S/H&M offer, sku 0, no cost,
 cost too old, non-USD, brand skipped, price push refused). 2026-12-15 dry run: M&S deep 5,575, shallow 780,
 own 5,517, none 6, not in the lists 2,047; H&M deep 4,124, shallow 317, own 3,007, none 67, not in the lists
-241; no price goes up, 2 H&M sizes drop 53% (the rest <= 50%). First live run 2026-12-16 05:00.
+241; no price goes up, 2 H&M sizes drop 53% (the rest <= 50%). First live run 2026-12-16 (prices pushed
+06:57): campaign 10,657 -> 20,568 products, 17,962 at 55% boost. The price push itself enters a candidate
+whose price is in Ozon's range: `/v1/actions/products/update` then answered "no changes" for every product.
+For most products Ozon's deep / shallow prices did not follow our lower prices (median change 0% where our price
+fell > 20%). For about 1,000 recently added offers they do (deep = 0.70 x, shallow = 0.88 x our price, e.g. our
+145.76 -> deep 102.39, shallow 128.72): 59 of them were left out on 12-16, and the next runs move them to the
+shallow price (-12%) and, step by step, towards the limit, where the rule gives no price and they leave the
+campaign at the ladder price. Watch it in the Price Management tab's campaign table. **Crossed-out price** (`crossed_out()`, 2026-12-16): Ozon
+refuses the whole price update when old_price is above the price by too little (148 offers on 12-16 whose
+campaign price was just under the first price: "скидка должна быть больше 5%" / "больше 4.90"): price up to
+3.90 USD -> more than 0.20, up to 97.00 -> more than 5% (of old_price, the stricter reading), over 97.00 ->
+more than 4.90, plus a cent; otherwise old_price = price (no crossed-out price, which Ozon accepts), counted
+as `no_crossed_out` (a ladder counter: dry run line "no crossed-out price (...)", history key, additive).
 **`price_verify.py`** (step 3b of the .bat, read-only, never a traceback): compares `price_plan.json` with
 `/v5/product/info/prices` and `/v2/actions/products`: price, old_price (0 accepted when it isn't above the
 price), min_price (all within $0.01), planned-in-campaign products in it, and no live offer missing from the

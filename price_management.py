@@ -26,7 +26,24 @@ An offer in several campaigns counts once, by its LOWEST action_price (what the 
 "at" = within LIMIT_TOLERANCE_USD of it. Cost = min_price x 0.48, so 2.7x cost = min_price x 1.296.
 An offer with no min_price on Ozon can't be placed: counted in "campaign_no_limit" (summary only).
 
-Read-only toward Ozon: /v5/product/info/prices (paged), GET /v1/actions, /v1/actions/products.
+Campaign summary (owner 2026-12-16: "put a summary to pricemanagement tab for elastic search and other
+campaigns"), a second table in the tab, same columns, saved as "campaign_rows" (CAMPAIGN_ROWS order, then
+two rows per other campaign):
+    Elastic Boosting: in the campaign      by how today's price job priced the offer (price_plan.json "kind"):
+        deep / shallow / own price, or "kept an earlier price" (not in today's plan: Ozon refused the push,
+        a new offer, ...); then the boost Ozon gives them now: 55% / 25-54% / under 25%
+    Elastic Boosting: not in the campaign  one reason per offer, first that applies:
+        not priced by the price job (in price_plan.json's not_priced, or not in the plan at all)
+        the rule gives no price (kind "none": deep <= 2.3x cost and shallow <= limit)
+        a candidate whose price is above Ozon's range (price > shallow = max_action_price; the next price
+            run reprices it from Ozon's new numbers) / a candidate in the range Ozon has not entered
+        not offered by Ozon: out of stock (/v4/product/info/stocks, read for these offers only) / in stock
+    every other active campaign: "<title>: in the campaign" and "offered, not in" (its candidates).
+The plan is the last price_plan.json (its date is saved as elastic.plan_date; the tab names it when it isn't
+today). Elastic Boosting is read with elastic_campaign.read_campaign (v2 lists, boost and range per product).
+
+Read-only toward Ozon: /v5/product/info/prices (paged), GET /v1/actions, /v1/actions/products,
+/v1/actions/candidates, /v2/actions/products, /v2/actions/candidates, /v4/product/info/stocks.
 Writes price_management.json (atomic; gitignored state) and prints a summary.
 Run by the app's Refresh button and by run_price_update.bat after the 05:00 price push.
 
@@ -63,6 +80,28 @@ ROWS = (
     ("campaign_below_limit", "On sale below limit price", None),
 )
 LADDER_BRANDS = ("M&S", "H&M")
+PLAN_FILE = os.path.join(HERE, "price_plan.json")    # daily_price_update.PLAN_FILE: what the price job pushed
+
+# Elastic Boosting summary rows (owner 2026-12-16): key, label, level (0 = group with its total, 1 = part of it)
+CAMPAIGN_ROWS = (
+    ("el_in", "Elastic Boosting: in the campaign", 0),
+    ("el_in_deep", "at the deep price (55% boost)", 1),
+    ("el_in_shallow", "at the shallow price (15% boost)", 1),
+    ("el_in_own", "at own price (below the campaign price)", 1),
+    ("el_in_kept", "kept an earlier price (not priced by the price job)", 1),
+    ("el_boost", "Elastic Boosting: boost Ozon gives now", 0),
+    ("el_boost_55", "55% (the most)", 1),
+    ("el_boost_25_54", "25-54%", 1),
+    ("el_boost_under_25", "under 25%", 1),
+    ("el_out", "Elastic Boosting: not in the campaign", 0),
+    ("el_out_not_priced", "not priced by the price job (H&M cost missing or old, never created, ...)", 1),
+    ("el_out_rule", "rule gives no price (deep <= 2.3x cost, shallow <= limit)", 1),
+    ("el_out_above", "price above Ozon's range (Ozon moved it; next price run fixes)", 1),
+    ("el_out_in_range", "price in Ozon's range, not entered yet", 1),
+    ("el_out_no_stock", "out of stock (Ozon offers it only in stock)", 1),
+    ("el_out_not_offered", "in stock, Ozon has not offered it yet", 1),
+)
+IN_KIND_ROW = {"deep": "el_in_deep", "shallow": "el_in_shallow", "own": "el_in_own"}
 
 # same rule as daily_plan.brand_for_offer_id / daily_price_update.brand_of (kept local: no heavy imports)
 MS_FAMILY_PREFIXES = ("MS-", "MAR-", "MARK-", "SML-", "MARKS-")
@@ -163,28 +202,131 @@ def lowest_action_prices(campaign_products):
 
 
 def live_from_prices(items):
-    """offer_id -> {product_id, min_price} from /v5/product/info/prices items. Pure."""
+    """offer_id -> {product_id, min_price, price} from /v5/product/info/prices items. Pure."""
     out = {}
     for it in items:
         oid = it.get("offer_id")
         if not oid:
             continue
-        out[oid] = {"product_id": it.get("product_id"), "min_price": (it.get("price") or {}).get("min_price")}
+        p = it.get("price") or {}
+        out[oid] = {"product_id": it.get("product_id"), "min_price": p.get("min_price"), "price": p.get("price")}
     return out
 
 
+def boost_row(boost):
+    """el_boost_55 / el_boost_25_54 / el_boost_under_25 for Ozon's current_boost (%). Pure."""
+    try:
+        b = float(boost)
+    except (TypeError, ValueError):
+        b = 0.0
+    return "el_boost_55" if b >= 54.95 else "el_boost_25_54" if b >= 25 else "el_boost_under_25"
+
+
+def elastic_counts(live, camp, plan, stock):
+    """Elastic Boosting summary: row key -> {brand: offers} for every key of CAMPAIGN_ROWS. Pure.
+    live: offer_id -> {product_id, price}; camp: product_id -> elastic_campaign.read_campaign record
+    (enrolled, shallow = Ozon's max campaign price, boost); plan: price_plan.json (offers with "kind",
+    not_priced) or None; stock: offer_id -> units, for offers not in the campaign (missing = 0)."""
+    counts = {k: {b: 0 for b in BRANDS} for k, _, _ in CAMPAIGN_ROWS}
+    plan = plan if isinstance(plan, dict) else {}
+    offers = plan.get("offers") if isinstance(plan.get("offers"), dict) else {}
+    not_priced = set()
+    for ids in (plan.get("not_priced") or {}).values():
+        not_priced.update(ids if isinstance(ids, list) else [])
+    for oid, info in live.items():
+        b = brand_of(oid)
+        rec = camp.get(info.get("product_id")) or {}
+        pl = offers.get(oid) if isinstance(offers.get(oid), dict) else None
+        if rec.get("enrolled"):
+            counts["el_in"][b] += 1
+            counts[IN_KIND_ROW.get((pl or {}).get("kind"), "el_in_kept")][b] += 1
+            counts["el_boost"][b] += 1
+            counts[boost_row(rec.get("boost"))][b] += 1
+            continue
+        counts["el_out"][b] += 1
+        if oid in not_priced or (offers and pl is None):
+            key = "el_out_not_priced"
+        elif (pl or {}).get("kind") == "none":
+            key = "el_out_rule"
+        elif rec:                                   # a candidate: Ozon offers it, it is not in
+            price, top = _num(info.get("price")), _num(rec.get("shallow"))
+            key = "el_out_above" if price and top and price > top + 0.005 else "el_out_in_range"
+        elif not (stock or {}).get(oid):
+            key = "el_out_no_stock"
+        else:
+            key = "el_out_not_offered"
+        counts[key][b] += 1
+    return counts
+
+
+def campaign_rows(counts, others, live):
+    """The tab's campaign table: CAMPAIGN_ROWS with counts (an empty list without an Elastic Boosting campaign),
+    then per other campaign "<title>: in the campaign" / "offered, not in". Pure.
+    others: [{"id", "title", "enrolled": {product_id, ...}, "candidates": {product_id, ...}}]."""
+    rows = []
+    if counts:
+        for key, label, level in CAMPAIGN_ROWS:
+            rows.append({"key": key, "label": label, "level": level, **{b: counts[key][b] for b in BRANDS}})
+    by_pid = {}
+    for oid, info in live.items():
+        by_pid.setdefault(info.get("product_id"), []).append(brand_of(oid))
+    for c in others:
+        n_in = {b: 0 for b in BRANDS}
+        n_off = {b: 0 for b in BRANDS}
+        for pid, brands in by_pid.items():
+            target = n_in if pid in c["enrolled"] else n_off if pid in c["candidates"] else None
+            if target is not None:
+                for b in brands:
+                    target[b] += 1
+        title = str(c.get("title") or c.get("id"))
+        rows.append({"key": f"c{c['id']}_in", "label": f"{title}: in the campaign", "level": 0, **n_in})
+        rows.append({"key": f"c{c['id']}_offered", "label": "offered, not in", "level": 1, **n_off})
+    return rows
+
+
+def read_plan(path=PLAN_FILE):
+    """price_plan.json, or None when missing / unreadable."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        return doc if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 def read_ozon():
-    """(live, enrolled, campaigns) from Ozon, read-only."""
+    """(live, enrolled, campaigns, summary) from Ozon, read-only. summary = {"elastic": {id, title, quarantined}
+    or None, "camp": Elastic Boosting records, "others": other campaigns' product ids, "stock": units of the
+    live offers not in Elastic Boosting}."""
+    import elastic_campaign as ec
     from check_auto_added_campaign_products import list_enrolled_products
-    from enroll_campaigns import list_active_campaigns
+    from enroll_campaigns import list_active_campaigns, list_candidates
+    from margin_pricing import get_real_stock
+    from ozon_client import call
     from set_margin_floor_prices import fetch_all_prices
     live = live_from_prices(fetch_all_prices())
-    products, campaigns = [], []
-    for c in list_active_campaigns():
-        rows = list_enrolled_products(c["id"])
+    active = list_active_campaigns()
+    el = ec.pick_campaign(active)
+    products, campaigns, others, camp = [], [], [], {}
+    for c in active:
+        if el and c["id"] == el["id"]:
+            camp = ec.read_campaign(call, c["id"])       # v2: boost and Ozon's range per product
+            rows = [{"id": pid, "action_price": r.get("action_price")} for pid, r in camp.items() if r["enrolled"]]
+        else:
+            rows = list_enrolled_products(c["id"])
+            others.append({"id": c["id"], "title": c.get("title"), "enrolled": {p.get("id") for p in rows},
+                           "candidates": {p.get("id") for p in list_candidates(c["id"])}})
         products.extend(rows)
         campaigns.append({"id": c["id"], "title": c.get("title"), "enrolled": len(rows)})
-    return live, lowest_action_prices(products), campaigns
+    stock = {}
+    if el:
+        out = [oid for oid, info in live.items() if not (camp.get(info.get("product_id")) or {}).get("enrolled")]
+        stock = get_real_stock(out)
+    elastic = ({"id": el["id"], "title": el.get("title"),
+                "quarantined": sum(1 for r in camp.values() if r["enrolled"] and r.get("quarantined"))}
+               if el else None)
+    return live, lowest_action_prices(products), campaigns, {"elastic": elastic, "camp": camp,
+                                                             "others": others, "stock": stock}
 
 
 def save(doc, path=OUT_FILE):
@@ -213,6 +355,23 @@ def table_text(doc):
     return "\n".join(lines)
 
 
+def campaign_table_text(doc):
+    """The campaign summary as text ('' when the document has none)."""
+    rows = doc.get("campaign_rows") or []
+    if not rows:
+        return ""
+    labels = [("    " if r.get("level") else "") + str(r.get("label")) for r in rows]
+    w = max(len(x) for x in labels) + 2
+    lines = [f"{'Campaign':<{w}}" + "".join(f"{b:>9}" for b in BRANDS)]
+    for label, r in zip(labels, rows):
+        lines.append(f"{label:<{w}}" + "".join(f"{int(r.get(b) or 0):>9,}" for b in BRANDS))
+    el = doc.get("elastic") or {}
+    if el:
+        lines.append(f"Elastic Boosting {el.get('id')}: price plan of {el.get('plan_date') or 'none'}; "
+                     f"{int(el.get('quarantined') or 0):,} in it under Ozon's price review (quarantine)")
+    return "\n".join(lines)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     ap.add_argument("--print", action="store_true", help="print the saved table only (no Ozon call)")
@@ -230,7 +389,7 @@ def main(argv=None):
             print(f"Cannot read {LADDER_FILE}: {e}")
             return 1
         try:
-            live, enrolled, campaigns = read_ozon()
+            live, enrolled, campaigns, summary = read_ozon()
         except Exception as e:  # one line, no traceback: it runs inside the 05:00 price log (log-price)
             print(f"Price management not refreshed: Ozon read failed ({type(e).__name__}: {e})"[:400])
             return 1
@@ -239,8 +398,17 @@ def main(argv=None):
             return 1
         doc = build(live, ladder, enrolled)
         doc["campaigns"] = campaigns
+        el = summary.get("elastic")
+        plan = read_plan() if el else None
+        counts = elastic_counts(live, summary.get("camp") or {}, plan, summary.get("stock")) if el else None
+        doc["campaign_rows"] = campaign_rows(counts, summary.get("others") or [], live)
+        if el:
+            doc["elastic"] = {**el, "plan_date": (plan or {}).get("date")}
         save(doc)
     print(table_text(doc))
+    if doc.get("campaign_rows"):
+        print()
+        print(campaign_table_text(doc))
     print(f"Live {sum(doc['live'].values()):,} offers, on the ladder {doc['on_ladder']:,}, "
           f"in a campaign {doc['in_campaign']:,}; built {doc['built_at']}")
     return 0
