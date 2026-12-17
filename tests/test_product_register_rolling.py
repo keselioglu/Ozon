@@ -21,13 +21,13 @@ def test_h_and_m_defaults_are_rolling_72_h_and_m_and_s_stays_nightly():
     hm = pr.DEFAULT_SETTINGS["H&M"]["stock"]
     assert hm == {"mode": "rolling", "cycle_hours": 72, "overdue_grace_hours": 2, "nightly_at": "02:00",
                   "run_interval_minutes": 30, "listing_pass_hours": 24, "max_product_pages_per_run": 20,
-                  "run_max_minutes": 20, "chrome_window": "minimized",
+                  "run_max_minutes": 20, "chrome_window": "hidden",
                   "quiet_hours": {"from": "00:05", "until": "05:00"}}
     assert pr.DEFAULT_SETTINGS["M&S"]["stock"] == {"mode": "nightly", "cycle_hours": 24, "overdue_grace_hours": 6,
                                                    "nightly_at": "01:00"}
     assert pr.settings_problems(pr.DEFAULT_SETTINGS) == []
     assert pr.cycle_hours("H&M", pr.DEFAULT_SETTINGS) == 72
-    assert pr.stock_setting("H&M", "chrome_window", pr.DEFAULT_SETTINGS) == "minimized"
+    assert pr.stock_setting("H&M", "chrome_window", pr.DEFAULT_SETTINGS) == "hidden"   # task #422
     assert pr.stock_setting("M&S", "run_interval_minutes", pr.DEFAULT_SETTINGS, 30) == 30
 
 
@@ -37,6 +37,9 @@ def test_rolling_settings_are_validated(tmp_path):
                  encoding="utf-8")
     cfg = pr.settings(str(tmp_path))
     assert cfg["H&M"]["stock"]["chrome_window"] == "offscreen" and cfg["H&M"]["stock"]["max_product_pages_per_run"] == 0
+    for good in ("hidden", "minimized", "offscreen"):                     # task #422: "hidden" validates
+        f.write_text(json.dumps({"H&M": {"stock": {"chrome_window": good}}}), encoding="utf-8")
+        assert pr.settings(str(tmp_path))["H&M"]["stock"]["chrome_window"] == good
     for bad in ({"chrome_window": "maximized"}, {"run_interval_minutes": 0}, {"listing_pass_hours": "x"},
                 {"max_product_pages_per_run": 2.5}, {"max_product_pages_per_run": -1}, {"run_max_minutes": True}):
         f.write_text(json.dumps({"H&M": {"stock": bad}}), encoding="utf-8")

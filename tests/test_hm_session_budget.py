@@ -332,8 +332,9 @@ def _setup_main(monkeypatch, tmp_path, page, n_products):
     monkeypatch.setattr(hm_chrome_lock, "release", lambda: record["lock"].append(("release",)))
 
     class FakeProc:
-        def __init__(self, args):
+        def __init__(self, args, **kwargs):   # task #422: hidden launch kwargs (startupinfo)
             record["chrome_args"] = args
+            record["chrome_kwargs"] = kwargs
 
         def terminate(self):
             record["terminated"] = True

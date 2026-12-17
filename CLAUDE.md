@@ -296,7 +296,7 @@ Rules shared by the jobs (2026-11-30):
   `hm_rolling_stock.py` runs every 30 min, 24 h (`OzonSales_HMRollingStock`), every live H&M product is checked
   at least once every 72 h, and nothing pops up on screen. Settings: `product_register.DEFAULT_SETTINGS["H&M"]
   ["stock"]` = `{mode "rolling", cycle_hours 72, overdue_grace_hours 2, run_interval_minutes 30,
-  listing_pass_hours 24, max_product_pages_per_run 20, run_max_minutes 20, chrome_window "minimized"}` (plus
+  listing_pass_hours 24, max_product_pages_per_run 20, run_max_minutes 20, chrome_window "hidden"}` (plus
   `nightly_at` for a switch back; the optional `product_register_settings.json` overrides them, validated);
   M&S stays nightly 24 h.
   - **Schedule** (`hm_rolling_schedule.py`, pure): unit = the H&M group (7-digit product = one product page);
@@ -345,7 +345,8 @@ Rules shared by the jobs (2026-11-30):
     listing_pages_read, listing_hits, articles_via_category_page, due_covered_by_category_page,
     product_pages_read, product_pages_failed, groups_not_read, blocked, session_renewals, decisions,
     push_rows_ok, push_rows_failed, stock_changed, archived_gone, cost_rows, examples, stock_cap, stock_levels,
-    max_stock_pushed, cross_check, today, overdue` (+ `facts_missing_product_pages`, and `error` on a failed run).
+    max_stock_pushed, cross_check, today, overdue, chrome_window` (+ `facts_missing_product_pages`, and `error` on
+    a failed run; `chrome_window` (task #422) = the hidden Chrome's window stats, null when no browser was opened).
   - **Output**: `Due: G product(s) (A colour article(s)); category pages: P of Q read (H hits, S ours) -> S
     checked via category page (D of the due); product pages: R read, F failed; not read: N (<reason>)`, then
     `Today so far: X of Y live H&M products checked - via category page C (Z%), via product page D`, last line
@@ -357,12 +358,41 @@ Rules shared by the jobs (2026-11-30):
   - **Nothing on screen**: `hidden_launch.pyw` (stdlib, started by pythonw.exe, so no console) runs `cmd.exe /d /c
     <bat> [args]` with CREATE_NO_WINDOW in the repo folder and exits with its code. `run_hm_rolling_stock.bat`:
     log `hm_rolling_stock_%D%.log`, `Starting H^&M rolling stock check`, argument `apply` -> `--apply`, anything
-    else `--cross-check 3`, `Finished with exit code N`, `exit /b %RC%`. `HMBrowser(hidden=True)`: Chrome with
-    STARTUPINFO STARTF_USESHOWWINDOW + SW_SHOWMINNOACTIVE (7) and `--disable-backgrounding-occluded-windows
-    --disable-renderer-backgrounding --disable-background-timer-throttling`, minimized once more over CDP after
-    the connect (`minimize_window()`, never raises); `chrome_window "offscreen"`: -32000,-32000 with
-    SW_SHOWNOACTIVATE; never `bring_to_front`. A Chrome button may sit in the taskbar for a few minutes each half
-    hour. `hidden=False` (03:00 new products, improve_content_hm, hm_inventory) keeps its exact command line.
+    else `--cross-check 3`, `Finished with exit code N`, `exit /b %RC%`.
+  - **The H&M Chrome is hidden** (task #422, Dev Manager #419, owner 2026-12-17: "Chrome windows opens on top of
+    everything i want it to work in the background"). Task #401's "minimized" start was not enough: Chrome still
+    showed its window and took the focus before the CDP minimize. Window mode **"hidden"** is now the default of
+    `hm_site.chrome_launch(True)` / `HMBrowser(hidden=True)` and of the setting `chrome_window`. Chrome starts with
+    `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling
+    --hide-crash-restore-bubble --window-size=1100,800 --window-position=-32000,-32000` and STARTUPINFO
+    STARTF_USESHOWWINDOW + SW_SHOWMINNOACTIVE (7) (`hidden_chrome.launch_args`).
+    - `hidden_chrome.py` (stdlib + ctypes, imports nothing from the repo, a no-op off Windows, never raises; the
+      Win32 layer is an injectable `api`): `HiddenWatcher` hides every visible top-level, unowned
+      `Chrome_WidgetWin_1` window of the Chrome pid with Win32 ShowWindow(SW_HIDE). It starts right after the
+      launch and runs every 0.25 s until `__exit__`. The result: no window, no taskbar button, no focus. It never
+      activates a window. In this mode the debug port is polled every 0.1 s, the browser pid from CDP
+      `SystemInfo.getProcessInfo` is added after the connect (an existing H&M Chrome that took the launch over; a
+      failure is one log line), and `minimize_window()` is NOT called (a CDP minimize shows the window again).
+    - `__exit__` stops the watcher before Chrome ends and keeps `HMBrowser.window_stats` = `{mode, watched, scans,
+      windows_hidden, visible_seen, visible_at_close, foreground_taken}` (None in the other modes). It logs
+      `H&M Chrome: hidden (N window(s) hidden, foreground taken: no)`, plus `, visible at close: K` (windows still
+      shown after the last hide pass) or `YES` when a Chrome window was the foreground at a scan.
+    - **Every H&M Chrome start uses it**: the rolling job, the 00:10 new-products slow read (`open_hm_browser`; report
+      `hm_slow.chrome_foreground_taken`, additive, when a browser reported stats) and its view-all fallback scan,
+      `site_products.py`, `hm_inventory.py`, `improve_content_hm.py`'s browser path, and `refresh_hm_stock.read_hm`
+      (the same args through `hidden_chrome`, plus a watcher on its pid; it does not import hm_site).
+    - **Headless Chrome is not used** on purpose: H&M (Akamai) has blocked us readily since 2026-12-08, and a
+      headless fingerprint is a real block risk. A hidden window, like a minimized one, is `document.hidden` to the
+      page, and the anti-throttling flags keep it reading at full speed.
+    - "minimized" (task #401: SW_SHOWMINNOACTIVE at 40,40, CDP minimize after the connect) and "offscreen"
+      (-32000,-32000, SW_SHOWNOACTIVATE) keep their exact command lines. They are the quick undo if hidden windows
+      ever read nothing: `product_register_settings.json` `{"H&M": {"stock": {"chrome_window": "offscreen"}}}` (the
+      rolling job only). `hidden=False` also keeps its exact command line (no job uses it now). Never
+      `bring_to_front`.
+    - conftest makes `hidden_chrome.get_api()` None, so no test touches a real window. Tests:
+      `tests/test_hidden_chrome.py`, `tests/test_hm_site_hidden.py`. Live check after the merge: the next
+      `hm_rolling_stock_<date>.log` run shows `H&M Chrome: hidden (... foreground taken: no)` and still ends with
+      its `Done. H&M rolling stock check ...` line, with category / product pages read as before.
   - **Install / go-live** (`install_hm_rolling_task.py`, no admin, never elevates): task `OzonSales_HMRollingStock`,
     current user, InteractiveToken, LeastPrivilege, daily from 00:05 repeating PT30M for P1D, StartWhenAvailable,
     IgnoreNew, PT45M, runs on battery; Exec = pythonw.exe next to the Python running it, Arguments
@@ -945,7 +975,11 @@ What the Ozon checks cover:
   checked: its `first_seen`) older than `cycle_hours` + 12 h (84 h; the first 5 named), or the list is missing
   / has no H&M row; (c) today's `price_update_history.jsonl` line (the newest dated today) has no pushed H&M
   (`by_brand["H&M"]`, the skip reason is named) or its H&M `fresh_share` is below 0.80, or there is no line
-  today. One line per part, `PROBLEM:` lines, then `H&M rolling stock OK` or `H&M rolling stock: N
+  today; (d) (task #422) the newest history line that is not skipped, has no error and has a `chrome_window`
+  dict says the hidden H&M Chrome took the focus (`foreground_taken`) or still showed a window at the end
+  (`visible_at_close` > 0): "H&M Chrome window took the focus / showed on screen in the <at> run". No such
+  line (runs from before task #422) is a note in its line ("no run with window data yet ... - not checked"),
+  never a failure. One line per part, `PROBLEM:` lines, then `H&M rolling stock OK` or `H&M rolling stock: N
   problem(s)`; exit 1 on a problem. Both fail until the owner registers the task (`python
   install_hm_rolling_task.py`) and, for (b) / (c), until go-live has run a day: expected, as with #351. They
   replace `job-hm-stock` / `log-hm-stock`, disabled (`"enabled": false`, `disabled_reason` "task #399:
@@ -1622,8 +1656,8 @@ helpers never raise) never calls Ozon, M&S or H&M, and neither does the tab.
   (unreadable / not an object / an invalid value -> the defaults). M&S `stock = {mode "nightly",
   cycle_hours 24, overdue_grace_hours 6, nightly_at "01:00"}`; H&M (task #401) `{mode "rolling",
   cycle_hours 72, overdue_grace_hours 2, nightly_at "02:00" (for a switch back), run_interval_minutes 30,
-  listing_pass_hours 24, max_product_pages_per_run 20, run_max_minutes 20, chrome_window "minimized"}`
-  (the rolling keys are validated when present). Helpers `settings()`, `stock_setting(brand, name)`,
+  listing_pass_hours 24, max_product_pages_per_run 20, run_max_minutes 20, chrome_window "hidden"}`
+  (`CHROME_WINDOWS` = hidden / minimized / offscreen, task #422; the rolling keys are validated when present). Helpers `settings()`, `stock_setting(brand, name)`,
   `cycle_hours(brand)`, `is_overdue(row, brand_settings, now)` = now > due + grace. The tab's H&M summary
   then reads "... within the cycle (72 h) N · overdue N · rolling, every 72 h".
 - **The H&M rolling job** (task #401, see "H&M stock around the clock"): `sync_hm_offers(reg, offers, now)`

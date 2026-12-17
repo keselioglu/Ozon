@@ -6,6 +6,11 @@ fresh_start=True clears the H&M session before the warm-up. hidden=False (the 03
 improve_content_hm, hm_inventory) keeps its exact command line. HMBrowser.read_stock() reads one product's
 stock with refresh_hm_stock.read_product() under product()'s #372 session rules.
 
+Task #422 (Dev Manager #419, owner 2026-12-17: "Chrome windows opens on top of everything"): window "hidden" is
+now the default of chrome_launch(True) and HMBrowser(hidden=True): off the screen, SW_SHOWMINNOACTIVE,
+--hide-crash-restore-bubble, and hidden_chrome.HiddenWatcher hides the Chrome windows (a fake Win32 api here);
+no CDP minimize. "minimized" / "offscreen" and hidden=False keep their exact command lines.
+
 Offline only: Chrome is never started (subprocess.Popen is faked), playwright is a fake module, the H&M
 page is a stand-in, sleeps are recorded."""
 import subprocess
@@ -14,6 +19,7 @@ import types
 
 import pytest
 
+import hidden_chrome
 import hm_site
 import refresh_hm_stock as rh
 
@@ -28,19 +34,35 @@ def test_hidden_false_keeps_the_exact_command_line():
     assert args == OLD_ARGS and kwargs == {}
 
 
+FLAGS = ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+         "--disable-background-timer-throttling"]
+MINIMIZED_ARGS = OLD_ARGS[:5] + FLAGS + ["--window-size=1100,800", "--window-position=40,40", "about:blank"]
+OFFSCREEN_ARGS = OLD_ARGS[:5] + FLAGS + ["--window-size=1100,800", "--window-position=-32000,-32000", "about:blank"]
+HIDDEN_ARGS = OLD_ARGS[:5] + FLAGS + ["--hide-crash-restore-bubble", "--window-size=1100,800",
+                                      "--window-position=-32000,-32000", "about:blank"]
+
+
 @pytest.mark.skipif(not hasattr(subprocess, "STARTUPINFO"), reason="Windows only")
-def test_hidden_starts_minimized_without_activation():
-    args, kwargs = hm_site.chrome_launch(True)
-    assert args[:5] == OLD_ARGS[:5] and args[-1] == "about:blank"
-    for flag in ("--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
-                 "--disable-background-timer-throttling"):
-        assert flag in args
-    assert "--window-position=-32000,-32000" not in args
+def test_minimized_and_offscreen_keep_their_exact_command_lines():
+    args, kwargs = hm_site.chrome_launch(True, "minimized")
+    assert args == MINIMIZED_ARGS
     info = kwargs["startupinfo"]
     assert info.dwFlags & hm_site.STARTF_USESHOWWINDOW and info.wShowWindow == hm_site.SW_SHOWMINNOACTIVE == 7
     args, kwargs = hm_site.chrome_launch(True, "offscreen")
-    assert "--window-position=-32000,-32000" in args and "--window-position=40,40" not in args
+    assert args == OFFSCREEN_ARGS
     assert kwargs["startupinfo"].wShowWindow == hm_site.SW_SHOWNOACTIVATE == 4
+
+
+@pytest.mark.skipif(not hasattr(subprocess, "STARTUPINFO"), reason="Windows only")
+def test_hidden_is_the_default_off_screen_without_activation():
+    for args, kwargs in (hm_site.chrome_launch(True), hm_site.chrome_launch(True, "hidden"),
+                         hm_site.chrome_launch(True, "maximized")):       # an unknown value -> "hidden"
+        assert args == HIDDEN_ARGS
+        info = kwargs["startupinfo"]
+        assert info.dwFlags & hm_site.STARTF_USESHOWWINDOW and info.wShowWindow == hm_site.SW_SHOWMINNOACTIVE
+    assert hm_site.HMBrowser(hidden=True).window == "hidden" == hm_site.HMBrowser().window
+    assert hm_site.HMBrowser(hidden=True, window="bogus").window == "hidden"
+    assert hm_site.chrome_launch(False) == (OLD_ARGS, {})
 
 
 # --- __enter__ with a fake Chrome / playwright -------------------------------------------------------------
@@ -160,11 +182,12 @@ def _fake_env(monkeypatch, tmp_path, page):
     return rec
 
 
-def test_hidden_browser_minimizes_and_starts_a_new_session(monkeypatch, tmp_path):
+def test_minimized_browser_minimizes_and_starts_a_new_session(monkeypatch, tmp_path):
     page = Page()
     rec = _fake_env(monkeypatch, tmp_path, page)
     lines = []
-    with hm_site.HMBrowser(hidden=True, lock_wait_s=60, fresh_start=True, log=lines.append) as hm:
+    with hm_site.HMBrowser(hidden=True, window="minimized", lock_wait_s=60, fresh_start=True,
+                           log=lines.append) as hm:
         assert hm.page is page
     (args, kwargs), = rec["popen"]
     assert "--disable-background-timer-throttling" in args
@@ -179,7 +202,7 @@ def test_hidden_browser_minimizes_and_starts_a_new_session(monkeypatch, tmp_path
     first_goto = next(i for i, c in enumerate(page.calls) if c[0] == "goto")
     clear = next(i for i, c in enumerate(page.calls) if c[0] == "cdp" and c[1] == "Network.clearBrowserCookies")
     assert clear < first_goto
-    assert lines == []
+    assert lines == [] and hm.window_stats is None                       # no watcher in this mode
 
 
 def test_visible_browser_keeps_its_command_line_and_no_cdp(monkeypatch, tmp_path):
@@ -276,3 +299,151 @@ def test_listing_product_and_open_home_untouched():
         src = inspect.getsource(fn)
         assert "read_stock" not in src and "minimize_window" not in src
     assert ".bring_to_front(" not in inspect.getsource(hm_site)       # never called (the docstring names it)
+
+
+# --- task #422: window "hidden" with a fake Win32 api ------------------------------------------------------
+
+class FakeApi:
+    """Win32 stand-in: {hwnd: {pid, cls, owner, visible}}; hide() records and hides; foreground hwnd."""
+
+    def __init__(self, wins, fg=0):
+        self.wins = wins
+        self.fg = fg
+        self.hidden = []
+
+    def windows(self):
+        return list(self.wins)
+
+    def class_name(self, h):
+        return self.wins[h]["cls"]
+
+    def owner(self, h):
+        return self.wins[h].get("owner", 0)
+
+    def pid(self, h):
+        return self.wins[h]["pid"]
+
+    def visible(self, h):
+        return self.wins[h]["visible"]
+
+    def hide(self, h):
+        self.hidden.append(h)
+        self.wins[h]["visible"] = False
+
+    def foreground(self):
+        return self.fg
+
+
+def _hidden_env(monkeypatch, tmp_path, page, api, browser_pid=None):
+    rec = _fake_env(monkeypatch, tmp_path, page)
+    monkeypatch.setattr(hidden_chrome, "get_api", lambda: api)
+
+    class Proc:
+        pid = 4242
+
+        def terminate(self):
+            rec["terminated_with_visible"] = [h for h, w in api.wins.items() if w["visible"]]
+
+    def popen(args, **kwargs):
+        rec["popen"].append((list(args), kwargs))
+        return Proc()
+    monkeypatch.setattr(hm_site.subprocess, "Popen", popen)
+
+    class BrowserCDP:
+        def send(self, method, params=None):
+            assert method == "SystemInfo.getProcessInfo"
+            if browser_pid is None:
+                raise RuntimeError("SystemInfo\nnot available")
+            return {"processInfo": [{"type": "renderer", "id": 1}, {"type": "browser", "id": browser_pid}]}
+
+        def detach(self):
+            rec["detached"] = True
+
+    class Browser:
+        contexts = [types.SimpleNamespace(pages=[page])]
+
+        def new_browser_cdp_session(self):
+            return BrowserCDP()
+
+        def close(self):
+            pass
+
+    class PW:
+        chromium = types.SimpleNamespace(connect_over_cdp=lambda url: Browser())
+
+        def stop(self):
+            pass
+    fake = types.ModuleType("playwright.sync_api")
+    fake.sync_playwright = lambda: types.SimpleNamespace(start=lambda: PW())
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake)
+    monkeypatch.setattr(hm_site, "minimize_window",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no CDP minimize in hidden mode")))
+    return rec
+
+
+def _wins():
+    return {1: {"pid": 4242, "cls": "Chrome_WidgetWin_1", "visible": True},         # Chrome's window: hidden
+            2: {"pid": 4242, "cls": "Chrome_WidgetWin_0", "visible": True},         # another class: left alone
+            3: {"pid": 9999, "cls": "Chrome_WidgetWin_1", "visible": True},         # the owner's Chrome: left
+            4: {"pid": 4242, "cls": "Chrome_WidgetWin_1", "visible": True, "owner": 1},   # owned popup: left
+            5: {"pid": 5555, "cls": "Chrome_WidgetWin_1", "visible": True}}         # browser pid from CDP
+
+
+def test_hidden_browser_hides_its_windows_and_never_minimizes(monkeypatch, tmp_path):
+    page = Page()
+    api = FakeApi(_wins())
+    rec = _hidden_env(monkeypatch, tmp_path, page, api, browser_pid=5555)
+    lines = []
+    with hm_site.HMBrowser(hidden=True, lock_wait_s=60, fresh_start=True, log=lines.append) as hm:
+        assert hm.window == "hidden" and 1 in api.hidden                 # hidden right after the start
+    (args, kwargs), = rec["popen"]
+    assert "--hide-crash-restore-bubble" in args and "--window-position=-32000,-32000" in args
+    if hasattr(subprocess, "STARTUPINFO"):
+        assert kwargs["startupinfo"].wShowWindow == hm_site.SW_SHOWMINNOACTIVE
+    assert sorted(set(api.hidden)) == [1, 5]                             # only Chrome's own top-level windows
+    assert api.wins[2]["visible"] and api.wins[3]["visible"] and api.wins[4]["visible"]
+    assert rec["terminated_with_visible"] == [2, 3, 4]                  # the watcher stopped before terminate
+    assert not any(c[0] == "cdp" and c[1].startswith("Browser.") for c in page.calls)
+    st = hm.window_stats
+    assert st["mode"] == "hidden" and st["watched"] is True and st["windows_hidden"] == 2
+    assert st["foreground_taken"] is False and st["visible_at_close"] == 0
+    assert lines == ["H&M Chrome: hidden (2 window(s) hidden, foreground taken: no)"]
+    assert rec["detached"] and rec["released"] == 1
+
+
+def test_hidden_browser_notes_a_taken_foreground_and_a_failed_pid_read(monkeypatch, tmp_path):
+    page = Page()
+    api = FakeApi(_wins(), fg=1)                                         # Chrome's window is the foreground
+    _hidden_env(monkeypatch, tmp_path, page, api, browser_pid=None)
+    lines = []
+    with hm_site.HMBrowser(hidden=True, log=lines.append) as hm:
+        pass
+    assert hm.window_stats["foreground_taken"] is True and 5 not in api.hidden
+    assert lines[0] == "  H&M: could not read the Chrome browser pid: RuntimeError: SystemInfo"
+    assert lines[-1] == "H&M Chrome: hidden (1 window(s) hidden, foreground taken: YES)"
+
+
+def test_hidden_browser_without_win32_is_a_no_op(monkeypatch, tmp_path):
+    page = Page()
+    rec = _hidden_env(monkeypatch, tmp_path, page, FakeApi({}), browser_pid=1)
+    monkeypatch.setattr(hidden_chrome, "get_api", lambda: None)
+    lines = []
+    with hm_site.HMBrowser(hidden=True, log=lines.append) as hm:
+        pass
+    assert hm.window_stats["watched"] is False and hm.window_stats["windows_hidden"] == 0
+    assert lines == ["H&M Chrome: hidden (0 window(s) hidden, foreground taken: no, not watched: no Win32)"]
+    assert rec["released"] == 1
+
+
+def test_every_h_and_m_chrome_start_is_hidden():
+    """Task #422: the owner asked for every H&M Chrome in the background (the manual tools too)."""
+    import pathlib
+    import re
+    repo = pathlib.Path(hm_site.__file__).resolve().parent
+    for name in ("hm_inventory.py", "improve_content_hm.py", "site_products.py", "run_new_products.py"):
+        calls = re.findall(r"HMBrowser\(.*$", (repo / name).read_text(encoding="utf-8"), re.M)
+        assert calls and all("hidden=True" in c for c in calls), (name, calls)
+    src = (repo / "hm_rolling_stock.py").read_text(encoding="utf-8")
+    assert "HMBrowser(hidden=True, window=settings[\"window\"]" in src
+    rh_src = (repo / "refresh_hm_stock.py").read_text(encoding="utf-8")
+    assert "hidden_chrome.launch_args(" in rh_src and "--window-position=40,40\", \"about:blank\"])" not in rh_src

@@ -20,8 +20,10 @@ Each run (settings: product_register DEFAULT_SETTINGS["H&M"]["stock"], optionall
     277 pages on 2026-12-14), read in full every listing_pass_hours (24): ceil(pages / 48) per run, 1-20
     (about 6). The cursor lives in hm_rolling_state.json. view-all answering 404 or without a listing ->
     the pass reads hm_catalog.HM_SECTIONS instead.
- 4. Browser: hm_site.HMBrowser(hidden=True, lock_wait_s=60, fresh_start=True): Chrome minimized without
-    focus, a new H&M session (cookies cleared) and the home page. The H&M Chrome held by another job (the
+ 4. Browser: hm_site.HMBrowser(hidden=True, window=chrome_window ("hidden", task #422), lock_wait_s=60,
+    fresh_start=True): Chrome off the screen with its windows hidden (no window, no taskbar button, no focus),
+    a new H&M session (cookies cleared) and the home page. The browser's window_stats go to the history
+    line's chrome_window (null when no browser was opened). The H&M Chrome held by another job (the
     03:00 new products) for 60 s -> this run is skipped.
  5. Category pages first. Every hit whose articleCode is a live article gives a read_product-shaped result
     (sizes {art: {norm_size(name): sizeCode}}, avail = stock 1 or 2, few = stock 1, prices {art: lowest
@@ -107,7 +109,8 @@ HISTORY_KEYS = ("date", "at", "finished_at", "apply", "skipped", "live_offers", 
                 "listing_hits", "articles_via_category_page", "due_covered_by_category_page",
                 "product_pages_read", "product_pages_failed", "groups_not_read", "blocked", "session_renewals",
                 "decisions", "push_rows_ok", "push_rows_failed", "stock_changed", "archived_gone", "cost_rows",
-                "examples", "stock_cap", "stock_levels", "max_stock_pushed", "cross_check", "today", "overdue")
+                "examples", "stock_cap", "stock_levels", "max_stock_pushed", "cross_check", "today", "overdue",
+                "chrome_window")
 
 
 def _iso(dt):
@@ -128,7 +131,7 @@ def rolling_settings(cfg):
     return {"cycle_hours": float(get("cycle_hours")), "grace_hours": float(get("overdue_grace_hours")),
             "interval": float(get("run_interval_minutes")), "pass_hours": float(get("listing_pass_hours")),
             "max_pages": int(get("max_product_pages_per_run")), "run_max_minutes": float(get("run_max_minutes")),
-            "window": get("chrome_window") if get("chrome_window") in pr.CHROME_WINDOWS else "minimized",
+            "window": get("chrome_window") if get("chrome_window") in pr.CHROME_WINDOWS else "hidden",
             "quiet": pr.quiet_minutes(sec.get("quiet_hours") if "quiet_hours" in sec else d.get("quiet_hours"))}
 
 
@@ -572,6 +575,18 @@ class Env:
             self.log(f"WARNING: H&M page facts not saved: {type(e).__name__}: {one_line(e)}")
 
 
+def window_stats(browser):
+    """The H&M Chrome's window stats after __exit__ (task #422: hm_site.HMBrowser.window_stats, a dict in
+    window "hidden") -> a JSON-safe dict, or None. Never raises."""
+    try:
+        stats = getattr(browser, "window_stats", None)
+        if not isinstance(stats, dict):
+            return None
+        return {k: v for k, v in stats.items() if isinstance(v, (str, int, float, bool)) or v is None}
+    except Exception:
+        return None
+
+
 # --- one run --------------------------------------------------------------------------------------------
 
 def _history_base(started, apply):
@@ -724,6 +739,7 @@ def _run_locked(args, env, started, rec):
         renewals = getattr(hm, "renewals", 0) if isinstance(getattr(hm, "renewals", 0), int) else 0
     finally:
         browser.__exit__(None, None, None)
+        rec["chrome_window"] = window_stats(browser)
     env.save_facts({pn: r for pn, (_t, r) in product_reads.items()},
                    {pn: sorted(groups[pn]) for pn in product_reads if pn in groups})
 

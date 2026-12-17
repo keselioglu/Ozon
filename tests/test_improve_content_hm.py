@@ -239,6 +239,9 @@ def test_other_modes_still_use_the_hm_browser(hm_env, monkeypatch):
     opened = []
 
     class FakeBrowser:
+        def __init__(self, **kw):
+            assert kw.get("hidden") is True       # task #422: hidden like every H&M Chrome
+
         def __enter__(self):
             opened.append(True)
             return self

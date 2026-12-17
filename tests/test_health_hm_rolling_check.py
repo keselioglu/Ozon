@@ -67,6 +67,7 @@ def test_all_ok(tmp_path, capsys):
     assert out == ["H&M rolling runs: newest 2026-12-16T10:41:12 (apply, done)",
                    "H&M products: 2 live, 0 without a good check in the last 84 h",
                    "H&M prices 2026-12-16: pushed 7000, fresh_share 0.97, cost max age 84 h",
+                   "H&M Chrome window: no run with window data yet (runs from before task #422) - not checked",
                    "H&M rolling stock OK"]
 
 
@@ -157,3 +158,45 @@ def test_health_check_entries():
         assert by[cid]["disabled_reason"] == ("task #399: retired, H&M stock is checked every 30 min by "
                                               "OzonSales_HMRollingStock (checks job-hm-rolling, hm-rolling-stock)")
     assert [c["id"] for c in checks][-1] == "stock-levels"
+
+
+# --- part d (task #422): the hidden H&M Chrome never shows a window or takes the focus ----------------------
+
+WIN = {"mode": "hidden", "watched": True, "scans": 30, "windows_hidden": 1, "visible_seen": 1,
+       "visible_at_close": 0, "foreground_taken": False}
+
+
+def test_window_ok_line(tmp_path, capsys):
+    assert hc.main(_files(tmp_path, runs=[dict(RUN, chrome_window=WIN)])) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert ("H&M Chrome window: hidden in the 2026-12-16T10:35:04 run (1 window(s) hidden, foreground taken: no, "
+            "visible at close: 0)") in out and out[-1] == "H&M rolling stock OK"
+
+
+def test_window_took_the_focus_or_stayed_visible_fails(tmp_path, capsys):
+    runs = [dict(RUN, chrome_window=dict(WIN, foreground_taken=True, visible_at_close=2))]
+    assert hc.main(_files(tmp_path, runs=runs)) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert "PROBLEM: H&M Chrome window took the focus in the 2026-12-16T10:35:04 run (foreground_taken)" in out
+    assert ("PROBLEM: H&M Chrome window showed on screen in the 2026-12-16T10:35:04 run (2 still visible at "
+            "close)") in out
+    assert out[-1] == "H&M rolling stock: 2 problem(s)"
+
+
+def test_window_uses_the_newest_done_run_with_data_and_notes_missing_data():
+    bad = dict(RUN, chrome_window=dict(WIN, foreground_taken=True))
+    skipped = dict(RUN, skipped="quiet hours", chrome_window=None)
+    failed = dict(RUN, error="boom", chrome_window=dict(WIN, visible_at_close=1))
+    good = dict(RUN, at="2026-12-16T11:05:00", chrome_window=WIN)
+    assert hc.check_window([bad, good, skipped, failed])[0] == []
+    assert len(hc.check_window([good, bad, skipped])[0]) == 1
+    problems, line = hc.check_window([RUN, skipped, dict(RUN, chrome_window="x")])
+    assert problems == [] and "not checked" in line
+    problems, line = hc.check_window([dict(RUN, chrome_window=dict(WIN, watched=False, windows_hidden=0))])
+    assert problems == [] and line.endswith("- not watched (no Win32)")
+
+
+def test_window_part_is_in_the_why():
+    checks = json.loads((ROOT / "health_checks.json").read_text(encoding="utf-8"))["checks"]
+    why = next(c for c in checks if c["id"] == "hm-rolling-stock")["why"]
+    assert "Task #422" in why and "foreground_taken" in why

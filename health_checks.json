@@ -276,7 +276,7 @@
   {
    "id": "hm-rolling-stock",
    "name": "H&M stock is checked around the clock and every product within 84 h",
-   "why": "Owner 2026-12-14 (task #401): every live H&M product's stock is checked at least once every 72 hours and the 05:00 price job prices H&M on costs no older than 84 h. Fails when the rolling job hasn't finished a run in 2 h, a live H&M product's last good check (or first_seen) is older than the cycle + 12 h, or today's price run didn't push H&M or had under 80% fresh H&M costs.",
+   "why": "Owner 2026-12-14 (task #401): every live H&M product's stock is checked at least once every 72 hours and the 05:00 price job prices H&M on costs no older than 84 h. Fails when the rolling job hasn't finished a run in 2 h, a live H&M product's last good check (or first_seen) is older than the cycle + 12 h, or today's price run didn't push H&M or had under 80% fresh H&M costs. Task #422 (owner 2026-12-17: 'Chrome windows opens on top of everything'): the H&M Chrome must stay out of sight, so it also fails when the newest run's hidden H&M Chrome took the keyboard focus or still showed a window at the end (history chrome_window: foreground_taken, visible_at_close); runs without that data are a note.",
    "run": "python health_hm_rolling_check.py",
    "timeout_s": 120
   },

@@ -187,6 +187,7 @@ from archive_helpers import archive_offer_ids, archive_offer_ids_individually
 from margin_pricing import HM_PRICE_HISTORY_FILE, todays_hm_cost_offer_ids
 from stock_urgency import STOCK_CAP, level_counts, levels_line, max_stock, urgency_stock
 import content_facts
+import hidden_chrome
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 PORT = 9333
@@ -1060,20 +1061,25 @@ def read_hm(products):
     PROFILE.mkdir(exist_ok=True)
     # The 03:00 new-products job uses the same Chrome profile/port: wait for it instead of clashing.
     hm_chrome_lock.acquire("refresh_hm_stock")
-    proc = subprocess.Popen([CHROME, f"--remote-debugging-port={PORT}", f"--user-data-dir={PROFILE}",
-                             "--no-first-run", "--no-default-browser-check", "--window-size=1100,800",
-                             "--window-position=40,40", "about:blank"])
+    # Task #422: hidden like every H&M Chrome (off the screen, never activated, its windows hidden by
+    # hidden_chrome.HiddenWatcher until the read ends): no window, no taskbar button, no focus.
+    args, kwargs = hidden_chrome.launch_args([CHROME, f"--remote-debugging-port={PORT}",
+                                              f"--user-data-dir={PROFILE}", "--no-first-run",
+                                              "--no-default-browser-check"])
+    proc = subprocess.Popen(args, **kwargs)
+    pid = getattr(proc, "pid", None)
+    watcher = hidden_chrome.HiddenWatcher(lambda: {pid} if isinstance(pid, int) else set()).start()
     out = {}
     try:
         # Wait until Chrome's debug port answers (a fixed 4 s sleep failed once on 2026-11-24
         # when Chrome started slowly); give up after 30 s and let connect_over_cdp report it.
         import urllib.request
-        for _ in range(60):
+        for _ in range(300):
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/version", timeout=2).close()
                 break
             except OSError:
-                time.sleep(0.5)
+                time.sleep(0.1)
         with sync_playwright() as p:
             b = p.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}")
             page = b.contexts[0].pages[0]
@@ -1081,6 +1087,9 @@ def read_hm(products):
             READ_STATS.update(stats)
             b.close()
     finally:
+        line = hidden_chrome.stats_line(watcher.stop())
+        if line:
+            print(line)
         proc.terminate()
         hm_chrome_lock.release()
     return out

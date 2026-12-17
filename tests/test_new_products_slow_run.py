@@ -644,3 +644,41 @@ def test_the_task_starts_at_00_10_and_may_run_until_08_00():
     bat = (REPO / "run_new_products.bat").read_text(encoding="utf-8")
     assert "run_new_products.py --product-list >> %LOG% 2>&1" in bat
     assert rnp.LOCK_STALE_S > 7 * 3600 + 50 * 60 and rnp.RUN_LIMIT_TEXT == "7h50m"
+
+
+def test_slow_read_collects_the_hidden_chrome_window_stats(slow):
+    """Task #422: each group's hidden H&M Chrome reports window_stats on __exit__; SlowHM keeps whether any of
+    them took the foreground (report hm_slow.chrome_foreground_taken, additive)."""
+    clock = Clock()
+    site = Site(clock)
+    real_open = site.open
+    taken = iter([False, True])
+
+    def open_with_stats():
+        b = real_open()
+        real_exit = type(b).__exit__
+
+        def exit_(self, *exc):
+            self.window_stats = {"mode": "hidden", "foreground_taken": next(taken)}
+            return real_exit(self, *exc)
+        type(b).__exit__ = exit_
+        return b
+    site.open = open_with_stats
+    hm = slow(site, clock)
+    for i in range(16):                                   # 15 pages, then a second group
+        hm.product(f"{1000000000 + i}")
+    assert hm.window_groups == 1 and hm.foreground_taken is False
+    hm.close()
+    assert hm.window_groups == 2 and hm.foreground_taken is True
+    # a browser without stats (a stand-in, an older mode) is not counted
+    plain = slow(Site(clock), clock)
+    plain.product("1")
+    plain.close()
+    assert plain.window_groups == 0 and plain.foreground_taken is False
+
+
+def test_every_new_products_hm_chrome_is_hidden():
+    src = (REPO / "run_new_products.py").read_text(encoding="utf-8")
+    assert src.count("HMBrowser(") == 2
+    assert "hidden=True, fresh_start=True, renew=False)" in src            # the slow read's browsers
+    assert "max(1, left)))), hidden=True) as hm:" in src                  # the view-all fallback scan

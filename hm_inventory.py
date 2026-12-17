@@ -53,7 +53,7 @@ def live_hm_articles():
 def walk(sections, max_pages=0, log=print):
     """-> (records in listing order, per-section stats). Each article appears once."""
     records, seen, stats = [], set(), {}
-    with HMBrowser() as hm:
+    with HMBrowser(hidden=True) as hm:   # task #422: no window, no focus
         for path in sections:
             st = {"pages": 0, "pages_failed": 0, "hits": 0, "total_pages": None}
             try:

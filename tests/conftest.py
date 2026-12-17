@@ -7,6 +7,20 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _no_real_windows(monkeypatch):
+    """Task #422: an H&M Chrome in window "hidden" hides its windows through hidden_chrome (Win32 EnumWindows /
+    ShowWindow); no test may enumerate or hide a real window on this PC. get_api() gives None (no-op); tests
+    of the module pass a fake api, and the real one stays as hidden_chrome._real_get_api."""
+    try:
+        import hidden_chrome
+    except Exception:
+        return
+    if not hasattr(hidden_chrome, "_real_get_api"):
+        hidden_chrome._real_get_api = hidden_chrome.get_api
+    monkeypatch.setattr(hidden_chrome, "get_api", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_created_check_paging(monkeypatch):
     """daily_price_update pages /v3/product/list for sku-0 offers; tests must not call Ozon."""
     try:

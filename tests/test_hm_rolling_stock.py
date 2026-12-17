@@ -608,10 +608,10 @@ def test_the_real_env_opens_a_hidden_browser_with_a_new_session():
     env = hrs.Env(repo="x")
     s = hrs.rolling_settings(pr.DEFAULT_SETTINGS)
     b = env.browser(s)
-    assert b.hidden is True and b.window == "minimized" and b.fresh_start is True
+    assert b.hidden is True and b.window == "hidden" and b.fresh_start is True      # task #422
     assert b.lock_wait_s == hrs.BROWSER_LOCK_WAIT_S == 60
     assert s == {"cycle_hours": 72.0, "grace_hours": 2.0, "interval": 30.0, "pass_hours": 24.0, "max_pages": 20,
-                 "run_max_minutes": 20.0, "window": "minimized", "quiet": (5, 300)}
+                 "run_max_minutes": 20.0, "window": "hidden", "quiet": (5, 300)}
 
 
 def test_the_real_env_uses_the_task_397_facts_store(tmp_path):
@@ -630,3 +630,37 @@ def test_the_real_env_uses_the_task_397_facts_store(tmp_path):
     env.save_facts(fresh, {"1234567": ["1234567001"]})
     assert env.facts_articles() == {"1234567001"}
     assert any(x.startswith("H&M product facts saved for 1 article(s)") for x in lines)
+
+
+# --- task #422: the hidden H&M Chrome's window stats in the history -----------------------------------------
+
+def test_history_carries_the_chrome_window_stats(tmp_path):
+    repo = make_repo(tmp_path)
+    hm = FakeHM()
+    stats = {"mode": "hidden", "watched": True, "scans": 40, "windows_hidden": 1, "visible_seen": 1,
+             "visible_at_close": 0, "foreground_taken": False}
+    real_exit = hm.__exit__
+
+    def exit_with_stats(*exc):
+        hm.window_stats = dict(stats, junk=object())      # anything not JSON-safe is dropped
+        return real_exit(*exc)
+    hm.__exit__ = exit_with_stats
+    env = FakeEnv(repo, hm=hm)
+    assert run(repo, env, "--apply") == 0
+    assert history(repo)[-1]["chrome_window"] == stats
+    # a browser without stats (an older mode) -> null; a run that opened no browser -> null
+    repo2 = make_repo(tmp_path / "b")
+    assert run(repo2, FakeEnv(repo2), "--apply") == 0
+    assert history(repo2)[-1]["chrome_window"] is None
+    repo3 = make_repo(tmp_path / "c")
+    assert run(repo3, FakeEnv(repo3, busy=True), "--apply") == 0
+    assert history(repo3)[-1]["chrome_window"] is None
+    assert "chrome_window" in hrs.HISTORY_KEYS
+
+
+def test_window_stats_never_raises():
+    class Odd:
+        @property
+        def window_stats(self):
+            raise RuntimeError("x")
+    assert hrs.window_stats(Odd()) is None and hrs.window_stats(object()) is None

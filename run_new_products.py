@@ -769,8 +769,8 @@ class CachedListing:
 
 def open_hm_browser():
     """The H&M Chrome (not entered yet: SlowHM enters and exits it) for one group of the slow read, opened the
-    way the half-hourly stock job opens it: minimized,
-    a new H&M session (cookies cleared), no session renewals or 403 retries of its own (SlowHM rests instead)."""
+    way the half-hourly stock job opens it: hidden (task #422: window "hidden", hm_site's default: no window,
+    no taskbar button, no focus), a new H&M session (cookies cleared), no session renewals or 403 retries of its own (SlowHM rests instead)."""
     from hm_site import HMBrowser
     if not wait_for_hm_port(max_wait_s=120):
         raise RuntimeError("H&M Chrome port still busy after 2 min")
@@ -807,6 +807,9 @@ class SlowHM:
         self.home_state = None
         self.product_pages_blocked = False
         self.stop_text = None
+        # task #422: the groups' hidden-Chrome window stats (hm_site.HMBrowser.window_stats after __exit__)
+        self.window_groups = 0        # groups whose browser reported window stats
+        self.foreground_taken = False # any of them took the foreground
 
     @property
     def renewals(self):
@@ -824,6 +827,10 @@ class SlowHM:
                 ctx.__exit__(None, None, None)
             except Exception as e:
                 self.log(f"  H&M: closing the browser failed: {type(e).__name__}: {str(e)[:120]}")
+            stats = getattr(ctx, "window_stats", None)
+            if isinstance(stats, dict):
+                self.window_groups += 1
+                self.foreground_taken = self.foreground_taken or bool(stats.get("foreground_taken"))
 
     def _stop(self, text):
         self.product_pages_blocked = True
@@ -1109,7 +1116,8 @@ def scan_listings(report, started, today=None, test=False):
         left = hm_deadline - time.monotonic()
         log(f"H&M: reading the all-products page {HM_ALL_PRODUCTS_PATH} ...")
         t0 = time.time()
-        with HMBrowser(lock_wait_s=max(60, int(min(hm_chrome_lock.WAIT_S, max(1, left))))) as hm:
+        # task #422: hidden (no window, no focus), like every H&M Chrome
+        with HMBrowser(lock_wait_s=max(60, int(min(hm_chrome_lock.WAIT_S, max(1, left)))), hidden=True) as hm:
             import product_rules as _pr
             pages, cands, st = hm_scan(hm, deadline=hm_deadline, also_on_ozon=_pr.live_hm_tokens(ids or []))
         _HM_PAGES.update(pages)
@@ -1675,6 +1683,9 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
         finally:
             if hm is not None:
                 hm.close()
+                # task #422 (additive): did a hidden H&M Chrome take the foreground (after the last group closed)?
+                if getattr(hm, "window_groups", 0) and isinstance(report.get("hm_slow"), dict):
+                    report["hm_slow"]["chrome_foreground_taken"] = bool(hm.foreground_taken)
 
     try:
         ms_top_up(want, remaining, report)

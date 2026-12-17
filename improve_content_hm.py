@@ -502,7 +502,7 @@ def run(args, api_call=None, today=None):
             _run_groups(ranked, None, ctx, args, deadline)     # no HMBrowser, no H&M request
         else:
             from hm_site import HMBrowser
-            with HMBrowser() as hm:
+            with HMBrowser(hidden=True) as hm:   # task #422: no window, no focus
                 _run_groups(ranked, hm, ctx, args, deadline)
     if args.dry_run:
         print("DRY RUN -- nothing uploaded or imported; counts above are planned, not pushed.")

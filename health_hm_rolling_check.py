@@ -10,7 +10,11 @@ Fails when:
   b. a live H&M row of product_register.json has its checks.stock.last_good_at (or, never checked, its
      first_seen) older than cycle_hours + 12 h (84 h; the first 5 are named), or the list is missing;
   c. today's price_update_history.jsonl line (the newest dated today) has no pushed H&M (by_brand["H&M"])
-     or its H&M fresh_share is below 0.80, or there is no line for today.
+     or its H&M fresh_share is below 0.80, or there is no line for today;
+  d. (task #422, owner 2026-12-17: "Chrome windows opens on top of everything") the newest run line that is
+     not skipped, has no error and has a chrome_window dict (hm_site.HMBrowser.window_stats) says the hidden H&M
+     Chrome took the foreground (foreground_taken) or still showed a window at the end (visible_at_close > 0).
+     No such line (runs from before task #422, or an older window mode) is a note in its line, never a failure.
 Prints one line per part, one PROBLEM: line per problem, then "H&M rolling stock OK" or "H&M rolling stock: N
 problem(s)"; exit 1 on a problem, 0 otherwise.
   python health_hm_rolling_check.py [--history PATH] [--register PATH] [--price-history PATH] [--now ISO]
@@ -119,6 +123,29 @@ def check_price(records, now, min_share=MIN_FRESH_SHARE):
     return [], line
 
 
+def check_window(records):
+    """(problems, line) for part d: the newest done run's chrome_window stats (task #422)."""
+    rec = next((r for r in reversed(records) if not r.get("skipped") and not r.get("error")
+                and isinstance(r.get("chrome_window"), dict)), None)
+    if rec is None:
+        return [], "H&M Chrome window: no run with window data yet (runs from before task #422) - not checked"
+    w = rec["chrome_window"]
+    at = rec.get("at") or "?"
+    fg = bool(w.get("foreground_taken"))
+    left = w.get("visible_at_close")
+    left = left if isinstance(left, int) and not isinstance(left, bool) else 0
+    line = (f"H&M Chrome window: {w.get('mode') or '?'} in the {at} run ({w.get('windows_hidden', '?')} window(s) "
+            f"hidden, foreground taken: {'YES' if fg else 'no'}, visible at close: {left})")
+    if w.get("watched") is False:
+        line += " - not watched (no Win32)"
+    problems = []
+    if fg:
+        problems.append(f"H&M Chrome window took the focus in the {at} run (foreground_taken)")
+    if left > 0:
+        problems.append(f"H&M Chrome window showed on screen in the {at} run ({left} still visible at close)")
+    return problems, line
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Health check: H&M stock checked around the clock (task #401).")
     ap.add_argument("--history", default=HISTORY, metavar="PATH")
@@ -131,7 +158,8 @@ def main(argv=None):
     reg, _status = pr.load_with_status(path=args.register)
     for p, line in (check_runs(read_jsonl(args.history), now),
                     check_register(reg, now, pr.settings(os.path.dirname(os.path.abspath(args.register)))),
-                    check_price(read_jsonl(args.price_history), now)):
+                    check_price(read_jsonl(args.price_history), now),
+                    check_window(read_jsonl(args.history))):
         print(line)
         problems += p
     for p in problems:

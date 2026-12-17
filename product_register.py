@@ -48,7 +48,8 @@ needs_rebuild() sees an input file modified after built_at) and the CLI.
 Settings: DEFAULT_SETTINGS deep-merged with the optional product_register_settings.json (gitignored; an
 invalid file gives the defaults). Per brand: stock = {mode, cycle_hours, overdue_grace_hours, nightly_at}; H&M
 (task #401) is "rolling" every 72 h with the rolling job's run_interval_minutes, listing_pass_hours,
-max_product_pages_per_run, run_max_minutes and chrome_window.
+max_product_pages_per_run, run_max_minutes and chrome_window ("hidden" since task #422: no window, no focus;
+"minimized" / "offscreen" are the older modes, the quick undo).
 
 The H&M rolling stock job (task #401, hm_rolling_stock.py, every 30 min) keeps the H&M rows itself, under
 the same lock (update()): sync_hm_offers() sets the rows from its own /v3/product/list read (live_sources
@@ -117,7 +118,7 @@ HM_GONE_WHYS = ("product_gone", "colour_gone")
 DETAIL_MAX = 200
 
 MODES = ("nightly", "rolling")
-CHROME_WINDOWS = ("minimized", "offscreen")
+CHROME_WINDOWS = ("hidden", "minimized", "offscreen")   # task #422: "hidden" = hm_site's default
 # Task #401: H&M stock is checked around the clock by hm_rolling_stock.py (OzonSales_HMRollingStock, every
 # run_interval_minutes): each run reads its share of the H&M category pages (all of them every
 # listing_pass_hours) and at most max_product_pages_per_run product pages for products still unseen at their
@@ -127,7 +128,7 @@ DEFAULT_SETTINGS = {
     "M&S": {"stock": {"mode": "nightly", "cycle_hours": 24, "overdue_grace_hours": 6, "nightly_at": "01:00"}},
     "H&M": {"stock": {"mode": "rolling", "cycle_hours": 72, "overdue_grace_hours": 2, "nightly_at": "02:00",
                       "run_interval_minutes": 30, "listing_pass_hours": 24, "max_product_pages_per_run": 20,
-                      "run_max_minutes": 20, "chrome_window": "minimized",
+                      "run_max_minutes": 20, "chrome_window": "hidden",
                       "quiet_hours": {"from": "00:05", "until": "05:00"}}},
 }
 # quiet_hours (owner 2026-12-15): the H&M rolling job doesn't run from..until (local time; over midnight

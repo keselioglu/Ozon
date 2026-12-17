@@ -719,8 +719,9 @@ def _setup_main(monkeypatch, tmp_path, page, n_products):
     monkeypatch.setattr(hm_chrome_lock, "release", lambda: record["lock"].append(("release",)))
 
     class FakeProc:
-        def __init__(self, args):
+        def __init__(self, args, **kwargs):   # task #422: hidden launch kwargs (startupinfo)
             record["chrome_args"] = args
+            record["chrome_kwargs"] = kwargs
 
         def terminate(self):
             record["terminated"] = True
@@ -775,6 +776,12 @@ def test_i_main_permanent_403_block_aborts_with_the_block_line(monkeypatch, tmp_
     assert record["lock"] == [("acquire", "refresh_hm_stock"), ("release",)] and record["terminated"]
     assert record["browser"].closed
     assert rh.HARD_BLOCK_STATS["hard_block"] is True
+    # task #422: read_hm starts Chrome hidden (off the screen, never activated, windows hidden)
+    assert record["chrome_args"][-4:] == ["--hide-crash-restore-bubble", "--window-size=1100,800",
+                                          "--window-position=-32000,-32000", "about:blank"]
+    assert "--disable-background-timer-throttling" in record["chrome_args"]
+    if hasattr(rh.subprocess, "STARTUPINFO"):
+        assert record["chrome_kwargs"]["startupinfo"].wShowWindow == 7
     assert len(record["sleeps"]) == 120 and all(s == rh.PAUSE for s in record["sleeps"])
 
 

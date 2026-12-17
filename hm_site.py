@@ -55,11 +55,29 @@ session. read_stock(pn, arts) reads one product's stock with refresh_hm_stock.re
 session under product()'s rules (renewal every renew_every pages, a "page 403" -> _learn_allowance, one new
 session and one retry, PRODUCT_403_STOP -> product_pages_blocked) and never raises: a blocked browser
 answers {"error": PRODUCT_PAGES_BLOCKED_ERROR} without a request.
+
+Window "hidden" (task #422, Dev Manager #419, owner 2026-12-17: "Chrome windows opens on top of everything i
+want it to work in the background"): the minimized start was not enough, Chrome still showed its window and
+took the focus before the CDP minimize. "hidden" is now the default of chrome_launch(True) and
+HMBrowser(hidden=True): Chrome starts off the screen (OFFSCREEN_POSITION) without activation
+(SW_SHOWMINNOACTIVE), with HIDDEN_FLAGS and --hide-crash-restore-bubble (hidden_chrome.launch_args), and a
+hidden_chrome.HiddenWatcher hides its top-level windows (Win32 SW_HIDE, every 0.25 s) from right after the
+start until __exit__: no window, no taskbar button, no focus. The browser process pid from CDP
+SystemInfo.getProcessInfo is added after the connect (an existing H&M Chrome that took the launch over).
+minimize_window() is NOT called in this mode (a CDP minimize shows the window again). __exit__ keeps the
+watcher's stats as `window_stats` ({mode, watched, scans, windows_hidden, visible_seen, visible_at_close,
+foreground_taken}; None in the other modes) and logs "H&M Chrome: hidden (N window(s) hidden, foreground
+taken: no)". Headless Chrome is not used: H&M (Akamai) blocks readily, a headless fingerprint is a risk.
+"minimized" / "offscreen" and hidden=False keep their exact command lines.
 """
 import json
 import subprocess
 import time
 import urllib.request
+
+import hidden_chrome
+from hidden_chrome import (HIDDEN_FLAGS, OFFSCREEN_POSITION, STARTF_USESHOWWINDOW, SW_SHOWMINNOACTIVE,
+                           SW_SHOWNOACTIVATE)
 
 from refresh_hm_stock import (CHROME, HM_HOME, MIN_SESSION_READS, PORT, PROFILE, SESSION_BUDGET_SHARE,
                               SESSION_RENEW_WAIT_MS, fresh_session, is_hard_block, one_line, read_product,
@@ -73,25 +91,26 @@ MAX_RENEWALS = 20       # new sessions per browser (one run)
 PRODUCT_403_STOP = 3    # products in a row still 403 right after a new session -> no more product pages
 PRODUCT_PAGES_BLOCKED_ERROR = "not read: H&M product pages blocked (403)"   # read_stock() once blocked
 
-# Task #401: a hidden Chrome for the every-30-min rolling stock job.
-WINDOWS = ("minimized", "offscreen")
-SW_SHOWNOACTIVATE = 4      # shown, not activated (offscreen)
-SW_SHOWMINNOACTIVE = 7     # minimized, not activated
-STARTF_USESHOWWINDOW = 0x00000001
-HIDDEN_FLAGS = ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
-                "--disable-background-timer-throttling"]
-OFFSCREEN_POSITION = "--window-position=-32000,-32000"
+# Task #401: a hidden Chrome for the every-30-min rolling stock job; task #422: window "hidden" (the default)
+# hides Chrome's windows (hidden_chrome). The constants above come from hidden_chrome.
+WINDOWS = ("hidden", "minimized", "offscreen")
+DEFAULT_WINDOW = "hidden"
+PORT_POLL_S = 0.5            # the debug-port poll (0.1 s in window "hidden", so the first hide comes quickly)
+PORT_WAIT_S = 30
 
 
-def chrome_launch(hidden=False, window="minimized"):
+def chrome_launch(hidden=False, window=DEFAULT_WINDOW):
     """(args, Popen kwargs) of the H&M Chrome. hidden=False: exactly the command line the H&M jobs always
-    used (no kwargs). hidden=True: the same profile and port, HIDDEN_FLAGS, and a STARTUPINFO that shows the
-    window minimized without activating it (window "minimized", SW_SHOWMINNOACTIVE) or off the screen
-    without activating it (window "offscreen", SW_SHOWNOACTIVATE + OFFSCREEN_POSITION)."""
+    used (no kwargs). hidden=True: the same profile and port, HIDDEN_FLAGS, and a STARTUPINFO that never
+    activates the window: window "hidden" (the default, task #422; an unknown value too) = off the screen,
+    SW_SHOWMINNOACTIVE, --hide-crash-restore-bubble (hidden_chrome.launch_args; HMBrowser then hides the
+    windows); "minimized" = SW_SHOWMINNOACTIVE at 40,40; "offscreen" = SW_SHOWNOACTIVATE + OFFSCREEN_POSITION."""
     base = [CHROME, f"--remote-debugging-port={PORT}", f"--user-data-dir={PROFILE}",
             "--no-first-run", "--no-default-browser-check"]
     if not hidden:
         return base + ["--window-size=1100,800", "--window-position=40,40", "about:blank"], {}
+    if window not in ("minimized", "offscreen"):
+        return hidden_chrome.launch_args(base)
     offscreen = window == "offscreen"
     args = base + HIDDEN_FLAGS + ["--window-size=1100,800",
                                   OFFSCREEN_POSITION if offscreen else "--window-position=40,40", "about:blank"]
@@ -189,7 +208,7 @@ def open_home(page, log=print):
 
 
 class HMBrowser:
-    def __init__(self, pause=PAUSE, lock_wait_s=None, log=print, hidden=False, window="minimized",
+    def __init__(self, pause=PAUSE, lock_wait_s=None, log=print, hidden=False, window=DEFAULT_WINDOW,
                  fresh_start=False, renew=True):
         self.pause = pause
         # renew=False (owner 2026-12-16, the slow new-products read): product() never starts a new session
@@ -198,9 +217,12 @@ class HMBrowser:
         self.lock_wait_s = lock_wait_s   # None = hm_chrome_lock.WAIT_S (task #369: run_new_products bounds it)
         self.log = log                   # product()'s session lines (task #372)
         self.hidden = bool(hidden)       # task #401: Chrome minimized / off screen, never activated
-        self.window = window if window in WINDOWS else "minimized"
+        self.window = window if window in WINDOWS else DEFAULT_WINDOW   # task #422: "hidden" by default
         self.fresh_start = bool(fresh_start)   # task #401: a new H&M session before the warm-up
         self._proc = self._pw = self._browser = self.page = None
+        self._watcher = None             # task #422: hidden_chrome.HiddenWatcher in window "hidden"
+        self._pids = set()               # the Chrome processes whose windows it hides
+        self.window_stats = None         # the watcher's stats after __exit__ (None in the other modes)
         self.home_state = None   # open_home()'s / fresh_session()'s / renew_session()'s last home-page state
         # task #372: the current H&M session's product pages (requested / read fine) and its allowance
         self.session_pages = 0
@@ -219,17 +241,20 @@ class HMBrowser:
         hm_chrome_lock.acquire("hm_site.HMBrowser", wait_s=self.lock_wait_s or hm_chrome_lock.WAIT_S)
         self._locked = True
         self._start_chrome()
-        for _ in range(60):
+        poll = 0.1 if self._hiding() else PORT_POLL_S
+        for _ in range(int(PORT_WAIT_S / poll)):
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/version", timeout=2).close()
                 break
             except OSError:
-                time.sleep(0.5)
+                time.sleep(poll)
         try:
             self._pw = sync_playwright().start()
             self._browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{PORT}")
             self.page = self._browser.contexts[0].pages[0]
-            if self.hidden and self.window == "minimized":
+            if self._hiding():
+                self._add_browser_pid()   # task #422: an existing H&M Chrome may have taken the launch over
+            elif self.hidden and self.window == "minimized":
                 minimize_window(self.page, log=self.log)   # task #401: in case Chrome ignored the show state
             if self.fresh_start:
                 reset_hm_session(self.page, log=self.log)  # task #401: every rolling run a new H&M session
@@ -240,11 +265,39 @@ class HMBrowser:
             raise
         return self
 
+    def _hiding(self):
+        return self.hidden and self.window == "hidden"
+
     def _start_chrome(self, popen=None):
-        """Starts the H&M Chrome (chrome_launch(): hidden=False keeps the jobs' exact command line)."""
+        """Starts the H&M Chrome (chrome_launch(): hidden=False keeps the jobs' exact command line). In window
+        "hidden" (task #422) the HiddenWatcher starts on its pid right away."""
         args, kwargs = chrome_launch(self.hidden, self.window)
         self._proc = (popen or subprocess.Popen)(args, **kwargs)
+        if self._hiding():
+            pid = getattr(self._proc, "pid", None)
+            if isinstance(pid, int) and not isinstance(pid, bool):
+                self._pids.add(pid)
+            self._watcher = hidden_chrome.HiddenWatcher(lambda: set(self._pids)).start()
         return self._proc
+
+    def _add_browser_pid(self):
+        """Adds the browser process pid from CDP SystemInfo.getProcessInfo (type "browser") to the hidden
+        windows' pids. Never raises (a failure is one log line)."""
+        cdp = None
+        try:
+            cdp = self._browser.new_browser_cdp_session()
+            info = cdp.send("SystemInfo.getProcessInfo") or {}
+            for p in info.get("processInfo") or []:
+                if isinstance(p, dict) and p.get("type") == "browser" and isinstance(p.get("id"), int):
+                    self._pids.add(p["id"])
+        except Exception as e:
+            self.log(f"  H&M: could not read the Chrome browser pid: {type(e).__name__}: {one_line(e)}")
+        finally:
+            if cdp is not None:
+                try:
+                    cdp.detach()
+                except Exception:
+                    pass
 
     def __exit__(self, *exc):
         for step in (lambda: self._browser and self._browser.close(), lambda: self._pw and self._pw.stop()):
@@ -252,6 +305,12 @@ class HMBrowser:
                 step()
             except Exception:
                 pass
+        if self._watcher is not None:
+            watcher, self._watcher = self._watcher, None
+            self.window_stats = watcher.stop()   # before Chrome ends: its last scan counts what is still shown
+            line = hidden_chrome.stats_line(self.window_stats)
+            if line:
+                self.log(line)
         if self._proc:
             self._proc.terminate()
         if getattr(self, "_locked", False):
