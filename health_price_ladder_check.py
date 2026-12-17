@@ -3,8 +3,9 @@ Health check `price-ladder` (see health_checks.json and CLAUDE.md "Health checks
 job lower prices on time?
 
 Owner 2026-12-14: "of course calendar days, don't be late reducing prices, it is important". The markdown
-ladder (daily_price_update.py) steps an offer down after 14 / 7 / 7 CALENDAR days in stock without an order
-(days at 4x / 3x / 2.7x, owner 2026-12-15; STEP_DAYS_BY_STAGE); every
+ladder (daily_price_update.py) steps an offer down after 7 / 5 / 5 CALENDAR days in stock without an order
+(days at 4x / 3x / 2.7x, owner 2026-12-17; STEP_DAYS_BY_STAGE), or 7 / 7 / 5 while Ozon lists it in Elastic
+Boosting (entry["on_elastic"], ELASTIC_STEP_DAYS_BY_STAGE; an entry without the key counts as not); every
 run records checked_on / was_in_stock on the offer's entry in price_ladder_state.json. After a run, an
 entry that run looked at (checked_on = its brand's newest checked_on) and that was in stock, below the last
 step, can never still have in_stock_days >= its step's days: the run should have dropped it. Such an entry means the
@@ -30,7 +31,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 LADDER = os.path.join(HERE, "price_ladder_state.json")
 STEP_DAYS = 14          # equal to daily_price_update.STEP_DAYS (a test keeps them in step)
-STEP_DAYS_BY_STAGE = (14, 7, 7)   # equal to daily_price_update.STEP_DAYS_BY_STAGE (same test)
+STEP_DAYS_BY_STAGE = (7, 5, 5)    # equal to daily_price_update.STEP_DAYS_BY_STAGE (same test)
+ELASTIC_STEP_DAYS_BY_STAGE = (7, 7, 5)   # equal to daily_price_update.ELASTIC_STEP_DAYS_BY_STAGE (same test)
 LAST_STAGE = 3          # len(daily_price_update.LADDER) - 1: the final step, never dropped further
 HM_RE = re.compile(r"^(?:\d+-)?HM\d*-")
 
@@ -42,8 +44,9 @@ def brand(offer_id, entry):
     return entry.get("brand") or ("H&M" if HM_RE.match(offer_id) else "M&S")
 
 
-def step_days(stage):
-    return STEP_DAYS_BY_STAGE[min(max(int(stage), 0), len(STEP_DAYS_BY_STAGE) - 1)]
+def step_days(stage, on_elastic=False):
+    days = ELASTIC_STEP_DAYS_BY_STAGE if on_elastic else STEP_DAYS_BY_STAGE
+    return days[min(max(int(stage), 0), len(days) - 1)]
 
 
 def check(ladder):
@@ -64,12 +67,12 @@ def check(ladder):
             continue
         checked = [(o, e) for o, e in rows if e.get("checked_on") == newest]
         overdue = [o for o, e in checked if e.get("was_in_stock") and int(e.get("stage", 0)) < LAST_STAGE
-                   and int(e.get("in_stock_days", 0)) >= step_days(e.get("stage", 0))]
+                   and int(e.get("in_stock_days", 0)) >= step_days(e.get("stage", 0), e.get("on_elastic"))]
         lines.append(f"{b}: newest check {newest}, {len(checked):,} entries checked that day, "
                      f"{len(overdue):,} overdue")
         if overdue:
             problems.append(f"{b}: {len(overdue):,} in-stock offer(s) checked on {newest} have their step's "
-                            f"days (14 / 7 / 7) in stock without a sale but were not lowered: "
+                            f"days (7 / 5 / 5, on Elastic Boosting 7 / 7 / 5) in stock without a sale but were not lowered: "
                             f"{', '.join(sorted(overdue)[:5])}")
     return lines, notes, problems
 

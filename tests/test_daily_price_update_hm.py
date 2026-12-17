@@ -406,19 +406,20 @@ def test_hm_start_order_in_last_14_days_restarts_clock(env, monkeypatch):
     assert rec["by_brand"]["H&M"]["sold_clock_reset"] == 1 and rec["by_brand"]["H&M"]["drop_to_3x"] == 0
 
 
-def test_hm_start_5_day_old_offer_drops_after_9_more_in_stock_days(env, monkeypatch):
+def test_hm_start_5_day_old_offer_drops_after_2_more_in_stock_days(env, monkeypatch):
+    """Counted from its upload 5 days ago; step 1 lasts 7 days (owner 2026-12-17) -> 3x after 2 more days."""
     tmp_path, state, sent = env
     d0 = REAL_DATE.today()
     state["created"] = {"HM1-2-M": _ago(d0, 5)}
     assert _run(monkeypatch, "--apply") == 0
     e = _ladder(tmp_path)["HM1-2-M"]
     assert (e["stage_since"], e["in_stock_days"], e["backdated"]) == (_ago(d0, 5), 5, True)
-    for day in range(1, 10):
+    for day in range(1, 3):
         sent.clear()
         _on_day(monkeypatch, day)
         assert _run(monkeypatch, "--apply") == 0
         price = {u["offer_id"]: u for u in sent}["HM1-2-M"]["price"]
-        assert price == ("60.00" if day == 9 else "80.00"), day
+        assert price == ("60.00" if day == 2 else "80.00"), day
     assert _ladder(tmp_path)["HM1-2-M"]["stage"] == 1
 
 

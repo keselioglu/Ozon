@@ -1,22 +1,32 @@
 """
 Daily Ozon price update for M&S- and H&M-sourced products (Ozon Sales) — markdown ladder.
 
-PRICE POLICY (business instruction, 2026-11-23; worked example cost 100):
+PRICE POLICY (business instruction, 2026-11-23; steps and Elastic prices owner 2026-12-17; worked example
+cost 100):
 
     first price   = 4 x cost      -> 400   set ONCE, when a product first enters
                                            the ladder (all live products on the
                                            first run, afterwards only new uploads).
                                            Never re-derived from cost later.
-    not sold 14 d -> first x 0.75  -> 300   (-25%)
-    not sold  7 d -> x 0.90        -> 270   (-25% then -10%)
-    not sold  7 d -> x 0.90        -> 243   (final step; stays here)
+    Without Elastic Boosting (the ladder price):
+    not sold  7 d -> first x 0.75   -> 300   (3x)
+    not sold  5 d -> first x 0.675  -> 270   (2.7x)
+    not sold  5 d -> first x 0.625  -> 250   (2.5x, final step; stays here)
+    With Elastic Boosting (Ozon lists the product with a 55% price; elastic_campaign.final_price):
+    step 0 (first 7 unsold days)    -> 240   (2.4 x today's cost)
+    step 1 (after 7 unsold days)    -> 230   (2.3x)
+    step 2+ (after 7 more)          -> 220   (2.2x, stays)
+    capped by Ozon's 55% price when that is lower, but never under 2.2x cost.
 
-    Days per step 14 / 7 / 7 (owner 2026-12-15; before that 14 / 14 / 14):
-    STEP_DAYS_BY_STAGE. So 4x for the first 14 unsold in-stock days, 3x for
-    days 14-21, 2.7x for days 21-28, 2.43x from day 28.
+    Days per step: 7 / 5 / 5 without Elastic Boosting (STEP_DAYS_BY_STAGE), 7 / 7 / 5 on it
+    (ELASTIC_STEP_DAYS_BY_STAGE: the third step only matters if the product leaves the campaign). One step
+    counter per product: a product that joins or leaves the campaign keeps its step and days. Before
+    2026-12-17: 14 / 7 / 7 days, 2.43x final, Elastic = Ozon's deep price if > 2.3x cost, else its shallow
+    price if > the limit.
 
     old_price (crossed-out) = first price, so a markdown shows 400 -> 300.
-    min_price (campaign limit) = current cost / 0.48, refreshed daily.
+    min_price (campaign limit) = current cost / 0.48, refreshed daily (owner 2026-12-17: "for other
+    campaigns limit price is always same").
 
 "Not sold for N days" = N CALENDAR days IN STOCK on Ozon without a single
 non-cancelled FBS/FBO order of that offer_id since the product reached its
@@ -125,10 +135,14 @@ from set_margin_floor_prices import fetch_all_prices
 from warehouse_routing import MS_FAMILY_PREFIXES
 
 FIRST_MULTIPLIER = 4.0                 # first price = 4 x cost
-LADDER = [1.0, 0.75, 0.675, 0.6075]    # share of first price per step: 400, 300, 270, 243
+LADDER = [1.0, 0.75, 0.675, 0.625]     # share of first price per step: 400, 300, 270, 250 (owner 2026-12-17;
+                                       # the last step was 0.6075 = 2.43x before)
 STEP_DAYS = 14                         # in-stock days without a sale before the FIRST step (4x -> 3x);
                                        # also the backdated start (M&S seeding, H&M start)
-STEP_DAYS_BY_STAGE = (14, 7, 7)        # owner 2026-12-15: days at 4x, 3x, 2.7x before the next step
+STEP_DAYS_BY_STAGE = (7, 5, 5)         # owner 2026-12-17: days at 4x, 3x, 2.7x before the next step
+                                       # (14 / 7 / 7 from 2026-12-15, 14 / 14 / 14 before)
+ELASTIC_STEP_DAYS_BY_STAGE = (7, 7, 5)  # on Elastic Boosting: 7 days at 2.4x, 7 at 2.3x, then 2.2x (the third
+                                       # step moves the ladder price 2.7x -> 2.5x, for when it leaves)
 FLOOR_RATIO = 0.48                     # min_price = cost / 0.48
 SALES_LOOKBACK_DAYS = 16               # runs daily, so this only needs to cover a missed day or two
 BATCH_SIZE = 100
@@ -143,10 +157,11 @@ EPS = 0.01
 
 BRANDS = ("M&S", "H&M")
 COST_LABEL = {"M&S": "M&S price", "H&M": "H&M cost"}
-LADDER_COUNTERS = ("new_at_4x", "drop_to_3x", "drop_to_2_7x", "drop_to_2_43x", "sold_clock_reset",
+LADDER_COUNTERS = ("new_at_4x", "drop_to_3x", "drop_to_2_7x", "drop_to_2_43x", "drop_to_2_5x", "sold_clock_reset",
                    "waiting", "held_at_campaign_limit", "skipped_non_usd", "skipped_no_cost",
                    "skipped_old_cost",    # task #401: an H&M cost older than hm_cost_max_age_hours()
                    "no_crossed_out")      # 2026-12-16: crossed-out price left off, gap under Ozon's minimum
+# drop_to_2_43x: the old last step, 0 from 2026-12-17 (history key kept); the last step is now drop_to_2_5x
 HM_COST_EXTRA_HOURS = 12               # task #401: an H&M cost may be the H&M stock cycle (72 h) + 12 h old
 # Task #414: one look at the campaign after the push (campaign_followup)
 CAMPAIGN_RECHECK_WAIT_S = 180          # wait after the last campaign entry before the re-read
@@ -236,15 +251,20 @@ def in_stock_days_to_add(entry, today, in_stock):
     return between + (1 if in_stock else 0)
 
 
-def step_days(stage):
-    """In-stock days without a sale needed at `stage` before the next step (14 / 7 / 7). Pure."""
-    return STEP_DAYS_BY_STAGE[min(max(int(stage), 0), len(STEP_DAYS_BY_STAGE) - 1)]
+def step_days(stage, on_elastic=False):
+    """In-stock days without a sale needed at `stage` before the next step: 7 / 5 / 5, or 7 / 7 / 5 while the
+    product is on Elastic Boosting (owner 2026-12-17). Pure."""
+    days = ELASTIC_STEP_DAYS_BY_STAGE if on_elastic else STEP_DAYS_BY_STAGE
+    return days[min(max(int(stage), 0), len(days) - 1)]
 
 
-def step(entry, today, in_stock, last_sale):
+def step(entry, today, in_stock, last_sale, on_elastic=False):
     """Advance one product's ladder entry to today (calendar days, see in_stock_days_to_add).
+    on_elastic: Ozon lists the product in Elastic Boosting today (its step days are 7 / 7 / 5, else 7 / 5 / 5);
+    saved as entry["on_elastic"] for health_price_ladder_check.py.
     Returns (new_entry, event) where event is None, "sold", or "drop". Pure — unit-tested."""
     e = dict(entry)
+    e["on_elastic"] = bool(on_elastic)
     if last_sale and last_sale >= e["stage_since"] and last_sale != e.get("last_sale_seen"):
         e.update(stage_since=today, in_stock_days=0, counted_on=today, last_sale_seen=last_sale,
                  checked_on=today, was_in_stock=bool(in_stock))
@@ -255,7 +275,7 @@ def step(entry, today, in_stock, last_sale):
     if in_stock:
         e["counted_on"] = today
     e["checked_on"], e["was_in_stock"] = today, bool(in_stock)
-    if e["stage"] < len(LADDER) - 1 and e["in_stock_days"] >= step_days(e["stage"]):
+    if e["stage"] < len(LADDER) - 1 and e["in_stock_days"] >= step_days(e["stage"], on_elastic):
         e.update(stage=e["stage"] + 1, stage_since=today, in_stock_days=0)
         return e, "drop"
     return e, None
@@ -315,9 +335,10 @@ def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=p
       * campaign price = the price sent           -> entered again (re_entered);
       * another campaign price (range moved)      -> that price pushed (never below min_price, which is
                                                      unchanged) and entered (repriced);
-      * the rule gives no campaign price now      -> the ladder price pushed, row campaign None
-                                                     (no_campaign_price); not in either list any more ->
-                                                     the same (not_offered);
+      * the price is above Ozon's range now       -> the rule's price on that range pushed (2.2x cost when
+                                                     Ozon's 55% price fell under it), not entered, row
+                                                     campaign None (no_campaign_price); not in either list
+                                                     any more -> the ladder price, the same (not_offered);
       * Ozon refuses the follow-up price push     -> the row keeps what was first sent (refused).
     Once per run, never a second round. More than max(FOLLOWUP_MIN, FOLLOWUP_MAX_SHARE x planned-in) out
     -> nothing re-pushed (a bad read or a slow Ozon), price_verify.py reports them. A re-read error -> one
@@ -379,7 +400,8 @@ def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=p
             if not inp:      # cannot happen (every planned-in offer has its inputs); left to price_verify
                 continue
             rec = recs.get(row["product_id"])
-            kind, price, camp_price = ec.final_price(inp["ladder"], rec, inp["cost_usd"], inp["limit"])
+            kind, price, camp_price = ec.final_price(inp["ladder"], rec, inp["cost_usd"], inp["limit"],
+                                                     inp.get("stage", 0))
             if camp_price is not None:
                 result = "re_entered" if abs(price - row["price"]) < 0.005 else "repriced"
             else:
@@ -452,8 +474,8 @@ def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=p
                             + (f" - price push refused: {note['error']}" if result == "refused" else ""))
     tot = followup_totals(fu)
     log(f"Campaign follow-up (campaign re-read after the push): {n_out:,} planned product(s) not in the campaign"
-        f" - re-entered {tot['re_entered']:,}, repriced to Ozon's new range {tot['repriced']:,}, rule gives no "
-        f"campaign price now {tot['no_campaign_price']:,}, no longer offered {tot['not_offered']:,}, "
+        f" - re-entered {tot['re_entered']:,}, repriced to Ozon's new range {tot['repriced']:,}, price above "
+        f"Ozon's range now (not entered) {tot['no_campaign_price']:,}, no longer offered {tot['not_offered']:,}, "
         f"refused {tot['refused']:,}.")
     for line in examples:
         log(line)
@@ -639,17 +661,20 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
     hm_start_entry), else None; "start" then counts the START_KINDS (else None).
     old_cost (task #401, H&M): offer_ids whose cost is older than the brand's max age:
     left out of the plan (not pushed, ladder unchanged), counted as skipped_old_cost.
-    elastic (owner 2026-12-15): product_id -> Elastic Boosting record (elastic_campaign.read_campaign), or None
-    when there is no campaign: the pushed price = min(ladder price, campaign price) (elastic_campaign.final_price);
-    "c" counts the kinds, "campaign" lists (product_id, offer_id, price, kind) to enter at that price.
-    "camp_inputs" (task #414) = offer_id -> {ladder, cost_usd, limit, first_price} for each of those, so
-    campaign_followup can re-apply the rule to the range Ozon shows after the push (not in the planned rows).
+    elastic (owner 2026-12-15, rule 2026-12-17): product_id -> Elastic Boosting record
+    (elastic_campaign.read_campaign), or None when there is no campaign: a product Ozon lists with a deep price
+    gets the Elastic price (2.4x / 2.3x / 2.2x by its step, capped by deep, never under 2.2x, never above its
+    ladder price; elastic_campaign.final_price) and its step days are 7 / 7 / 5; "c" counts the kinds,
+    "campaign" lists (product_id, offer_id, price, kind) to enter at that price (price at or under Ozon's
+    shallow price). "camp_inputs" (task #414) = offer_id -> {ladder, cost_usd, limit, first_price, stage} for
+    each offer with a deep price, so campaign_followup can re-apply the rule to the range Ozon shows after the
+    push (not in the planned rows).
     "skipped" = offer_id -> why it is not priced (for price_plan.json / price_verify.py)."""
-    drop_keys = {1: "drop_to_3x", 2: "drop_to_2_7x", 3: "drop_to_2_43x"}
+    drop_keys = {1: "drop_to_3x", 2: "drop_to_2_7x", 3: "drop_to_2_5x"}
     s = {k: 0 for k in LADDER_COUNTERS}
     start = {k: 0 for k in START_KINDS} if created is not None and brand == "H&M" else None
     updates, pending, examples, rows = [], {}, [], []
-    c = {k: 0 for k in ec.KINDS} if elastic is not None else None
+    c = {k: 0 for k in ec.KINDS + ec.OLD_KINDS} if elastic is not None else None
     if c is not None:
         c["lowered"] = 0
     campaign, camp_examples, skipped, planned = [], [], {}, {}
@@ -672,6 +697,8 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
             continue
         cost_usd = costs[oid][0] / rate
         new_min = floor_price(cost_usd)
+        rec = elastic.get(item.get("product_id")) if elastic is not None else None
+        on_elastic = bool(rec and rec.get("deep"))
 
         if oid not in ladder:
             first = round(cost_usd * FIRST_MULTIPLIER, 2)
@@ -694,7 +721,7 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
                          "in_stock_days": 0, "counted_on": today, "brand": brand}
             event = "new"
         else:
-            entry, event = step(ladder[oid], today, stock.get(oid, 0) > 0, sales.get(oid))
+            entry, event = step(ladder[oid], today, stock.get(oid, 0) > 0, sales.get(oid), on_elastic)
 
         new_price = ladder_price(entry["first_price"], entry["stage"])
         if new_min > new_price:
@@ -704,17 +731,18 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
         kind = None
         if c is not None:
             ladder_new = new_price
-            kind, new_price, camp_price = ec.final_price(ladder_new, elastic.get(item.get("product_id")),
-                                                         cost_usd, new_min)
+            kind, new_price, camp_price = ec.final_price(ladder_new, rec, cost_usd, new_min, entry["stage"])
             c[kind] += 1
             if new_price < ladder_new - EPS:
                 c["lowered"] += 1
             if camp_price is not None:
                 campaign.append((item.get("product_id"), oid, new_price, kind))
+            if on_elastic:
                 camp_inputs[oid] = {"ladder": ladder_new, "cost_usd": cost_usd, "limit": new_min,
-                                    "first_price": entry["first_price"]}
-            if kind in ("deep", "shallow") and len(camp_examples) < 8:
-                camp_examples.append((oid, kind, round(cost_usd, 2), ladder_new, new_price, new_min))
+                                    "first_price": entry["first_price"], "stage": entry["stage"]}
+            if kind in ("step", "deep", "floor") and len(camp_examples) < 8:
+                camp_examples.append((oid, kind, round(cost_usd, 2), ladder_new, new_price, new_min,
+                                      rec.get("deep"), entry["stage"]))
         new_old = crossed_out(entry["first_price"], new_price)  # never < price, never a too-small discount
         if new_old <= new_price and entry["first_price"] > new_price + EPS:
             s["no_crossed_out"] += 1
@@ -737,8 +765,8 @@ def plan_brand(brand, live, costs, rate, ladder, seeding, stock, sales, today, s
                         "min_price": f"{new_min:.2f}", "currency_code": "USD"})
         changed[oid] = (round(new_price, 2) != round(cur[0], 2), round(new_min, 2) != round(cur[2], 2))
         planned[oid] = {"price": round(new_price, 2), "old_price": round(new_old, 2), "min_price": round(new_min, 2),
-                        "kind": kind, "product_id": item.get("product_id"),
-                        "campaign": True if kind in ("deep", "shallow", "own") else None}
+                        "kind": kind, "product_id": item.get("product_id"), "stage": entry["stage"],
+                        "campaign": True if c is not None and camp_price is not None else None}
         row = (oid, event, round(cost_usd, 2), cur[0], new_price, new_min, costs[oid][0])
         if event in ("new", "drop") and len(examples) < 8:
             examples.append(row)
@@ -759,7 +787,7 @@ def print_plan(brand, bp, show_rows=False):
               f"{st['from_upload']:,} counted from their upload day, {st['fresh']:,} fresh")
     print(f"  dropped -25% (3x)     {s['drop_to_3x']:,}")
     print(f"  dropped -10% (2.7x)   {s['drop_to_2_7x']:,}")
-    print(f"  dropped -10% (2.43x)  {s['drop_to_2_43x']:,}")
+    print(f"  dropped to 2.5x       {s['drop_to_2_5x']:,}")
     print(f"  sold, clock restarted {s['sold_clock_reset']:,}")
     print(f"  waiting               {s['waiting']:,}")
     print(f"  held at campaign limit (ladder price was below cost/0.48) {s['held_at_campaign_limit']:,}")
@@ -771,16 +799,18 @@ def print_plan(brand, bp, show_rows=False):
         print(f"  skipped: {s['skipped_no_cost']:,} no {COST_LABEL[brand]}, {s['skipped_non_usd']:,} non-USD")
     c = bp.get("c")
     if c is not None:
-        print("Elastic Boosting campaign (owner 2026-12-15: deep if > 2.3x cost, else shallow if > limit; "
-              "never above the ladder price):")
-        print(f"  deep price (55% boost)        {c['deep']:,}")
-        print(f"  shallow price (15% boost)     {c['shallow']:,}")
-        print(f"  own price (campaign price above it) {c['own']:,}")
-        print(f"  not entered (rule gives no price)   {c['none']:,}")
-        print(f"  not in the campaign's lists         {c['not_eligible']:,}")
-        print(f"  price lowered below the ladder      {c['lowered']:,}")
+        print("Elastic Boosting campaign (owner 2026-12-17: 2.4x / 2.3x / 2.2x cost by step, capped by Ozon's "
+              "55% price, never under 2.2x, never above the ladder price):")
+        print(f"  step price 2.4x / 2.3x / 2.2x (55% boost)  {c['step']:,}")
+        print(f"  Ozon's 55% price (between 2.2x and the step) {c['deep']:,}")
+        print(f"  2.2x, above Ozon's 55% price               {c['floor']:,}")
+        print(f"  own ladder price (below the Elastic price) {c['own']:,}")
+        print(f"  not in the campaign's lists                {c['not_eligible']:,}")
+        print(f"  price lowered below the ladder             {c['lowered']:,}")
+        print(f"  to enter in the campaign (at or under Ozon's shallow price) {len(bp.get('campaign') or []):,}")
         for e in bp.get("camp_examples") or []:
-            print(f"  {e[0]} [{e[1]}]: cost ${e[2]} · ladder {e[3]} -> campaign {e[4]} · limit {e[5]}")
+            print(f"  {e[0]} [{e[1]}]: cost ${e[2]} · step {e[7]} · Ozon 55% price {_money(e[6])} · "
+                  f"ladder {e[3]} -> {e[4]} · limit {e[5]}")
     print(f"\n{len(bp['updates']):,} {brand} product(s) will be pushed (all of them, every day, "
           f"so Ozon re-checks campaigns). Examples:")
     for e in bp["examples"]:

@@ -60,9 +60,10 @@ def check(doc, now=None):
     return problems
 
 
-GROUPS = {"el_in": ("el_in_deep", "el_in_shallow", "el_in_own", "el_in_kept"),
+GROUPS = {"el_in": ("el_in_step_24", "el_in_step_23", "el_in_step_22", "el_in_deep", "el_in_floor", "el_in_own",
+                   "el_in_kept"),
           "el_boost": ("el_boost_55", "el_boost_25_54", "el_boost_under_25"),
-          "el_out": ("el_out_not_priced", "el_out_rule", "el_out_above", "el_out_in_range", "el_out_no_stock",
+          "el_out": ("el_out_not_priced", "el_out_floor", "el_out_above", "el_out_in_range", "el_out_no_stock",
                      "el_out_not_offered")}
 
 

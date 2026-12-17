@@ -275,10 +275,13 @@ def main(argv=None):
           f"gone since the run {len(info['gone']):,}")
     if plan.get("campaign"):
         print(f"Elastic Boosting {plan['campaign']['id']}: planned in {planned_in:,} "
-              f"(deep {kinds['deep']:,}, shallow {kinds['shallow']:,}, own price {kinds['own']:,}); "
+              f"(step price {kinds['step']:,}, Ozon's 55% price {kinds['deep']:,}, 2.2x {kinds['floor']:,}, "
+              f"own price {kinds['own']:,}); "
               f"in the campaign {info['in_campaign']:,}"
               + (f", average boost {sum(boosts) / len(boosts):.1f}%, at 55%: {info['boost_55']:,}" if boosts else ""))
-        print(f"  not entered: rule gives no price {kinds['none']:,}, not in the campaign's lists "
+        above = sum(1 for r in offers.values()
+                    if r.get("kind") in ("step", "deep", "floor", "own") and not r.get("campaign"))
+        print(f"  not entered: price above Ozon's range {above:,}, not in the campaign's lists "
               f"{kinds['not_eligible']:,}")
     print(f"Not priced by the job: {len(not_priced):,} offer(s)"
           + ("".join(f"\n  {n:,} {why}" for why, n in reasons.most_common()) if reasons else ""))

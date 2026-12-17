@@ -6,19 +6,21 @@ and how many are in an Ozon campaign at a price above / at / below their limit, 
 (M&S, H&M, Other):
 
     Price step                                    M&S    H&M    Other
-    4x (newly added)                              ...    ...    -      ladder stage 0
-    3x (14-21 days unsold)                        ...    ...    -      ladder stage 1
-    2.7x (21-28 days unsold)                      ...    ...    -      ladder stage 2
-    2.43x (28+ days unsold)                       ...    ...    -      ladder stage 3
+    Step 1: 4x, on Elastic 2.4x (0-7 days unsold) ...    ...    -      ladder stage 0
+    Step 2: 3x, on Elastic 2.3x                   ...    ...    -      ladder stage 1
+    Step 3: 2.7x, on Elastic 2.2x                 ...    ...    -      ladder stage 2
+    Step 4: 2.5x, on Elastic 2.2x                 ...    ...    -      ladder stage 3
     On sale at campaign price (limit to 2.7x)     ...    ...    ...    min_price < lowest action_price <= 2.7 x cost
     (an offer whose lowest campaign price is above 2.7 x cost is in no row: owner 2026-12-15 removed that row;
      the summary's in_campaign still counts it, campaign_above_2_7x keeps the number)
     On sale at limit price                        ...    ...    ...    lowest action_price = min_price
     On sale below limit price                     ...    ...    ...    lowest action_price < min_price
 
-Days are calendar days in stock without an order at that step: 14 at 4x, 7 at 3x, 7 at 2.7x
-(daily_price_update.STEP_DAYS_BY_STAGE, owner 2026-12-15), so "14-21" etc. assume no sale and no
-sold-out days. "Other" (no M&S / H&M offer_id prefix) is never on the ladder: "-".
+Days are calendar days in stock without an order at that step (owner 2026-12-17): 7 at step 1, 5 at step 2,
+5 at step 3 (daily_price_update.STEP_DAYS_BY_STAGE); on Elastic Boosting 7, 7, 5
+(ELASTIC_STEP_DAYS_BY_STAGE), so the day ranges assume no sale and no sold-out days. A step's row counts
+every offer at that step, with or without Elastic Boosting. "Other" (no M&S / H&M offer_id prefix) is never
+on the ladder: "-".
 
 Counts are offers (one per size), live = in Ozon's /v5/product/info/prices list (not archived).
 An offer in several campaigns counts once, by its LOWEST action_price (what the buyer pays).
@@ -29,12 +31,15 @@ An offer with no min_price on Ozon can't be placed: counted in "campaign_no_limi
 Campaign summary (owner 2026-12-16: "put a summary to pricemanagement tab for elastic search and other
 campaigns"), a second table in the tab, same columns, saved as "campaign_rows" (CAMPAIGN_ROWS order, then
 two rows per other campaign):
-    Elastic Boosting: in the campaign      by how today's price job priced the offer (price_plan.json "kind"):
-        deep / shallow / own price, or "kept an earlier price" (not in today's plan: Ozon refused the push,
-        a new offer, ...); then the boost Ozon gives them now: 55% / 25-54% / under 25%
+    Elastic Boosting: in the campaign      by how today's price job priced the offer (price_plan.json "kind"
+        and "stage", owner's rule 2026-12-17): at the step price 2.4x / 2.3x / 2.2x cost, at Ozon's 55% price
+        (between 2.2x and the step), at 2.2x above Ozon's 55% price, at its own ladder price, or "kept an
+        earlier price" (not in today's plan: Ozon refused the push, a new offer, a plan from before the rule,
+        ...); then the boost Ozon gives them now: 55% / 25-54% / under 25%
     Elastic Boosting: not in the campaign  one reason per offer, first that applies:
         not priced by the price job (in price_plan.json's not_priced, or not in the plan at all)
-        the rule gives no price (kind "none": deep <= 2.3x cost and shallow <= limit)
+        kept at 2.2x above Ozon's range (kind "floor": Ozon's prices are under 2.2x cost; kind "none" of a
+            plan from before 2026-12-17 counts here too)
         a candidate whose price is above Ozon's range (price > shallow = max_action_price; the next price
             run reprices it from Ozon's new numbers) / a candidate in the range Ozon has not entered
         not offered by Ozon: out of stock (/v4/product/info/stocks, read for these offers only) / in stock
@@ -71,10 +76,10 @@ MAX_AGE_HOURS = 26      # the app refreshes on open past this; the health check 
 
 # key, label, ladder stage (None = campaign row)
 ROWS = (
-    ("stage_0", "4x (newly added)", 0),
-    ("stage_1", "3x (14-21 days unsold)", 1),
-    ("stage_2", "2.7x (21-28 days unsold)", 2),
-    ("stage_3", "2.43x (28+ days unsold)", 3),
+    ("stage_0", "Step 1: 4x, on Elastic 2.4x (0-7 days unsold)", 0),
+    ("stage_1", "Step 2: 3x, on Elastic 2.3x (7-12 days; Elastic 7-14)", 1),
+    ("stage_2", "Step 3: 2.7x, on Elastic 2.2x (12-17 days; Elastic 14+)", 2),
+    ("stage_3", "Step 4: 2.5x, on Elastic 2.2x (17+ days unsold)", 3),
     ("campaign_limit_to_2_7x", "On sale at campaign price (between limit and 2.7x)", None),
     ("campaign_at_limit", "On sale at limit price", None),
     ("campaign_below_limit", "On sale below limit price", None),
@@ -85,23 +90,28 @@ PLAN_FILE = os.path.join(HERE, "price_plan.json")    # daily_price_update.PLAN_F
 # Elastic Boosting summary rows (owner 2026-12-16): key, label, level (0 = group with its total, 1 = part of it)
 CAMPAIGN_ROWS = (
     ("el_in", "Elastic Boosting: in the campaign", 0),
-    ("el_in_deep", "at the deep price (55% boost)", 1),
-    ("el_in_shallow", "at the shallow price (15% boost)", 1),
-    ("el_in_own", "at own price (below the campaign price)", 1),
-    ("el_in_kept", "kept an earlier price (not priced by the price job)", 1),
+    ("el_in_step_24", "at 2.4x cost (first 7 unsold days)", 1),
+    ("el_in_step_23", "at 2.3x cost (after 7 unsold days)", 1),
+    ("el_in_step_22", "at 2.2x cost (after 14 unsold days)", 1),
+    ("el_in_deep", "at Ozon's 55% price (between 2.2x and the step)", 1),
+    ("el_in_floor", "at 2.2x, above Ozon's 55% price (smaller boost)", 1),
+    ("el_in_own", "at its ladder price (lower than the Elastic price)", 1),
+    ("el_in_kept", "kept an earlier price (not priced by today's rule)", 1),
     ("el_boost", "Elastic Boosting: boost Ozon gives now", 0),
     ("el_boost_55", "55% (the most)", 1),
     ("el_boost_25_54", "25-54%", 1),
     ("el_boost_under_25", "under 25%", 1),
     ("el_out", "Elastic Boosting: not in the campaign", 0),
     ("el_out_not_priced", "not priced by the price job (H&M cost missing or old, never created, ...)", 1),
-    ("el_out_rule", "rule gives no price (deep <= 2.3x cost, shallow <= limit)", 1),
+    ("el_out_floor", "kept at 2.2x, above Ozon's range (Ozon's prices under 2.2x cost)", 1),
     ("el_out_above", "price above Ozon's range (Ozon moved it; next price run fixes)", 1),
     ("el_out_in_range", "price in Ozon's range, not entered yet", 1),
     ("el_out_no_stock", "out of stock (Ozon offers it only in stock)", 1),
     ("el_out_not_offered", "in stock, Ozon has not offered it yet", 1),
 )
-IN_KIND_ROW = {"deep": "el_in_deep", "shallow": "el_in_shallow", "own": "el_in_own"}
+IN_KIND_ROW = {"deep": "el_in_deep", "floor": "el_in_floor", "own": "el_in_own"}
+STEP_ROWS = ("el_in_step_24", "el_in_step_23", "el_in_step_22")    # kind "step" by ladder stage 0, 1, 2+
+OUT_FLOOR_KINDS = ("floor", "none")      # "none": the 2026-12-15 rule's "no campaign price" (older plans)
 
 # same rule as daily_plan.brand_for_offer_id / daily_price_update.brand_of (kept local: no heavy imports)
 MS_FAMILY_PREFIXES = ("MS-", "MAR-", "MARK-", "SML-", "MARKS-")
@@ -222,6 +232,18 @@ def boost_row(boost):
     return "el_boost_55" if b >= 54.95 else "el_boost_25_54" if b >= 25 else "el_boost_under_25"
 
 
+def in_row(pl):
+    """The "in the campaign" row of one price_plan.json row (or None). Pure."""
+    pl = pl if isinstance(pl, dict) else {}
+    if pl.get("kind") == "step":
+        try:
+            stage = int(pl.get("stage") or 0)
+        except (TypeError, ValueError):
+            stage = 0
+        return STEP_ROWS[min(max(stage, 0), len(STEP_ROWS) - 1)]
+    return IN_KIND_ROW.get(pl.get("kind"), "el_in_kept")
+
+
 def elastic_counts(live, camp, plan, stock):
     """Elastic Boosting summary: row key -> {brand: offers} for every key of CAMPAIGN_ROWS. Pure.
     live: offer_id -> {product_id, price}; camp: product_id -> elastic_campaign.read_campaign record
@@ -239,15 +261,15 @@ def elastic_counts(live, camp, plan, stock):
         pl = offers.get(oid) if isinstance(offers.get(oid), dict) else None
         if rec.get("enrolled"):
             counts["el_in"][b] += 1
-            counts[IN_KIND_ROW.get((pl or {}).get("kind"), "el_in_kept")][b] += 1
+            counts[in_row(pl)][b] += 1
             counts["el_boost"][b] += 1
             counts[boost_row(rec.get("boost"))][b] += 1
             continue
         counts["el_out"][b] += 1
         if oid in not_priced or (offers and pl is None):
             key = "el_out_not_priced"
-        elif (pl or {}).get("kind") == "none":
-            key = "el_out_rule"
+        elif (pl or {}).get("kind") in OUT_FLOOR_KINDS:
+            key = "el_out_floor"
         elif rec:                                   # a candidate: Ozon offers it, it is not in
             price, top = _num(info.get("price")), _num(rec.get("shallow"))
             key = "el_out_above" if price and top and price > top + 0.005 else "el_out_in_range"

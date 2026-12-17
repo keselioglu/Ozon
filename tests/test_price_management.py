@@ -57,12 +57,16 @@ def test_build_counts_steps_and_campaigns_per_brand():
     assert doc["live"] == {"M&S": 2, "H&M": 2, "Other": 1}
 
 
-def test_labels_follow_the_14_7_7_ladder():
+def test_labels_follow_the_7_5_5_ladder_and_elastic_steps():
     import daily_price_update as dpu   # set_margin_floor_prices stubbed above when missing
-    assert dpu.STEP_DAYS_BY_STAGE == (14, 7, 7)
+    import elastic_campaign as ec
+    assert dpu.STEP_DAYS_BY_STAGE == (7, 5, 5) and dpu.ELASTIC_STEP_DAYS_BY_STAGE == (7, 7, 5)
+    assert ec.ELASTIC_STEPS == (2.4, 2.3, 2.2) and dpu.LADDER[-1] * dpu.FIRST_MULTIPLIER == 2.5
     labels = [label for _, label, stage in pm.ROWS if stage is not None]
-    assert labels == ["4x (newly added)", "3x (14-21 days unsold)", "2.7x (21-28 days unsold)",
-                      "2.43x (28+ days unsold)"]
+    assert labels == ["Step 1: 4x, on Elastic 2.4x (0-7 days unsold)",
+                      "Step 2: 3x, on Elastic 2.3x (7-12 days; Elastic 7-14)",
+                      "Step 3: 2.7x, on Elastic 2.2x (12-17 days; Elastic 14+)",
+                      "Step 4: 2.5x, on Elastic 2.2x (17+ days unsold)"]
 
 
 def test_save_load_and_print(tmp_path, capsys, monkeypatch):
@@ -74,7 +78,7 @@ def test_save_load_and_print(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(pm, "OUT_FILE", str(path))
     monkeypatch.setattr(pm, "load", lambda p=str(path): json.loads(open(p, encoding="utf-8").read()))
     assert pm.main(["--print"]) == 0
-    assert "3x (14-21 days unsold)" in capsys.readouterr().out
+    assert "Step 2: 3x, on Elastic 2.3x (7-12 days; Elastic 7-14)" in capsys.readouterr().out
 
 
 def test_tab_helpers():
@@ -139,11 +143,11 @@ def _summary_inputs():
             3: {"enrolled": True, "boost": 15}, 4: {"enrolled": True, "boost": 54.96},
             5: {"enrolled": False, "shallow": 55.0},                       # candidate, price 60 above 55
             6: {"enrolled": False, "shallow": 65.0},                       # candidate, price 60 in range
-            7: {"enrolled": False, "shallow": 50.0}}                       # kind "none"
+            7: {"enrolled": False, "shallow": 50.0}}                       # kind "floor", above the range
     plan = {"date": "2026-12-16", "offers": {
-        "MS-A": {"kind": "deep"}, "MS-B": {"kind": "shallow"}, "MS-C": {"kind": "own"},
-        "HM-1234567001-S": {"kind": "deep"}, "HM-1234567001-M": {"kind": "deep"},
-        "HM-1234567002-S": {"kind": "none"}, "HM-1234567003-S": {"kind": "not_eligible"},
+        "MS-A": {"kind": "step", "stage": 0}, "MS-B": {"kind": "floor", "stage": 2}, "MS-C": {"kind": "own"},
+        "HM-1234567001-S": {"kind": "step", "stage": 1}, "HM-1234567001-M": {"kind": "deep"},
+        "HM-1234567002-S": {"kind": "floor"}, "HM-1234567003-S": {"kind": "not_eligible"},
         "HM-1234567004-S": {"kind": "not_eligible"}, "XX-1": {"kind": "not_eligible"}},
         "not_priced": {"H&M cost too old": ["HM-1234567005-S"], "Ozon refused the price push": ["MS-D"]}}
     stock = {"HM-1234567004-S": 2}
@@ -154,22 +158,34 @@ def test_elastic_counts_in_and_out_with_one_reason_each():
     live, camp, plan, stock = _summary_inputs()
     c = pm.elastic_counts(live, camp, plan, stock)
     assert c["el_in"] == {"M&S": 4, "H&M": 0, "Other": 0}
-    assert (c["el_in_deep"]["M&S"], c["el_in_shallow"]["M&S"], c["el_in_own"]["M&S"], c["el_in_kept"]["M&S"]) \
+    assert (c["el_in_step_24"]["M&S"], c["el_in_floor"]["M&S"], c["el_in_own"]["M&S"], c["el_in_kept"]["M&S"]) \
         == (1, 1, 1, 1)                                   # MS-D: Ozon refused today's push, kept its price
     assert (c["el_boost_55"]["M&S"], c["el_boost_25_54"]["M&S"], c["el_boost_under_25"]["M&S"]) == (2, 1, 1)
     assert c["el_boost"] == c["el_in"]
     assert c["el_out"] == {"M&S": 0, "H&M": 6, "Other": 1}
-    h = {k: c[k]["H&M"] for k in ("el_out_not_priced", "el_out_rule", "el_out_above", "el_out_in_range",
+    h = {k: c[k]["H&M"] for k in ("el_out_not_priced", "el_out_floor", "el_out_above", "el_out_in_range",
                                   "el_out_no_stock", "el_out_not_offered")}
-    assert h == {"el_out_not_priced": 1, "el_out_rule": 1, "el_out_above": 1, "el_out_in_range": 1,
+    assert h == {"el_out_not_priced": 1, "el_out_floor": 1, "el_out_above": 1, "el_out_in_range": 1,
                  "el_out_no_stock": 1, "el_out_not_offered": 1}
     assert c["el_out_no_stock"]["Other"] == 1
+
+
+def test_in_row_by_kind_and_step():
+    rows = [pm.in_row({"kind": "step", "stage": s}) for s in (0, 1, 2, 3, None, "x")]
+    assert rows == ["el_in_step_24", "el_in_step_23", "el_in_step_22", "el_in_step_22", "el_in_step_24",
+                    "el_in_step_24"]
+    assert [pm.in_row({"kind": k}) for k in ("deep", "floor", "own", "shallow", None)] == [
+        "el_in_deep", "el_in_floor", "el_in_own", "el_in_kept", "el_in_kept"]   # "shallow": a plan before 12-17
+    assert pm.in_row(None) == "el_in_kept"
+    live, camp, plan, stock = _summary_inputs()
+    plan["offers"]["HM-1234567002-S"] = {"kind": "none"}  # the old rule's "no campaign price": the floor row
+    assert pm.elastic_counts(live, camp, plan, stock)["el_out_floor"]["H&M"] == 1
 
 
 def test_elastic_counts_without_a_plan_and_new_offers():
     live, camp, plan, stock = _summary_inputs()
     c = pm.elastic_counts(live, camp, None, stock)        # no price_plan.json: Ozon's view only
-    assert c["el_in_kept"]["M&S"] == 4 and c["el_out_not_priced"]["H&M"] == 0 and c["el_out_rule"]["H&M"] == 0
+    assert c["el_in_kept"]["M&S"] == 4 and c["el_out_not_priced"]["H&M"] == 0 and c["el_out_floor"]["H&M"] == 0
     assert c["el_out_above"]["H&M"] == 2 and c["el_out_in_range"]["H&M"] == 1   # 7: price 60 above 50
     live["MS-NEW"] = {"product_id": 99, "price": "40"}    # live after the plan was built: not priced yet
     assert pm.elastic_counts(live, camp, plan, stock)["el_out_not_priced"]["M&S"] == 1
@@ -200,21 +216,21 @@ def test_health_check_campaign_summary_adds_up():
     import health_price_management_check as h
     doc = _doc_with_summary()
     assert h.check(doc, now=datetime(2026, 12, 16, 11)) == []
-    doc["campaign_rows"][1]["M&S"] += 1                   # deep row off by one
+    doc["campaign_rows"][1]["M&S"] += 1                   # 2.4x row off by one
     assert any("add up" in p for p in h.check(doc, now=datetime(2026, 12, 16, 11)))
     doc = _doc_with_summary()
     doc["live"]["H&M"] += 1                               # an offer missing from the summary
     assert any("is not the" in p for p in h.check(doc, now=datetime(2026, 12, 16, 11)))
     doc = _doc_with_summary()
-    doc["campaign_rows"] = [r for r in doc["campaign_rows"] if r["key"] != "el_out_rule"]
-    assert h.check(doc, now=datetime(2026, 12, 16, 11)) == ["campaign rows missing: el_out_rule"]
+    doc["campaign_rows"] = [r for r in doc["campaign_rows"] if r["key"] != "el_out_floor"]
+    assert h.check(doc, now=datetime(2026, 12, 16, 11)) == ["campaign rows missing: el_out_floor"]
 
 
 def test_campaign_text_and_tab_helpers():
     import planner_ui as ui
     doc = _doc_with_summary()
     text = pm.campaign_table_text(doc)
-    assert "Elastic Boosting: in the campaign" in text and "    at the deep price (55% boost)" in text
+    assert "Elastic Boosting: in the campaign" in text and "    at 2.4x cost (first 7 unsold days)" in text
     assert "3 in it under Ozon's price review" in text
     row = {"key": "el_in_deep", "label": "at the deep price (55% boost)", "level": 1, "M&S": 6469, "H&M": 0,
            "Other": 0}

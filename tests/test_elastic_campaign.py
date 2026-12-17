@@ -1,6 +1,7 @@
-"""Elastic Boosting campaign rule in the 05:00 price job (owner 2026-12-15): deep price if > 2.3x cost, else
-shallow if > limit, never above the ladder price ("use own price"), never below the limit; the price job pushes
-min(ladder, campaign) and enters the product; price_verify.py checks every offer on Ozon. Offline."""
+"""Elastic Boosting campaign rule in the 05:00 price job (owner 2026-12-17, replacing the 2026-12-15 deep /
+shallow rule): 2.4x / 2.3x / 2.2x cost by ladder step, capped by Ozon's 55% (deep) price, never under 2.2x,
+never above the ladder price, never below the limit; entered when the price is at or under Ozon's shallow price;
+price_verify.py checks every offer on Ozon. Offline."""
 import json
 
 import pytest
@@ -20,24 +21,43 @@ def _no_pause(monkeypatch):
 
 # --- the rule -----------------------------------------------------------------------------------------
 
-def test_rule_deep_shallow_none():
-    # cost 10, limit 20.83
-    assert ec.rule(23.01, 30, 10, 20.83) == ("deep", 23.01)          # deep > 2.3x cost
-    assert ec.rule(23.0, 30, 10, 20.83) == ("shallow", 30)            # exactly 2.3x is not "more than"
-    assert ec.rule(22, 20.84, 10, 20.83) == ("shallow", 20.84)
-    assert ec.rule(22, 20.83, 10, 20.83) == ("none", None)            # shallow must be over the limit
-    assert ec.rule(None, None, 10, 20.83) == ("none", None)
+def test_rule_steps_deep_and_floor():
+    """Owner 2026-12-17, cost 10: A deep above the step -> the step; B deep between 2.2x and the step -> deep;
+    C deep under 2.2x -> 2.2x."""
+    assert ec.rule(30.0, 10, 0) == ("step", 24.0)                      # A: 2.4x at step 0
+    assert ec.rule(24.01, 10, 0) == ("step", 24.0)
+    assert ec.rule(24.0, 10, 0) == ("deep", 24.0)                      # exactly 2.4x: deep (the same price)
+    assert ec.rule(23.0, 10, 0) == ("deep", 23.0)                      # B
+    assert ec.rule(22.0, 10, 0) == ("deep", 22.0)                      # exactly 2.2x: deep
+    assert ec.rule(21.99, 10, 0) == ("floor", 22.0)                    # C: never under 2.2x
+    assert ec.rule(30.0, 10, 1) == ("step", 23.0)                      # 7 unsold days: 2.3x
+    assert ec.rule(23.5, 10, 1) == ("step", 23.0)
+    assert ec.rule(22.5, 10, 1) == ("deep", 22.5)
+    for stage in (2, 3):                                               # 14 unsold days: 2.2x, stays
+        assert ec.rule(30.0, 10, stage) == ("step", 22.0)
+        assert ec.rule(21.0, 10, stage) == ("floor", 22.0)
+    assert ec.rule(None, 10, 0) == ("none", None) and ec.rule(30.0, None, 0) == ("none", None)
+    assert [ec.step_multiple(s) for s in (0, 1, 2, 3, 9, -1, "x")] == [2.4, 2.3, 2.2, 2.2, 2.2, 2.4, 2.4]
 
 
 def test_final_price_kinds():
-    rec = {"deep": 25.0, "shallow": 30.0}
-    assert ec.final_price(40.0, rec, 10, 20.83) == ("deep", 25.0, 25.0)
-    assert ec.final_price(24.0, rec, 10, 20.83) == ("own", 24.0, 24.0)             # campaign above own price
-    assert ec.final_price(40.0, {"deep": 22, "shallow": 30}, 10, 20.83) == ("shallow", 30.0, 30.0)
-    assert ec.final_price(40.0, {"deep": 15, "shallow": 20}, 10, 20.83) == ("none", 40.0, None)
-    assert ec.final_price(40.0, None, 10, 20.83) == ("not_eligible", 40.0, None)
-    # never below the limit (cannot happen with the rule, but guarded)
-    assert ec.final_price(40.0, {"deep": 20.0, "shallow": 21}, 8.0, 20.83)[1] >= 20.83
+    """cost 10, limit 20.84, ladder 40 (4x)."""
+    rec = {"deep": 30.0, "shallow": 35.0}
+    assert ec.final_price(40.0, rec, 10, 20.84) == ("step", 24.0, 24.0)
+    assert ec.final_price(40.0, rec, 10, 20.84, 1) == ("step", 23.0, 23.0)
+    assert ec.final_price(40.0, rec, 10, 20.84, 3) == ("step", 22.0, 22.0)
+    assert ec.final_price(40.0, {"deep": 23.0, "shallow": 30.0}, 10, 20.84) == ("deep", 23.0, 23.0)
+    # C: 2.2x above deep, still in Ozon's range (<= shallow) -> entered; above shallow -> priced, not entered
+    assert ec.final_price(40.0, {"deep": 18.0, "shallow": 25.0}, 10, 20.84) == ("floor", 22.0, 22.0)
+    assert ec.final_price(40.0, {"deep": 18.0, "shallow": 21.0}, 10, 20.84) == ("floor", 22.0, None)
+    # the Elastic price is never above the ladder price (cost rose since the first price was set)
+    assert ec.final_price(23.5, rec, 10, 20.84) == ("own", 23.5, 23.5)
+    assert ec.final_price(23.5, {"deep": 30.0, "shallow": 23.0}, 10, 20.84) == ("own", 23.5, None)
+    assert ec.final_price(40.0, None, 10, 20.84) == ("not_eligible", 40.0, None)
+    assert ec.final_price(40.0, {"deep": None, "shallow": 30.0}, 10, 20.84) == ("not_eligible", 40.0, None)
+    assert ec.final_price(40.0, {"deep": 30.0}, 10, 20.84) == ("step", 24.0, 24.0)    # no shallow: deep is the top
+    # never below the limit (cannot happen with 2.2x > cost / 0.48, but guarded)
+    assert ec.final_price(40.0, {"deep": 20.0, "shallow": 30}, 8.0, 20.84)[1] == 20.84
 
 
 def test_amount_and_pick_campaign():
@@ -156,52 +176,59 @@ def _with_campaign(monkeypatch, state, records, rejected=None, after=None, refus
 
 def test_campaign_price_just_under_the_first_price_has_no_crossed_out_price(env, monkeypatch):
     """2026-12-16: Ozon refused 148 updates whose campaign price was under 5% below the crossed-out price.
-    M&S cost $10: ladder 40.00; deep 39.00 (2.5% off) -> old_price 39.00, counted; deep 30.00 keeps 40.00."""
+    M&S cost $10 now. MS-A-1's first price was set when its cost was lower (24.50): Elastic 2.4x = 24.00 is 2%
+    under it -> old_price 24.00, counted; MS-B-1 (first price 40.00) keeps 40.00."""
     tmp_path, state, _ = env
-    records = {11: {"enrolled": True, "deep": 39.0, "shallow": 45.0},
+    today = dpu.date.today().isoformat()
+    (tmp_path / dpu.LADDER_FILE).write_text(json.dumps({"MS-A-1": {
+        "first_price": 24.5, "first_date": today, "stage": 0, "stage_since": today, "in_stock_days": 0,
+        "counted_on": today, "brand": "M&S"}}), encoding="utf-8")
+    records = {11: {"enrolled": True, "deep": 30.0, "shallow": 45.0},
                12: {"enrolled": True, "deep": 30.0, "shallow": 45.0}}
     sent, camp = _with_campaign(monkeypatch, state, records)
     assert _run(monkeypatch, "--apply") == 0
     price = {u["offer_id"]: u for u in sent}
-    assert (price["MS-A-1"]["price"], price["MS-A-1"]["old_price"]) == ("39.00", "39.00")
-    assert (price["MS-B-1"]["price"], price["MS-B-1"]["old_price"]) == ("30.00", "40.00")
+    assert (price["MS-A-1"]["price"], price["MS-A-1"]["old_price"]) == ("24.00", "24.00")
+    assert (price["MS-B-1"]["price"], price["MS-B-1"]["old_price"]) == ("24.00", "40.00")
     plan = json.loads((tmp_path / dpu.PLAN_FILE).read_text(encoding="utf-8"))
-    assert plan["offers"]["MS-A-1"]["old_price"] == 39.0
+    assert plan["offers"]["MS-A-1"]["old_price"] == 24.0
     hist = [json.loads(x) for x in (tmp_path / dpu.HISTORY_FILE).read_text(encoding="utf-8").splitlines()]
     assert hist[-1]["by_brand"]["M&S"]["no_crossed_out"] == 1
 
 
-def test_price_job_pushes_min_of_ladder_and_campaign(env, monkeypatch):
-    """M&S cost $10 (ladder 40.00, limit 20.83), H&M cost $20 (ladder 80.00, limit 41.67)."""
+def test_price_job_pushes_the_elastic_price(env, monkeypatch):
+    """Owner 2026-12-17. M&S cost $10 (ladder 40.00, limit 20.84, 2.2x = 22.00, 2.4x = 24.00), H&M cost $20
+    (ladder 80.00, limit 41.67, 2.2x = 44.00, 2.4x = 48.00)."""
     tmp_path, state, _ = env
-    records = {11: {"enrolled": True, "deep": 25.0, "shallow": 30.0},      # deep 2.5x -> 25
-               12: {"enrolled": False, "deep": 22.0, "shallow": 30.0},     # deep 2.2x -> shallow 30
-               21: {"enrolled": True, "deep": 50.0, "shallow": 70.0},      # deep 2.5x -> 50
-               22: {"enrolled": False, "deep": 100.0, "shallow": 120.0}}   # above ladder -> own 80
+    records = {11: {"enrolled": True, "deep": 30.0, "shallow": 35.0},      # A: deep 3x -> 2.4x = 24
+               12: {"enrolled": False, "deep": 23.0, "shallow": 30.0},     # B: deep 2.3x -> 23
+               21: {"enrolled": True, "deep": 40.0, "shallow": 50.0},      # C: deep 2x -> 2.2x = 44, in range
+               22: {"enrolled": False, "deep": 40.0, "shallow": 43.0}}     # C: 44 above shallow 43 -> not entered
     sent, camp = _with_campaign(monkeypatch, state, records)
     assert _run(monkeypatch, "--apply") == 0
     price = {u["offer_id"]: u for u in sent}
-    assert price["MS-A-1"]["price"] == "25.00" and price["MS-A-1"]["old_price"] == "40.00"
-    assert price["MS-B-1"]["price"] == "30.00"
-    assert price["HM-1-S"]["price"] == "50.00" and price["HM-1-S"]["min_price"] == "41.67"
-    assert price["HM1-2-M"]["price"] == "80.00"                    # own price
+    assert price["MS-A-1"]["price"] == "24.00" and price["MS-A-1"]["old_price"] == "40.00"
+    assert price["MS-B-1"]["price"] == "23.00"
+    assert price["HM-1-S"]["price"] == "44.00" and price["HM-1-S"]["min_price"] == "41.67"
+    assert price["HM1-2-M"]["price"] == "44.00"
     assert price["1-HM-3-L"]["price"] == "80.00"                   # not in the campaign: ladder price
-    assert {p["product_id"]: p["action_price"]["amount"] for p in camp} == {
-        11: "25.00", 12: "30.00", 21: "50.00", 22: "80.00"}
-    # the ladder itself is unchanged: first price stays 4x, stage 0
+    assert {p["product_id"]: p["action_price"]["amount"] for p in camp} == {11: "24.00", 12: "23.00", 21: "44.00"}
+    # the first price stays 4x, step 0
     lad = json.loads((tmp_path / dpu.LADDER_FILE).read_text(encoding="utf-8"))
     assert lad["MS-A-1"]["first_price"] == 40.0 and lad["MS-A-1"]["stage"] == 0
     plan = json.loads((tmp_path / dpu.PLAN_FILE).read_text(encoding="utf-8"))
     assert plan["campaign"]["id"] == 1977747
-    assert plan["offers"]["MS-A-1"] == {"price": 25.0, "old_price": 40.0, "min_price": 20.84, "kind": "deep",
-                                        "product_id": 11, "campaign": True}
+    assert plan["offers"]["MS-A-1"] == {"price": 24.0, "old_price": 40.0, "min_price": 20.84, "kind": "step",
+                                        "product_id": 11, "stage": 0, "campaign": True}
+    assert (plan["offers"]["HM1-2-M"]["kind"], plan["offers"]["HM1-2-M"]["campaign"]) == ("floor", None)
     assert plan["offers"]["1-HM-3-L"]["kind"] == "not_eligible" and plan["offers"]["1-HM-3-L"]["campaign"] is None
     assert plan["not_priced"] == {"XX-9": "not an M&S or H&M offer"}
     rec = json.loads((tmp_path / dpu.HISTORY_FILE).read_text(encoding="utf-8").splitlines()[-1])
     assert rec["elastic_campaign"] == 1977747
-    assert rec["by_brand"]["M&S"]["elastic"]["deep"] == 1 and rec["by_brand"]["M&S"]["elastic"]["shallow"] == 1
-    assert rec["by_brand"]["H&M"]["elastic"]["own"] == 1 and rec["by_brand"]["H&M"]["elastic"]["not_eligible"] == 1
-    assert rec["by_brand"]["H&M"]["elastic"]["sent"] == 2
+    ms, hm = rec["by_brand"]["M&S"]["elastic"], rec["by_brand"]["H&M"]["elastic"]
+    assert (ms["step"], ms["deep"], hm["floor"], hm["not_eligible"]) == (1, 1, 2, 1)
+    assert ms["shallow"] == 0 and ms["none"] == 0                  # the old rule's keys stay, at 0
+    assert hm["sent"] == 1 and ms["lowered"] == 2
 
 
 def test_rejected_campaign_price_is_in_the_plan(env, monkeypatch):
@@ -243,14 +270,15 @@ def test_dry_run_prints_the_campaign_plan(env, monkeypatch, capsys):
     _with_campaign(monkeypatch, state, {11: {"enrolled": True, "deep": 25.0, "shallow": 30.0}})
     assert _run(monkeypatch) == 0
     out = capsys.readouterr().out
-    assert "Elastic Boosting campaign" in out and "deep price (55% boost)        1" in out
-    assert "MS-A-1 [deep]: cost $10.0 · ladder 40.0 -> campaign 25.0" in out
+    assert "Elastic Boosting campaign" in out and "step price 2.4x / 2.3x / 2.2x (55% boost)  1" in out
+    assert "MS-A-1 [step]: cost $10.0 · step 0 · Ozon 55% price 25.00 · ladder 40.0 -> 24.0 · limit 20.84" in out
 
 
 # --- task #414: the campaign follow-up after the push -----------------------------------------------------
 # 2026-12-16: 59 planned products were not in the campaign at the price check: Ozon worked the range of
 # products created that night out again from the price we pushed (deep 0.70x, shallow 0.88x our price).
-# M&S cost $10: ladder 40.00, limit 20.84 (2.3x cost = 23.00). H&M cost $20: ladder 80.00, limit 41.67.
+# M&S cost $10: ladder 40.00, limit 20.84, Elastic 2.4x = 24.00, floor 2.2x = 22.00. H&M cost $20: ladder 80.00,
+# limit 41.67, 2.4x = 48.00. IN_AT_25: Ozon's 55% price 25.00 -> the job prices MS-A-1 at 24.00.
 
 IN_AT_25 = {11: {"enrolled": True, "deep": 25.0, "shallow": 30.0}}
 
@@ -282,17 +310,17 @@ def test_followup_in_range_is_entered_again(env, monkeypatch, capsys):
     sent, camp = _with_campaign(monkeypatch, state, IN_AT_25,
                                 after={11: {"enrolled": False, "deep": 25.0, "shallow": 30.0}})
     assert _run(monkeypatch, "--apply") == 0
-    assert [(p["product_id"], p["action_price"]["amount"]) for p in camp] == [(11, "25.00"), (11, "25.00")]
+    assert [(p["product_id"], p["action_price"]["amount"]) for p in camp] == [(11, "24.00"), (11, "24.00")]
     assert [u["offer_id"] for u in sent].count("MS-A-1") == 1      # price unchanged: not pushed again
     row = _plan_file(tmp_path)["offers"]["MS-A-1"]
-    assert (row["price"], row["kind"], row["campaign"]) == (25.0, "deep", True)
-    assert row["campaign_followup"] == {"result": "re_entered", "price_before": 25.0, "deep": 25.0,
+    assert (row["price"], row["kind"], row["campaign"]) == (24.0, "step", True)
+    assert row["campaign_followup"] == {"result": "re_entered", "price_before": 24.0, "deep": 25.0,
                                         "shallow": 30.0, "created_at": None}     # task #418: not in Ozon's answer
     out = capsys.readouterr().out
     assert ("Campaign follow-up (campaign re-read after the push): 1 planned product(s) not in the campaign - "
-            "re-entered 1, repriced to Ozon's new range 0, rule gives no campaign price now 0, no longer offered "
-            "0, refused 0.") in out
-    assert "  MS-A-1: 25.00 -> 25.00 [deep] (Ozon range after the push: deep 25.00, shallow 30.00)" in out
+            "re-entered 1, repriced to Ozon's new range 0, price above Ozon's range now (not entered) 0, no longer "
+            "offered 0, refused 0.") in out
+    assert "  MS-A-1: 24.00 -> 24.00 [step] (Ozon range after the push: deep 25.00, shallow 30.00)" in out
 
 
 def test_followup_range_moved_pushes_the_new_price_and_enters_it(env, monkeypatch):
@@ -301,40 +329,47 @@ def test_followup_range_moved_pushes_the_new_price_and_enters_it(env, monkeypatc
                                 after={11: {"enrolled": False, "deep": 18.0, "shallow": 22.0}})
     assert _run(monkeypatch, "--apply") == 0
     pushes = [u for u in sent if u["offer_id"] == "MS-A-1"]
-    assert [u["price"] for u in pushes] == ["25.00", "22.00"]      # deep 18 <= 2.3x cost -> shallow 22
+    assert [u["price"] for u in pushes] == ["24.00", "22.00"]      # deep 18 < 2.2x cost -> 2.2x = 22 (= shallow)
     assert pushes[1] == {"offer_id": "MS-A-1", "price": "22.00", "old_price": "40.00", "min_price": "20.84",
                          "currency_code": "USD"}
     assert float(pushes[1]["price"]) >= float(pushes[1]["min_price"])
     assert camp[-1] == {"product_id": 11, "action_price": {"amount": "22.00", "currency": "USD"}}
     row = _plan_file(tmp_path)["offers"]["MS-A-1"]
     assert (row["price"], row["old_price"], row["min_price"], row["kind"], row["campaign"]) == (
-        22.0, 40.0, 20.84, "shallow", True)
-    assert row["campaign_followup"]["result"] == "repriced" and row["campaign_followup"]["price_before"] == 25.0
+        22.0, 40.0, 20.84, "floor", True)
+    assert row["campaign_followup"]["result"] == "repriced" and row["campaign_followup"]["price_before"] == 24.0
     lad = json.loads((tmp_path / dpu.LADDER_FILE).read_text(encoding="utf-8"))
     assert lad["MS-A-1"]["first_price"] == 40.0 and lad["MS-A-1"]["stage"] == 0   # the ladder is untouched
 
 
 def test_followup_range_moved_crossed_out_rule_applies(env, monkeypatch):
-    """The follow-up price follows crossed_out(): 38.50 is under 5% below the first price 40.00."""
+    """The follow-up price follows crossed_out(): first price 23.80 (set at a lower cost), first push 22.00
+    (deep 18 -> 2.2x), after the push deep 22.90 -> 22.90, under 5% below 23.80 -> no crossed-out price."""
     tmp_path, state, _ = env
-    sent, _ = _with_campaign(monkeypatch, state, {11: {"enrolled": True, "deep": 30.0, "shallow": 45.0}},
-                             after={11: {"enrolled": False, "deep": 38.5, "shallow": 45.0}})
+    today = dpu.date.today().isoformat()
+    (tmp_path / dpu.LADDER_FILE).write_text(json.dumps({"MS-A-1": {
+        "first_price": 23.8, "first_date": today, "stage": 0, "stage_since": today, "in_stock_days": 0,
+        "counted_on": today, "brand": "M&S"}}), encoding="utf-8")
+    sent, _ = _with_campaign(monkeypatch, state, {11: {"enrolled": True, "deep": 18.0, "shallow": 30.0}},
+                             after={11: {"enrolled": False, "deep": 22.9, "shallow": 30.0}})
     assert _run(monkeypatch, "--apply") == 0
-    last = [u for u in sent if u["offer_id"] == "MS-A-1"][-1]
-    assert (last["price"], last["old_price"]) == ("38.50", "38.50")
-    assert _plan_file(tmp_path)["offers"]["MS-A-1"]["old_price"] == 38.5
+    pushes = [u for u in sent if u["offer_id"] == "MS-A-1"]
+    assert [(u["price"], u["old_price"]) for u in pushes] == [("22.00", "23.80"), ("22.90", "22.90")]
+    assert _plan_file(tmp_path)["offers"]["MS-A-1"]["old_price"] == 22.9
 
 
-def test_followup_rule_gives_none_pushes_the_ladder_price(env, monkeypatch):
+def test_followup_price_above_the_range_pushes_2_2x_not_entered(env, monkeypatch):
+    """Ozon's range fell under 2.2x cost after the push (deep 15, shallow 20): the price goes to 2.2x = 22.00,
+    above shallow, so it is not entered (owner's C: never under 2.2x)."""
     tmp_path, state, _ = env
     sent, camp = _with_campaign(monkeypatch, state, IN_AT_25,
                                 after={11: {"enrolled": False, "deep": 15.0, "shallow": 20.0}})
     assert _run(monkeypatch, "--apply") == 0
-    assert [u for u in sent if u["offer_id"] == "MS-A-1"][-1]["price"] == "40.00"
+    assert [u for u in sent if u["offer_id"] == "MS-A-1"][-1]["price"] == "22.00"
     assert len(camp) == 1                                          # not entered again
     row = _plan_file(tmp_path)["offers"]["MS-A-1"]
-    assert (row["price"], row["old_price"], row["kind"], row["campaign"]) == (40.0, 40.0, "none", None)
-    assert row["campaign_followup"] == {"result": "no_campaign_price", "price_before": 25.0, "deep": 15.0,
+    assert (row["price"], row["old_price"], row["kind"], row["campaign"]) == (22.0, 40.0, "floor", None)
+    assert row["campaign_followup"] == {"result": "no_campaign_price", "price_before": 24.0, "deep": 15.0,
                                         "shallow": 20.0, "created_at": None}
 
 
@@ -345,7 +380,7 @@ def test_followup_not_offered_any_more_pushes_the_ladder_price(env, monkeypatch)
     assert [u for u in sent if u["offer_id"] == "MS-A-1"][-1]["price"] == "40.00"
     row = _plan_file(tmp_path)["offers"]["MS-A-1"]
     assert (row["price"], row["kind"], row["campaign"]) == (40.0, "not_eligible", None)
-    assert row["campaign_followup"] == {"result": "not_offered", "price_before": 25.0, "deep": None,
+    assert row["campaign_followup"] == {"result": "not_offered", "price_before": 24.0, "deep": None,
                                         "shallow": None, "created_at": None}
 
 
@@ -355,10 +390,10 @@ def test_followup_refused_price_keeps_the_first_price(env, monkeypatch, capsys):
                                 after={11: {"enrolled": False, "deep": 18.0, "shallow": 22.0}},
                                 refuse_again={"MS-A-1": "price is locked"})
     assert _run(monkeypatch, "--apply") == 0
-    assert [u["price"] for u in sent if u["offer_id"] == "MS-A-1"] == ["25.00", "22.00"]
+    assert [u["price"] for u in sent if u["offer_id"] == "MS-A-1"] == ["24.00", "22.00"]
     assert len(camp) == 1                                          # no campaign entry at the refused price
     row = _plan_file(tmp_path)["offers"]["MS-A-1"]
-    assert (row["price"], row["kind"], row["campaign"]) == (25.0, "deep", True)
+    assert (row["price"], row["kind"], row["campaign"]) == (24.0, "step", True)
     assert row["campaign_followup"]["result"] == "refused"
     assert row["campaign_followup"]["error"] == "price is locked"
     assert "MS-A-1" not in _plan_file(tmp_path)["not_priced"]    # the first push was accepted
@@ -382,7 +417,7 @@ def test_followup_skipped_when_too_many_are_out(env, monkeypatch, capsys):
             "still be applying; price_verify.py reports them") in out
     plan = _plan_file(tmp_path)
     assert not any("campaign_followup" in r for r in plan["offers"].values())
-    assert plan["offers"]["MS-A-1"]["price"] == 25.0
+    assert plan["offers"]["MS-A-1"]["price"] == 24.0
     rec = _last_hist(tmp_path)
     assert rec["elastic_followup"]["not_in"] == 3 and rec["elastic_followup"]["re_entered"] == 0
     assert rec["elastic_followup"]["skipped_reason"].startswith("3 of 3 planned product(s)")
@@ -396,7 +431,7 @@ def test_followup_guard_boundary_with_the_real_limits(monkeypatch):
         "active_product_ids": [], "deactivated_product_ids": [], "rejected": [], "warnings": []})
     for n_out, handled in ((50, True), (51, False)):
         calls.clear()
-        offers = {f"MS-{i}-1": {"price": 25.0, "old_price": 40.0, "min_price": 20.84, "kind": "deep",
+        offers = {f"MS-{i}-1": {"price": 24.0, "old_price": 40.0, "min_price": 20.84, "kind": "step",
                                 "product_id": i, "campaign": True} for i in range(1, 1001)}
         plan = {"M&S": {"cres": {"sent": 1000}, "camp_inputs": {
             o: {"ladder": 40.0, "cost_usd": 10.0, "limit": 20.84, "first_price": 40.0} for o in offers}}}
@@ -424,18 +459,18 @@ def test_followup_reread_error_is_one_line(env, monkeypatch, capsys):
     assert line == ["Campaign follow-up: could not re-read the campaign (RuntimeError: Elastic Boosting campaign "
                     "1977747: incomplete list (read 1 of 5)) - price_verify.py will report what is missing"]
     plan = _plan_file(tmp_path)
-    assert plan["offers"]["MS-A-1"]["price"] == 25.0 and "campaign_followup" not in plan["offers"]["MS-A-1"]
+    assert plan["offers"]["MS-A-1"]["price"] == 24.0 and "campaign_followup" not in plan["offers"]["MS-A-1"]
     assert _last_hist(tmp_path)["elastic_followup"]["skipped_reason"].startswith("could not re-read")
 
 
 def test_followup_history_keys_and_older_keys_kept(env, monkeypatch):
     tmp_path, state, _ = env
-    records = {11: {"enrolled": True, "deep": 25.0, "shallow": 30.0},      # re-entered
-               12: {"enrolled": True, "deep": 22.0, "shallow": 30.0},      # repriced 30 -> 28
-               21: {"enrolled": True, "deep": 50.0, "shallow": 70.0},      # not offered any more
-               22: {"enrolled": True, "deep": 100.0, "shallow": 120.0}}    # own 80, still in
+    records = {11: {"enrolled": True, "deep": 25.0, "shallow": 30.0},      # step 24, re-entered
+               12: {"enrolled": True, "deep": 23.0, "shallow": 30.0},      # deep 23, repriced 23 -> 22.50
+               21: {"enrolled": True, "deep": 50.0, "shallow": 70.0},      # step 48, not offered any more
+               22: {"enrolled": True, "deep": 100.0, "shallow": 120.0}}    # step 48, still in
     after = {11: {"enrolled": False, "deep": 25.0, "shallow": 30.0},
-             12: {"enrolled": False, "deep": 22.0, "shallow": 28.0},
+             12: {"enrolled": False, "deep": 22.5, "shallow": 28.0},
              22: {"enrolled": True, "deep": 100.0, "shallow": 120.0}}
     _with_campaign(monkeypatch, state, records, after=after)
     assert _run(monkeypatch, "--apply") == 0
@@ -453,9 +488,9 @@ def test_followup_history_keys_and_older_keys_kept(env, monkeypatch):
               "push_failed", "price_changed_ok", "limit_changed_ok", "by_brand", "skipped_brands", "hm_pushed",
               "skipped_not_created", "elastic_campaign", "no_crossed_out"):
         assert k in rec, k
-    assert rec["pushed_ok"] == 5 and ms["sent"] == 2 and hm["sent"] == 2 and ms["deep"] == 1
+    assert rec["pushed_ok"] == 5 and ms["sent"] == 2 and hm["sent"] == 2 and ms["deep"] == 1 and ms["step"] == 1
     plan = _plan_file(tmp_path)
-    assert plan["offers"]["MS-B-1"]["price"] == 28.0 and plan["offers"]["MS-B-1"]["kind"] == "shallow"
+    assert plan["offers"]["MS-B-1"]["price"] == 22.5 and plan["offers"]["MS-B-1"]["kind"] == "deep"
     assert plan["offers"]["HM-1-S"]["campaign"] is None and plan["offers"]["HM-1-S"]["price"] == 80.0
     assert "campaign_followup" not in plan["offers"]["HM1-2-M"]
 

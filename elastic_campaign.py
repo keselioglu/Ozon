@@ -1,17 +1,26 @@
 """
-Elastic Boosting campaign price rule (owner 2026-12-15), used by the 05:00 price job (daily_price_update.py).
+Elastic Boosting campaign price rule (owner 2026-12-15; new rule 2026-12-17), used by the 05:00 price job (daily_price_update.py).
 
 Ozon's unified price logic (October 2026): a product has ONE price. In the Elastic Boosting campaign a
 product takes part while that price is at or below the campaign's shallow price (15% boost); the lower the
 price, the bigger the boost, up to 55% at the deep price. Ozon works the deep / shallow prices out from its own
 reference, not from our price (2026-12-15: one article's sizes priced 80.00 and 88.89 had the same deep 98.34).
 
-Owner's rule, per offer (cost = today's cost in USD, limit = cost / 0.48):
-    deep price (55% boost) > 2.3 x cost             -> campaign price = deep price
-    else shallow price (15% boost) > limit          -> campaign price = shallow price
-    else                                            -> no campaign price (not entered)
-    campaign price above the offer's own (ladder) price -> its own price (owner: "use own price")
-So the price the job pushes = min(ladder price, campaign price); never below the limit.
+Owner's rule, per offer (owner 2026-12-17, replaces the 2026-12-15 deep / shallow rule; cost = today's cost in
+USD, step = the offer's ladder stage, which counts in-stock days without a sale):
+    step price       = 2.4 x cost at step 0, 2.3 x cost after 7 unsold days (step 1), 2.2 x cost after 7 more
+                       (step 2 and 3)                                                   ELASTIC_STEPS
+    A  Ozon's 55% price (deep) above the step price   -> the step price (55% boost)       kind "step"
+    B  deep between 2.2 x cost and the step price     -> the deep price (55% boost)       kind "deep"
+    C  deep below 2.2 x cost                          -> 2.2 x cost (above deep: a smaller boost while it is at or
+                                                         under Ozon's shallow price, else not in the campaign)
+                                                                                        kind "floor"
+    the Elastic price above the offer's own ladder price -> the ladder price (the campaign never raises a price;
+                                                         only when cost rose since the first price)  kind "own"
+    not in the campaign's lists (or no deep price)   -> the ladder price                kind "not_eligible"
+Never below the limit (cost / 0.48 = 2.08 x cost, under the 2.2 x floor). The product is entered in the campaign
+when the price is at or under Ozon's shallow price (the most the campaign allows); above it, it is priced but not
+entered. Ozon's shallow price no longer chooses the price.
 
 Ozon methods (2026-12-15, the v1 activate is "blocked due to unified price logic"):
     POST /v2/actions/products, /v2/actions/candidates  {action_id, limit <= 100, last_id}  -> {products, total,
@@ -23,7 +32,8 @@ Ozon methods (2026-12-15, the v1 activate is "blocked due to unified price logic
 from enroll_campaigns import list_active_campaigns   # GET /v1/actions (still served)
 
 ELASTIC_TYPE = "ELASTIC_BOOSTING"
-DEEP_MULTIPLE = 2.3
+ELASTIC_STEPS = (2.4, 2.3, 2.2)   # x cost at ladder stage 0, 1, 2 (stage 3 = the last one), owner 2026-12-17
+ELASTIC_FLOOR = 2.2               # x cost: the lowest Elastic price, also when Ozon's 55% price is lower
 FLOOR_RATIO = 0.48
 PAGE = 100            # /v2/actions/products and /candidates: limit must be in (0, 100]
 UPDATE_BATCH = 100
@@ -31,7 +41,8 @@ NO_CHANGE = "no changes"
 EPS = 0.005
 PAUSE_S = 0.25        # between calls: Ozon answers 429 "request rate limit per second" on fast paging
 
-KINDS = ("deep", "shallow", "own", "none", "not_eligible")
+KINDS = ("step", "deep", "floor", "own", "not_eligible")
+OLD_KINDS = ("shallow", "none")   # the 2026-12-15 rule's kinds: history keys kept (0 from 2026-12-17)
 
 
 def _pause():
@@ -113,31 +124,48 @@ def load(call):
     return camp, read_campaign(call, camp["id"])
 
 
-def rule(deep, shallow, cost_usd, limit):
-    """('deep' | 'shallow', campaign price) or ('none', None). Pure."""
-    if deep and cost_usd and deep > DEEP_MULTIPLE * cost_usd + EPS:
+def step_multiple(stage):
+    """2.4 / 2.3 / 2.2 (x cost) for ladder stage 0 / 1 / 2 and up. Pure."""
+    try:
+        stage = int(stage)
+    except (TypeError, ValueError):
+        stage = 0
+    return ELASTIC_STEPS[min(max(stage, 0), len(ELASTIC_STEPS) - 1)]
+
+
+def rule(deep, cost_usd, stage):
+    """('step' | 'deep' | 'floor', Elastic price) or ('none', None) without a deep price or a cost. Pure.
+    A: deep above the step price -> the step price; B: deep between 2.2x and the step -> deep; C: deep under
+    2.2x -> 2.2x."""
+    if not deep or not cost_usd:
+        return "none", None
+    top = round(step_multiple(stage) * cost_usd, 2)
+    floor = round(ELASTIC_FLOOR * cost_usd, 2)
+    if deep > top + EPS:
+        return "step", top
+    if deep >= floor - EPS:
         return "deep", round(deep, 2)
-    if shallow and limit and shallow > limit + EPS:
-        return "shallow", round(shallow, 2)
-    return "none", None
+    return "floor", floor
 
 
-def final_price(ladder_price, rec, cost_usd, limit):
+def final_price(ladder_price, rec, cost_usd, limit, stage=0):
     """(kind, price to push, campaign price or None). kind in KINDS:
-      deep / shallow: the campaign price is below the ladder price and is pushed;
-      own: the campaign price is at or above the ladder price -> the ladder price, entered in the campaign;
-      none: the rule gives no campaign price -> ladder price, not entered;
-      not_eligible: not in the campaign's lists -> ladder price.
+      step / deep / floor: the Elastic price (rule), below the ladder price, pushed;
+      own: the Elastic price is at or above the ladder price -> the ladder price;
+      not_eligible: not in the campaign's lists, or Ozon gives no deep price -> the ladder price.
+    The campaign price (= the price, entered in the campaign) is None when the price is above Ozon's shallow
+    price (the most the campaign allows; deep when Ozon gives no shallow) or the offer is not eligible.
     Never below the limit. Pure."""
-    if not rec:
+    if not rec or not rec.get("deep"):
         return "not_eligible", round(ladder_price, 2), None
-    kind, target = rule(rec.get("deep"), rec.get("shallow"), cost_usd, limit)
+    kind, target = rule(rec.get("deep"), cost_usd, stage)
     if target is None:
-        return "none", round(ladder_price, 2), None
-    if target >= ladder_price - EPS:
-        return "own", round(ladder_price, 2), round(ladder_price, 2)
+        return "not_eligible", round(ladder_price, 2), None
     price = round(max(target, limit), 2)
-    return kind, price, price
+    if price >= ladder_price - EPS:
+        kind, price = "own", round(ladder_price, 2)
+    top = rec.get("shallow") or rec.get("deep")
+    return kind, price, (price if price <= top + EPS else None)
 
 
 def push(call, action_id, items, log=print):

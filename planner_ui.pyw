@@ -4555,7 +4555,8 @@ register_tab(TAB_PRODUCTS, ProductsTab)
 PRICE_MGMT_BRANDS = ("M&S", "H&M", "Other")
 PRICE_MGMT_STALE_HOURS = 26
 PRICE_MGMT_FOOTNOTE = ("Offers (one per size) live on Ozon. Ladder days = calendar days in stock without an order "
-                       "at that step: 14 at 4x, 7 at 3x, 7 at 2.7x, then 2.43x stays. Campaign rows: an offer in "
+                       "at that step: 7 at 4x, 5 at 3x, 5 at 2.7x, then 2.5x stays; on Elastic Boosting 2.4x, 2.3x after 7 "
+                       "days, 2.2x after 7 more. Campaign rows: an offer in "
                        "several campaigns counts once, at its lowest campaign price; limit = its min price on "
                        "Ozon (cost / 0.48); 2.7x = 2.7 x cost (limit x 1.296). Refresh reads Ozon (read-only); the 05:00 price job refreshes it too.")
 
@@ -4571,7 +4572,8 @@ def price_mgmt_cells(row):
 
 PRICE_MGMT_CAMPAIGN_FOOTNOTE = (
     "Campaigns: offers live on Ozon. Elastic Boosting \"in\" is split by how the last 05:00 price job priced the "
-    "offer (deep / shallow / own price, or an earlier price it kept), then by the boost Ozon gives now; \"not in\" "
+    "offer (2.4x / 2.3x / 2.2x step price, Ozon's 55% price, 2.2x above it, its ladder price, or an earlier price "
+    "it kept), then by the boost Ozon gives now; \"not in\" "
     "has one reason per offer, the first that applies. Other campaigns: in it, or offered by Ozon and not in.")
 
 
