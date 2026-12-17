@@ -153,7 +153,7 @@
   {
    "id": "price-ladder",
    "name": "Prices are lowered on time (14 calendar days)",
-   "why": "Owner 2026-12-14: \"don't be late reducing prices, it is important\". An offer in stock 14 calendar days without a sale must drop to the next step at that day's price run; fails when the latest run left in-stock offers with 14+ days unlowered.",
+   "why": "Owner 2026-12-14: \"don't be late reducing prices, it is important\". An offer in stock its step's calendar days without a sale (7 / 5 / 5, on Elastic Boosting 7 / 7 / 5; owner 2026-12-17) must drop to the next step at that day's price run; fails when the latest run left such in-stock offers unlowered.",
    "run": "python health_price_ladder_check.py",
    "timeout_s": 60
   },
@@ -167,7 +167,7 @@
   {
    "id": "price-management",
    "name": "Price Management tab shows today's ladder and campaign counts",
-   "why": "Owner 2026-12-15: the Price Management tab is how the owner sees how many offers sit at 4x / 3x / 2.7x / 2.43x and how many are in campaigns at, above or below their limit. Fails when price_management.json (refreshed by the 05:00 price job and the tab's Refresh) is missing, older than 26 h, misses a row or counts no ladder offer.",
+   "why": "Owner 2026-12-15: the Price Management tab is how the owner sees how many offers sit at each price step (4x / 3x / 2.7x / 2.5x, on Elastic Boosting 2.4x / 2.3x / 2.2x, rule of 2026-12-17) and how many are in campaigns at, above or below their limit. Fails when price_management.json (refreshed by the 05:00 price job and the tab's Refresh) is missing, older than 26 h, misses a row or counts no ladder offer.",
    "run": "python health_price_management_check.py",
    "timeout_s": 60
   },

@@ -1433,7 +1433,10 @@ SKU stock checked, SKU stock updated. The MS / H&M stock cards
 (`TASK_SECTION_FIELDS`, decided by the task, even with missing data) show
 only URLs checked, SKU stock checked and SKU stock updated; every other card
 shows all six (the new-products card, `planner_ui.new_products_metrics`, and the
-"Fix product errors" card, see below, show their own six). Sources
+"Fix product errors" card, see below, show their own six). The "Price update" card's note is the
+price rule (`PRICE_RULE_NOTE`, owner 2026-12-17: "put new logic in the daily tasks"), under the
+"counts from ..." warning when the counts are old; `tests/test_price_rule_note.py` keeps its numbers
+equal to `daily_price_update` / `elastic_campaign` and checks the bat header. Sources
 (`TASK_METRIC_KEYS`):
 - `OzonSales_DailyStockUpdate`: `stock_update_history.jsonl` (written by
   `refresh_live_stock.py`): `pages_checked`, `products_checked`,

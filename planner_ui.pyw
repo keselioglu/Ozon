@@ -1249,6 +1249,9 @@ def build_task_sections(status, now=None):
                 if when and today and when != today:
                     note = f"counts from {when} (latest run not recorded)"
                     note_level = "warning"
+            if key == "price":   # owner 2026-12-17: "put new logic in the daily tasks"
+                note = f"{note}\n{PRICE_RULE_NOTE}" if note else PRICE_RULE_NOTE
+                note_level = note_level or "muted"
             sections.append({
                 "title": row.get("name") or "?",
                 "task_name": row.get("task_name") or "",
@@ -4697,6 +4700,15 @@ register_tab(TAB_PRODUCTS, ProductsTab)
 
 PRICE_MGMT_BRANDS = ("M&S", "H&M", "Other")
 PRICE_MGMT_STALE_HOURS = 26
+# The price rule on the Daily tasks "Price update" card (owner 2026-12-17: "put new logic in the daily tasks and
+# everywhere"); daily_price_update.py / elastic_campaign.py hold the numbers (tests keep the text in step).
+PRICE_RULE_NOTE = (
+    "Price rule (2026-12-17): first price 4x cost; unsold in stock 7 days -> 3x, 5 more -> 2.7x, 5 more -> 2.5x "
+    "(stays).\n"
+    "On Elastic Boosting: 2.4x cost, 2.3x after 7 unsold days, 2.2x after 7 more; Ozon's 55% price when lower, "
+    "never under 2.2x.\n"
+    "Limit (lowest price, for every campaign) = cost / 0.48. Prices are set every day at 05:00.")
+
 PRICE_MGMT_FOOTNOTE = ("Offers (one per size) live on Ozon. Ladder days = calendar days in stock without an order "
                        "at that step: 7 at 4x, 5 at 3x, 5 at 2.7x, then 2.5x stays; on Elastic Boosting 2.4x, 2.3x after 7 "
                        "days, 2.2x after 7 more. Campaign rows: an offer in "
