@@ -172,6 +172,20 @@
    "timeout_s": 60
   },
   {
+   "id": "hm-stock-age",
+   "name": "Daily tasks: H&M stock age of offers on sale or ready to sell",
+   "why": "Owner 2026-12-16: the 'H&M stock (every 30 min)' card shows how old the stock of every H&M offer on sale or ready to sell is (24 / 48 / 72 / 96 h steps). Reads Ozon's H&M sale status (read-only, hm_sale_status.py) and fails when it can't, when no offer is on sale or ready, or when the card's counts don't cover every such offer.",
+   "run": "python hm_sale_status.py --check",
+   "timeout_s": 300
+  },
+  {
+   "id": "ai-spend",
+   "name": "AI spend log readable (Daily tasks: AI spend card)",
+   "why": "Owner 2026-12-16: the jobs' Claude calls (new products and content on Claude Haiku 5.5, effort low; lookalike on Sonnet) are logged with their real cost in ai_usage.jsonl and shown per day / week in the Daily tasks tab. Fails when the log can't be read or the summary breaks.",
+   "run": "python ai_usage.py --check",
+   "timeout_s": 60
+  },
+  {
    "id": "job-fix-errors",
    "name": "Product error fixer (06:30) ran",
    "why": "Offers blocked by Ozon card errors get fixed or archived daily; error offers created more than 3 months ago are archived.",
