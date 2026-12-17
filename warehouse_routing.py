@@ -161,12 +161,19 @@ def build_routed_stock_updates(offer_id_to_stock):
     brand, so a daily re-route (e.g. a price drop into a special offer)
     actually moves stock rather than just adding it in a second place.
     The target row's stock is urgency_stock(stock) (task #394: 2 or more ->
-    2, 1 -> 1, anything else -> 0), so no push sends more than 2.
+    2, 1 -> 1, anything else -> 0), so no push sends more than 2. An offer on
+    keep_zero_stock.json (owner 2026-12-17) gets 0 whatever its stock.
     Returns (updates, skipped) where skipped lists offer_ids we couldn't
     evaluate (missing/invalid price) — those keep whatever warehouse
     assignment they already have; nothing is written for them here."""
     offer_ids = list(offer_id_to_stock)
     prices = fetch_final_prices(offer_ids) if offer_ids else {}
+    # Owner 2026-12-17: offers on keep_zero_stock.json (5-star review pages) stay at stock 0, whatever the source.
+    import keep_zero_stock
+    offer_id_to_stock, kept = keep_zero_stock.zero_stock(offer_id_to_stock)
+    if kept:
+        print(f"{len(kept)} offer(s) on keep_zero_stock.json (owner 2026-12-17) kept at stock 0: "
+              + ", ".join(kept[:5]) + (" ..." if len(kept) > 5 else ""))
 
     updates = []
     skipped = []

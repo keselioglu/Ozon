@@ -664,3 +664,15 @@ def test_window_stats_never_raises():
         def window_stats(self):
             raise RuntimeError("x")
     assert hrs.window_stats(Odd()) is None and hrs.window_stats(object()) is None
+
+
+def test_a_kept_offer_is_not_archived_as_gone(tmp_path):
+    """Owner 2026-12-17: an offer on keep_zero_stock.json (5-star review page) is never archived, even when its
+    H&M product page is gone."""
+    import keep_zero_stock
+    keep_zero_stock.add({"HM-3333333001-L": {"reason": "test"}})
+    repo = make_repo(tmp_path)
+    env = FakeEnv(repo, before={"HM-2222222001-38": 2})
+    assert run(repo, env, "--apply") == 0
+    assert env.archived == []
+    assert history(repo)[-1]["archived_gone"] == 0

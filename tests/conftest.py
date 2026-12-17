@@ -35,6 +35,17 @@ def _no_created_check_paging(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_keep_list(monkeypatch, tmp_path):
+    """Owner 2026-12-17: the stock routing, the error fixer and the H&M archive steps read keep_zero_stock.json;
+    tests must not see the live list (tests that need one write their own)."""
+    try:
+        import keep_zero_stock
+    except Exception:
+        return
+    monkeypatch.setattr(keep_zero_stock, "FILE", tmp_path / "keep_zero_stock.json")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_ai_usage_log(monkeypatch, tmp_path):
     """ai_usage.record() appends to ai_usage.jsonl after every Claude call; tests must not write the live log."""
     try:

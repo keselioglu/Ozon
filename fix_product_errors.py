@@ -242,11 +242,15 @@ def build_item(record, price_info, *, package=None, description=None, drop_hasht
     return item
 
 
-def plan(infos, twins, state, type_dims, ref=None):
+def plan(infos, twins, state, type_dims, ref=None, keep=None):
     """Decide per offer. infos: not-for-sale info records; twins: offer_id -> info for SPU duplicates.
     -> list of {"offer_id", "action": archive|fix|nudge|skip|report, "codes", "reason", ...}.
-    Age-rule decisions (is_old_error) also carry "old_error": True and "age_days"."""
+    Age-rule decisions (is_old_error) also carry "old_error": True and "age_days".
+    keep: offer_ids on keep_zero_stock.json (None = read it): always "skip" with "kept": True, before every rule."""
     ref = ref or now()
+    if keep is None:
+        import keep_zero_stock
+        keep = keep_zero_stock.offer_ids()
     out = []
     for info in infos:
         oid, codes = info["offer_id"], error_codes(info)
@@ -254,6 +258,12 @@ def plan(infos, twins, state, type_dims, ref=None):
         d = {"offer_id": oid, "product_id": info["id"], "codes": codes, "name": info.get("name", ""),
              "type_id": info.get("type_id"), "status": (info.get("statuses") or {}).get("status")}
         last = days_since(st.get("last_fix_at"), ref)
+
+        # Owner 2026-12-17: 5-star review offers kept on a zero-sale page are never archived or re-imported here.
+        if oid in keep:
+            import keep_zero_stock
+            out.append({**d, "action": "skip", "kept": True, "reason": keep_zero_stock.KEEP_REASON})
+            continue
 
         # Owner task #236: an error offer created over 3 months ago is archived, whatever the code.
         # Wins over every code rule below; only our own fresh fix/nudge makes it wait for Ozon.

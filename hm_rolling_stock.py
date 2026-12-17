@@ -776,8 +776,10 @@ def _run_locked(args, env, started, rec):
         changed = sum(1 for o, v in stock_map.items()
                       if o in pushed_ids and (before or {}).get(o) is not None and before[o] != v)
         examples = env.examples(before, stock_map, parsed, set(failed_ids) | set(skipped or ()))
+        import keep_zero_stock   # owner 2026-12-17: a kept 5-star review offer is never archived
+        keep = keep_zero_stock.offer_ids()
         gone = sorted(o for o, d in decisions.items() if d["why"] in GONE_WHYS and d["via"] == "product_page"
-                      and o not in failed_ids)
+                      and o not in failed_ids and o not in keep)
         if gone:
             env.log(f"Archiving {len(gone)} offer(s) removed from H&M (log: {ARCHIVE_LOG})...")
             archived, refused = env.archive(gone)

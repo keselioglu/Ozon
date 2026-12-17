@@ -1456,8 +1456,10 @@ def main():
 
     # Business rule 2026-11-23: offers removed from H&M (whole product or that colour) are archived.
     # Only after their stock is 0 on Ozon (Ozon refuses to archive items with warehouse stock).
+    import keep_zero_stock   # owner 2026-12-17: a kept 5-star review offer is never archived
+    keep = keep_zero_stock.offer_ids()
     gone = sorted(o for o, d in decisions.items()
-                  if d["why"] in ("product_gone", "colour_gone") and o not in FAILED_OFFER_IDS)
+                  if d["why"] in ("product_gone", "colour_gone") and o not in FAILED_OFFER_IDS and o not in keep)
     archived, archive_blocked = 0, []
     if gone:
         print(f"\nArchiving {len(gone)} offer(s) removed from H&M (log: {ARCHIVE_LOG})...")

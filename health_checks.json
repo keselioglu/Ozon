@@ -281,6 +281,13 @@
    "timeout_s": 120
   },
   {
+   "id": "keep-zero-stock",
+   "name": "5-star review offers stay visible on Ozon at stock 0",
+   "why": "Owner 2026-12-17: 'dearchive m&s and HM ones w 5 rating dont open any stock but merge them any relevant or similar item with zero sale'. The unarchived 5-star offers listed in keep_zero_stock.json sit on the page of a product that never sold, so that page shows their reviews. Reads them on Ozon (read-only) and fails when one is archived again (the reviews disappear), missing, or has stock (we can't ship it). An Ozon error on one is a note. No list = OK.",
+   "run": "python keep_zero_stock.py --check",
+   "timeout_s": 120
+  },
+  {
    "id": "products-list",
    "name": "Products list (Products tab) is fresh and complete",
    "why": "The owner's Products tab and later daily jobs work from this one list (task #400, 2026-12-14): every live M&S product page and H&M colour article with its last stock check. Fails when product_register.json is missing, corrupt or older than 26 h, when a brand with live offers has no rows or its row count is more than 10% off its live products, or when the tab's helpers fail.",

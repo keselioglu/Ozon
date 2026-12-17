@@ -811,6 +811,28 @@ pairs only those 2 were one design): `lookalike_fixtures.json` keeps the 8 pairs
   install_lookalike_task.py` (dry-run mode) / `--go-live` (apply); PT1H, IgnoreNew, start when available. Checks `job-lookalike-merge` / `log-lookalike-merge`.
 - Tests: `tests/test_lookalike_merge.py` (Ozon and Claude faked).
 
+## 5-star review offers kept at stock 0 (`keep_zero_stock.py`, owner 2026-12-17)
+
+Owner: "dearchive m&s and HM ones w 5 rating dont open any stock but merge them any relevant or similar item with
+zero sale. So they will have a better potential". Archived M&S / H&M offers with reviews, no negative review and no
+Ozon error were unarchived and moved (only 8292 changed) onto a page that never sold (the same article, or a similar
+product photo-checked by Claude), so that page shows their reviews. Ozon's review API needs Premium Plus (403), so
+"5 rating" = no negative review in the owner's Lotmi export. The one-off rollout lives in the scratchpad; each offer's
+before / set 8292 is in gitignored `review_merge_log.jsonl` (undo: re-import `before`, archive, drop from the list).
+- **The list** `keep_zero_stock.json` (gitignored): `{version, note, offers: {offer_id: {added, reason, page,
+  moved_from, how, reviews}}}`. `keep_zero_stock.offer_ids()` never raises (missing / broken file = nothing kept).
+- **Stock 0**: `warehouse_routing.build_routed_stock_updates()` gives a listed offer 0 on its target warehouse
+  (log line "N offer(s) on keep_zero_stock.json (owner 2026-12-17) kept at stock 0: ..."), so the M&S 01:00 job,
+  the H&M rolling job, new products and manual pushes never open stock for it. The jobs' own decisions and examples
+  can still show the source stock; what reaches Ozon is 0.
+- **Never archived**: `fix_product_errors.plan()` gives a listed offer `skip` (`kept: true`, `KEEP_REASON`) before
+  every rule, the 3-month age rule included; `hm_rolling_stock.py` and `refresh_hm_stock.py` leave it out of the
+  "removed from H&M" archive.
+- **Check** `keep-zero-stock` (`python keep_zero_stock.py --check`, read-only `/v3/product/info/list`): fails when
+  a listed offer is archived again, missing, or has stock on Ozon; an Ozon error is a note; no list = OK.
+- Tests: `tests/test_keep_zero_stock.py`, plus one in `tests/test_hm_rolling_stock.py`; conftest points
+  `keep_zero_stock.FILE` at a tmp file.
+
 ## Claude model and AI spend (owner 2026-12-16)
 
 Owner: "translation w anthropic api is very expensive" -> test, then "switch both to haiku low effort and add a

@@ -123,3 +123,7 @@ price_plan.json
 price_plan.json.tmp
 price_verify_*.json
 hm_sale_status.json
+# owner 2026-12-17: 5-star review offers kept at stock 0 on a zero-sale page (keep_zero_stock.py)
+keep_zero_stock.json
+keep_zero_stock.json.tmp
+review_merge_log.jsonl
