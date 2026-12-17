@@ -31,7 +31,8 @@ whether the live value needs the new one.
 import json
 import re
 
-from auto_translate import MODEL  # same model as the listing translations
+from auto_translate import EFFORT, MODEL  # same model and effort as the listing translations
+import ai_usage
 from content_facts import has_source_facts, percentages
 
 MIN_CHARS, MAX_CHARS = 300, 480  # Ozon scores 100-500 characters highest (see above)
@@ -191,7 +192,9 @@ def build_annotation(name, translation, source_facts, client=None, colour=None):
     answers = []
     for attempt in range(2):
         try:
-            r = client.messages.create(model=MODEL, max_tokens=1200, system=SYSTEM, messages=messages)
+            r = client.messages.create(model=MODEL, max_tokens=1200, system=SYSTEM, messages=messages,
+                                       output_config={"effort": EFFORT})
+            ai_usage.record(r, "content")
         except anthropic.APIError as e:
             return None, f"API error: {e}"
         if r.stop_reason == "refusal":
@@ -333,8 +336,10 @@ def build_label(source_composition, source_care, client=None):
     for attempt in range(2):
         try:
             r = client.messages.create(model=MODEL, max_tokens=800, system=LABEL_SYSTEM,
-                                       output_config={"format": {"type": "json_schema", "schema": LABEL_SCHEMA}},
+                                       output_config={"format": {"type": "json_schema", "schema": LABEL_SCHEMA},
+                                                      "effort": EFFORT},
                                        messages=messages)
+            ai_usage.record(r, "content")
         except anthropic.APIError as e:
             notes.append(f"label: API error: {e}")
             return result, notes

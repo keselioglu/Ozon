@@ -396,6 +396,8 @@ def judge(images_a, images_b, *, client=None, model=None, fetch=None):
     content += [{"type": "text", "text": "Listing B:"}] + [_image_block(u, fetch) for u in images_b[:2]]
     content.append({"type": "text", "text": PROMPT})
     resp = client.messages.create(model=model, max_tokens=300, messages=[{"role": "user", "content": content}])
+    import ai_usage
+    ai_usage.record(resp, "lookalike")
     text = "".join(getattr(b, "text", "") for b in resp.content)
     return {**parse_verdict(text), "model": model}
 

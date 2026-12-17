@@ -108,6 +108,8 @@ def generate_hashtags(article_code, entry, client):
             output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
             messages=[{"role": "user", "content": user_prompt}],
         )
+        import ai_usage
+        ai_usage.record(response, "hashtags")
     except anthropic.APIError as e:
         return None, f"API call failed: {e}"
 

@@ -1009,6 +1009,109 @@ def hm_rolling_note(entry):
         return None, None
 
 
+def hm_stock_age_metrics(age):
+    """task_metrics["hm_stock_age"] (task_status.hm_stock_age) -> the five stock-age metrics on the
+    'H&M stock (every 30 min)' card (owner 2026-12-16), counted in H&M offers (one per size) that Ozon shows
+    on sale or ready to sell. The steps past the 72 h cycle (72-96 h, older than 96 h or never read) are a
+    warning when above 0. Pure."""
+    a = _as_dict(age)
+
+    def val(key):
+        v = a.get(key)
+        return f"{v:,} offers" if _is_count(v) else DASH
+
+    def level(key, late=False):
+        if not a:
+            return "muted"
+        return "warning" if late and _is_count(a.get(key)) and a.get(key) > 0 else "good"
+    return [
+        ("Up to date (last 24 h)", val("up_to_date"), level("up_to_date")),
+        ("Updated in 24-48 hours", val("hours_24_48"), level("hours_24_48")),
+        ("Updated in 48-72 hours", val("hours_48_72"), level("hours_48_72")),
+        ("Updated in 72-96 hours", val("hours_72_96"), level("hours_72_96", late=True)),
+        ("Older than 96 h or never read", val("older_96"), level("older_96", late=True)),
+    ]
+
+
+def hm_stock_age_note(age):
+    """What the stock-age counts cover -> (text, level) or (None, None): the offers on sale or ready to sell
+    on Ozon and when that status was read; a warning when the status isn't known (every H&M offer counted). Pure."""
+    a = _as_dict(age)
+    if not a:
+        return None, None
+    if not a.get("for_sale_known"):
+        return ("stock age counts every live H&M offer: Ozon's sale status not read yet "
+                "(hm_sale_status.json)"), "warning"
+    built = _text(a.get("sale_status_built"))
+    when = f" (Ozon status {built[11:16]})" if len(built) >= 16 else ""
+    return f"stock age: {fmt_num(a.get('offers'))} H&M offers on sale or ready to sell{when}", "muted"
+
+
+AI_SPEND_TITLE = "AI spend (Anthropic API)"
+AI_SPEND_COLUMNS = ("Day", "New products", "Content", "Lookalike", "Other", "Total")
+
+
+def _usd(v):
+    return f"${v:,.2f}" if isinstance(v, (int, float)) and not isinstance(v, bool) else DASH
+
+
+def ai_spend_section(summary):
+    """ai_usage.spend_summary() -> the first Daily tasks card (owner 2026-12-16: "add a log of daily/weekly
+    spent"): metrics today / yesterday / last 7 days / last 30 days / this week / last week, a per-day table of
+    the last 7 days by job, a note with the log's first day. None when there is no summary. Pure."""
+    s = _as_dict(summary)
+    if not s:
+        return None
+    weeks = s.get("weeks") or []
+
+    def m(label, entry):
+        e = _as_dict(entry)
+        calls = e.get("calls")
+        return (label, f"{_usd(e.get('usd'))} · {calls:,} calls" if _is_count(calls) else _usd(e.get("usd")),
+                "good" if e else "muted")
+    metrics = [m("Today", s.get("today")), m("Yesterday", s.get("yesterday")), m("Last 7 days", s.get("last_7")),
+               m("Last 30 days", s.get("last_30")),
+               m("This week (Mon-Sun)", weeks[0] if weeks else None),
+               m("Last week", weeks[1] if len(weeks) > 1 else None)]
+    rows = []
+    for d in s.get("days") or []:
+        by = _as_dict(d.get("by_job"))
+        other = sum(v for j, v in by.items() if j not in ("new_products", "content", "lookalike")
+                    and isinstance(v, (int, float)))
+        rows.append([_text(d.get("date"))[5:] or "?", _usd(by.get("new_products", 0)), _usd(by.get("content", 0)),
+                     _usd(by.get("lookalike", 0)), _usd(other), _usd(d.get("total"))])
+    first = _text(s.get("first_date"))
+    note = (f"spend logged since {first}" if first else "nothing logged yet: the first job run writes ai_usage.jsonl")
+    if s.get("unpriced"):
+        note += f" · {s['unpriced']} calls of a model without a price, not in the totals"
+    return {"title": AI_SPEND_TITLE, "task_name": "", "subtitle": "Claude calls of the daily jobs, real token "
+            "usage x list price (new products and content: Claude Haiku 5.5, effort low)",
+            "next_run": DASH, "last_run": DASH, "result": "", "level": "good", "metrics": metrics,
+            "note": note, "note_level": "muted", "examples": [], "examples_title": "",
+            "table": {"title": "last 7 days", "headers": list(AI_SPEND_COLUMNS), "rows": rows}}
+
+
+def collect_ai_spend(repo=HERE):
+    """Worker thread: the spend summary from ai_usage.jsonl (local file only). -> (summary, error)."""
+    try:
+        import ai_usage
+        path = os.path.join(str(repo), os.path.basename(ai_usage.LOG_FILE)) if repo != HERE else None
+        lines = ai_usage.load(path, since=(_date.today() - timedelta(days=40)).isoformat())
+        return ai_usage.spend_summary(lines), None
+    except Exception as e:
+        return None, f"AI spend: {type(e).__name__}: {e}"
+
+
+# Retired tasks hidden from the Daily tasks tab while Task Scheduler has them disabled (owner
+# 2026-12-16: only the 30 min H&M card should remain). Re-enabling the task shows its card again.
+HIDDEN_WHEN_DISABLED = ("ozonsales_dailyhmstockupdate",)
+
+
+def _hidden_row(row):
+    short = _fold(row.get("task_name")).replace("/", "\\").split("\\")[-1]
+    return short in HIDDEN_WHEN_DISABLED and "(disabled)" in _text(row.get("result"))
+
+
 # task_metrics keys whose cards show the "examples" side panel (task #201).
 STOCK_EXAMPLE_KEYS = ("ms_stock", "hm_stock", "hm_rolling")
 STOCK_EXAMPLES_TITLE = "3 random stock updates"
@@ -1109,7 +1212,12 @@ def build_task_sections(status, now=None):
         all_metrics = _as_dict(st.get("task_metrics"))
         today = _text(st.get("today"))[:10]
         sections = []
+        spend = ai_spend_section(st.get("ai_spend")) if "ai_spend" in st else None   # owner 2026-12-16
+        if spend:
+            sections.append(spend)
         for row in build_task_rows(st, now):
+            if _hidden_row(row):
+                continue
             key = _metric_key(row.get("task_name"))
             entry = _as_dict(all_metrics.get(key)) if key in TASK_METRIC_APPLIES else {}
             applies = TASK_METRIC_APPLIES.get(key, ()) if entry else ()
@@ -1121,6 +1229,8 @@ def build_task_sections(status, now=None):
                 value = entry.get(field) if field in applies else None
                 text = fmt_num(value)
                 metrics.append((label, text, "muted" if text == DASH else "good"))
+            if key == "hm_rolling":   # owner 2026-12-16: stock age, a second row of three
+                metrics = metrics + hm_stock_age_metrics(all_metrics.get("hm_stock_age"))
             note, note_level = None, None
             if _fold(row.get("task_name")).replace("/", "\\").split("\\")[-1] == NEW_PRODUCTS_TASK:
                 metrics, note, note_level = new_products_metrics(st.get("new_products"))
@@ -1129,6 +1239,11 @@ def build_task_sections(status, now=None):
                     _as_dict(all_metrics.get("fix_errors")), today)
             elif key == "hm_rolling" and entry:   # task #401: today's runs summed
                 note, note_level = hm_rolling_note(entry)
+            if key == "hm_rolling":   # owner 2026-12-16: what the stock-age counts cover
+                age_note, age_level = hm_stock_age_note(all_metrics.get("hm_stock_age"))
+                if age_note:
+                    note = f"{note} · {age_note}" if note else age_note
+                    note_level = "warning" if "warning" in (note_level, age_level) else (note_level or age_level)
             elif entry:
                 when = _metric_date(key, entry)
                 if when and today and when != today:
@@ -1313,9 +1428,20 @@ def collected_text(status):
 def collect_daily_status():
     """task_status.collect_status(), or a fallback dict with an errors entry if it
     raises (or returns something that isn't a dict). Runs on a worker thread -- no Tk."""
+    sale_error = None
+    try:   # owner 2026-12-16: Ozon's H&M sale status for the stock age, re-read at most once an hour
+        import hm_sale_status
+        _doc, sale_error = hm_sale_status.refresh_if_old(str(HERE))
+    except Exception as e:
+        sale_error = f"H&M sale status: {type(e).__name__}: {e}"
     try:
         result = task_status.collect_status()
         if isinstance(result, dict):
+            if sale_error:
+                result.setdefault("errors", []).append(sale_error)
+            result["ai_spend"], spend_error = collect_ai_spend()   # owner 2026-12-16: daily / weekly AI spend
+            if spend_error:
+                result.setdefault("errors", []).append(spend_error)
             try:
                 result["new_products"] = collect_new_products_panel()
             except Exception as e:
@@ -2137,14 +2263,17 @@ class DailyTasksTab(_WidgetHelpers):
             card = self.tk.Frame(self.sections, bg=CARD, padx=10, pady=8)
             card.pack(fill="x", pady=(0, 8))
             self.label(card, sec["title"], 11, level_color(sec["level"]), True).pack(anchor="w")
-            self.label(card, f"next run {sec['next_run']} · last run {sec['last_run']} · "
-                             f"result {sec['result']}", 9, MUTED).pack(anchor="w", pady=(2, 0))
+            subtitle = sec.get("subtitle") or (f"next run {sec['next_run']} · last run {sec['last_run']} · "
+                                               f"result {sec['result']}")
+            self.label(card, subtitle, 9, MUTED).pack(anchor="w", pady=(2, 0))
             body = self.tk.Frame(card, bg=CARD)
             body.pack(fill="x", pady=(4, 0))
             grid = self.tk.Frame(body, bg=CARD)
             grid.pack(side="left", anchor="nw")
             if sec.get("examples_title"):
                 self._render_examples(body, sec)
+            if sec.get("table"):   # owner 2026-12-16: the AI spend card's per-day table
+                self._render_table(body, sec["table"])
             for i, (lbl, value, level) in enumerate(sec["metrics"]):
                 r, c = divmod(i, 3)
                 self.label(grid, lbl, 8, MUTED).grid(row=r * 2, column=c, sticky="w", padx=(0, 24))
@@ -2154,6 +2283,20 @@ class DailyTasksTab(_WidgetHelpers):
                 self.label(card, sec["note"], 9, level_color(sec.get("note_level") or "warning")
                            ).pack(anchor="w", pady=(4, 0))
         self.sections_canvas.yview_moveto(0)
+
+    def _render_table(self, parent, table):
+        """A small read-only table on the right of a card: {"title", "headers", "rows"} (UI thread only)."""
+        box = self.tk.Frame(parent, bg=CARD)
+        box.pack(side="right", anchor="ne", padx=(16, 0))
+        headers = table.get("headers") or []
+        self.label(box, table.get("title") or "", 8, MUTED).grid(row=0, column=0, columnspan=len(headers),
+                                                                 sticky="w")
+        for c, head in enumerate(headers):
+            self.label(box, head, 8, MUTED, True).grid(row=1, column=c, sticky="e" if c else "w", padx=(0, 12))
+        for r, row in enumerate(table.get("rows") or [], start=2):
+            for c, cell in enumerate(row):
+                self.label(box, cell, 9, FG, c == len(row) - 1).grid(row=r, column=c, sticky="e" if c else "w",
+                                                                    padx=(0, 12))
 
     def _render_examples(self, parent, sec):
         """Stock cards' side panel: up to 3 example rows (UI thread only, no network)."""

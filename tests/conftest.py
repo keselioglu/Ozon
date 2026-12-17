@@ -21,6 +21,27 @@ def _no_created_check_paging(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_ai_usage_log(monkeypatch, tmp_path):
+    """ai_usage.record() appends to ai_usage.jsonl after every Claude call; tests must not write the live log."""
+    try:
+        import ai_usage
+    except Exception:
+        return
+    monkeypatch.setattr(ai_usage, "LOG_FILE", str(tmp_path / "ai_usage.jsonl"))
+
+
+@pytest.fixture(autouse=True)
+def _no_hm_sale_status_read(monkeypatch):
+    """The Daily tasks worker re-reads Ozon's H&M sale status (hm_sale_status.refresh_if_old); tests must
+    not call Ozon or write the live hm_sale_status.json. Tests of the module itself pass their own fake."""
+    try:
+        import hm_sale_status
+    except Exception:
+        return
+    monkeypatch.setattr(hm_sale_status, "refresh_if_old", lambda *a, **k: (None, None))
+
+
+@pytest.fixture(autouse=True)
 def _no_moderation_wait(monkeypatch, tmp_path):
     """run_new_products waits for Ozon moderation before checking refused cards; not in tests."""
     try:

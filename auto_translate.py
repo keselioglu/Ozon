@@ -32,9 +32,13 @@ if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+import ai_usage
 from ozon_mapping import resolve_category_and_type
 
-MODEL = "claude-opus-5"
+# Owner 2026-12-16: Claude Haiku 5.5 at effort low (30-product test: every description valid, $0.0015 a product
+# vs $0.047 on claude-opus-5). Also used by content_text.py / content_attributes.py (the 07:30 content job).
+MODEL = "claude-haiku-5-5"
+EFFORT = "low"   # less thinking: thinking counts against max_tokens and cut answers off at medium/high
 RETRY_MAX_TOKENS = 3000   # an answer cut off or empty is asked for once more with this room (2026-12-16)
 
 # Material dictionary IDs verified against Ozon's live attribute dictionary (attribute
@@ -411,9 +415,10 @@ def generate_translation(article_code, name, specs_json, client=None, brand="M&S
                     model=MODEL,
                     max_tokens=max_tokens,
                     system=system_prompt_for(brand, men),
-                    output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
+                    output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}, "effort": EFFORT},
                     messages=messages,
                 )
+                ai_usage.record(response, "new_products")
             except anthropic.APIError as e:
                 return None, f"Anthropic API call failed: {e}"
 

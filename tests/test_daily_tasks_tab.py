@@ -1061,14 +1061,17 @@ def test_hm_rolling_card_and_the_disabled_02_00_card():
     secs = {s["task_name"]: s for s in ui.build_task_sections(status, NOW)}
     card = secs["OzonSales_HMRollingStock"]
     assert card["title"] == "H&M stock (every 30 min)" == ui.task_display_name("OzonSales_HMRollingStock")
-    assert card["metrics"] == [("URLs checked", "140", "good"), ("SKU stock checked", "2,310", "good"),
-                               ("SKU stock updated", "85", "good")]
+    # owner 2026-12-16: the three stock counts, then the stock age row (dashes without hm_stock_age)
+    assert card["metrics"][:3] == [("URLs checked", "140", "good"), ("SKU stock checked", "2,310", "good"),
+                                   ("SKU stock updated", "85", "good")]
+    assert [m[0] for m in card["metrics"][3:]] == ["Up to date (last 24 h)", "Updated in 24-48 hours",
+                                                   "Updated in 48-72 hours", "Updated in 72-96 hours",
+                                                   "Older than 96 h or never read"]
     assert card["note"] == "today: 22 run(s), 1 skipped" and card["note_level"] == "muted"
     assert card["examples"][0]["offer_text"] == "HM-1234567001-S" and card["examples_title"].startswith(
         "3 random stock updates (2026-11-24)")
-    old = secs["OzonSales_DailyHMStockUpdate"]
-    assert old["title"] == "H&M stock update" and old["result"].endswith("(disabled)")
-    assert old["level"] == "warning"
+    # owner 2026-12-16: the retired 02:00 card is hidden while its task is disabled
+    assert "OzonSales_DailyHMStockUpdate" not in secs
     # a dry-run day says so; no line today: dashes
     status["task_metrics"]["hm_rolling"] = dict(entry, apply=False)
     card = {s["task_name"]: s for s in ui.build_task_sections(status, NOW)}["OzonSales_HMRollingStock"]
@@ -1076,7 +1079,7 @@ def test_hm_rolling_card_and_the_disabled_02_00_card():
     assert card["note_level"] == "warning"
     status["task_metrics"] = {}
     card = {s["task_name"]: s for s in ui.build_task_sections(status, NOW)}["OzonSales_HMRollingStock"]
-    assert [m[1] for m in card["metrics"]] == ["—", "—", "—"] and card["note"] is None
+    assert [m[1] for m in card["metrics"]] == ["—"] * 8 and card["note"] is None
     assert ui.TASK_METRIC_APPLIES["hm_rolling"] == ui.TASK_SECTION_FIELDS["hm_rolling"] == (
         "urls_checked", "sku_stock_checked", "sku_stock_updated")
     assert "hm_rolling" in ui.STOCK_EXAMPLE_KEYS

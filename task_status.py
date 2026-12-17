@@ -688,6 +688,65 @@ def metric_key_for_task(name):
     return None
 
 
+PRODUCT_REGISTER_NAME = "product_register.json"
+HM_SALE_STATUS_NAME = "hm_sale_status.json"               # hm_sale_status.py
+HM_FOR_SALE = ("Продаётся", "Продается", "Готов к продаже")  # = hm_sale_status.FOR_SALE
+
+
+def _parse_local_iso(value):
+    try:
+        return datetime.fromisoformat(str(value)) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def hm_stock_age(register, now=None, for_sale=None):
+    """product_register.json data -> how old the stock of each H&M OFFER (one per size) is (owner
+    2026-12-16, the 'H&M stock (every 30 min)' card; 48-72 / 72-96 added and "change it to offers,
+    include all that are ready to sale" the same day): {"offers", "for_sale_known", "up_to_date" (< 24 h),
+    "hours_24_48", "hours_48_72", "hours_72_96", "older_96" (96 h or more, or never read), "never" (part
+    of older_96)}. An offer's age = its colour article row's checks.stock.last_good_at.
+    for_sale = the offer_ids Ozon shows on sale or ready to sell (hm_sale_status.json): only those are
+    counted, and one with no register row is "never" read; None (no status file) counts every offer of
+    the H&M rows (for_sale_known false). None when there is nothing to count. Never raises."""
+    try:
+        now = now if isinstance(now, datetime) else datetime.now()
+        when = {}
+        for row in ((register or {}).get("products") or {}).values():
+            if not isinstance(row, dict) or row.get("brand") != "H&M":
+                continue
+            chk = (row.get("checks") or {}).get("stock")
+            t = _parse_local_iso(chk.get("last_good_at")) if isinstance(chk, dict) else None
+            for oid in row.get("offers") or ():
+                if isinstance(oid, str) and (oid not in when or (when[oid] is not None and
+                                                                 (t is None or t < when[oid]))):
+                    when[oid] = t
+        if for_sale is not None:
+            when = {oid: when.get(oid) for oid in for_sale}
+        if not when:
+            return None
+        out = {"offers": len(when), "for_sale_known": for_sale is not None, "up_to_date": 0,
+               "hours_24_48": 0, "hours_48_72": 0, "hours_72_96": 0, "older_96": 0, "never": 0}
+        for t in when.values():
+            hours = (now - t).total_seconds() / 3600 if t is not None else None
+            if hours is None:
+                out["never"] += 1
+                out["older_96"] += 1
+            elif hours < 24:
+                out["up_to_date"] += 1
+            elif hours < 48:
+                out["hours_24_48"] += 1
+            elif hours < 72:
+                out["hours_48_72"] += 1
+            elif hours < 96:
+                out["hours_72_96"] += 1
+            else:
+                out["older_96"] += 1
+        return out
+    except Exception:
+        return None
+
+
 def load_task_metrics(repo_dir=None, today=None):
     """-> (metrics, errors). metrics = {'ms_stock'|'hm_stock'|'price'|'fix_errors'|'hm_rolling':
     entry}; a key is absent when its history file(s) don't exist ('hm_rolling': no line for
@@ -703,6 +762,26 @@ def load_task_metrics(repo_dir=None, today=None):
             metrics["hm_rolling"] = rolling
     except Exception as e:  # pragma: no cover - defensive
         errors.append(f"hm_rolling metrics failed: {type(e).__name__}: {e}")
+    try:   # owner 2026-12-16: how old the H&M stock is, on the 'H&M stock (every 30 min)' card
+        reg_path = base / PRODUCT_REGISTER_NAME
+        if reg_path.exists():
+            for_sale, sale_built = None, None
+            try:   # hm_sale_status.json: Ozon's on sale / ready to sell H&M offers (owner 2026-12-16)
+                with open(base / HM_SALE_STATUS_NAME, encoding="utf-8") as f:
+                    sale = json.load(f)
+                for_sale = {o for o, s in sale["offers"].items() if s in HM_FOR_SALE}
+                sale_built = sale.get("built_at")
+            except FileNotFoundError:
+                pass
+            except Exception as e:
+                errors.append(f"{HM_SALE_STATUS_NAME} not read: {type(e).__name__}: {e}")
+            with open(reg_path, encoding="utf-8") as f:
+                age = hm_stock_age(json.load(f), for_sale=for_sale)
+            if age is not None:
+                age["sale_status_built"] = sale_built
+                metrics["hm_stock_age"] = age
+    except Exception as e:
+        errors.append(f"H&M stock age not read ({PRODUCT_REGISTER_NAME}): {type(e).__name__}: {e}")
     try:
         for key, name, build in (("ms_stock", MS_STOCK_HISTORY_NAME, _ms_stock_metrics),
                                  ("hm_stock", HM_STOCK_HISTORY_NAME, _hm_stock_metrics),

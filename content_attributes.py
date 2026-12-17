@@ -533,6 +533,11 @@ def _model():
     return MODEL
 
 
+def _effort():
+    from auto_translate import EFFORT
+    return EFFORT
+
+
 def build_user_prompt(candidates, record, translation, source, want_rich_text):
     attrs = []
     for c in candidates:
@@ -577,10 +582,12 @@ def ask_model(client, candidates, record, translation, source, want_rich_text):
             model=_model(),
             max_tokens=2048,
             system=SYSTEM_PROMPT,
-            output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
+            output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}, "effort": _effort()},
             messages=[{"role": "user", "content": build_user_prompt(
                 candidates, record, translation, source, want_rich_text)}],
         )
+        import ai_usage
+        ai_usage.record(response, "content")
     except api_error as e:
         print(f"  content_attributes: Anthropic API call failed: {e}")
         return None

@@ -179,7 +179,8 @@ def test_the_specs_reach_the_model_unchanged_and_max_tokens_is_1500():
     assert call["max_tokens"] == 1500
     assert f"Scraped specs (JSON, may include Turkish field names): {SPECS}\n" in call["messages"][0]["content"]
     assert call["system"] == at.system_prompt_for("H&M")
-    assert call["output_config"] == {"format": {"type": "json_schema", "schema": at.OUTPUT_SCHEMA}}
+    # owner 2026-12-16: Claude Haiku 5.5 at effort low
+    assert call["output_config"] == {"format": {"type": "json_schema", "schema": at.OUTPUT_SCHEMA}, "effort": "low"}
 
 
 def test_system_prompt_states_the_description_rules():
