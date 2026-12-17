@@ -41,7 +41,9 @@ CAMPAIGN FOLLOW-UP (task #414): Ozon may work a product's Elastic Boosting range
 push (2026-12-16: 59 planned products left out, mostly created that night). CAMPAIGN_RECHECK_WAIT_S after
 the last campaign entry the campaign is read again and each planned product not in it gets the rule once
 more on the range Ozon shows now (re-entered / repriced / ladder price, see campaign_followup), before
-price_plan.json is written.
+price_plan.json is written. Task #418: each handled row's campaign_followup note also carries the product's
+Ozon created_at (read-only /v3/product/info/list), so price_verify.py can tell a product created that night,
+whose range Ozon moves again after every price change, from a real problem.
 
 BRANDS (from the offer_id): M&S = MS_FAMILY_PREFIXES, cost (TRY) from
 price_history.jsonl (refresh_prices.py). H&M = HM-, HM1-, 1-HM- ... (HM_RE),
@@ -298,7 +300,7 @@ def followup_totals(followup):
 
 
 def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=print,
-                      wait_s=CAMPAIGN_RECHECK_WAIT_S):
+                      wait_s=CAMPAIGN_RECHECK_WAIT_S, created_reader=None):
     """Task #414: one look at the Elastic Boosting campaign after the push.
 
     2026-12-16: 59 of 20,479 offers planned in the campaign were not in it at the 07:25 price check, though
@@ -321,6 +323,10 @@ def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=p
     -> nothing re-pushed (a bad read or a slow Ozon), price_verify.py reports them. A re-read error -> one
     line, nothing re-pushed. Each handled row gets campaign_followup = {result, price_before, deep, shallow}
     (+ error); price / old_price / kind / campaign follow what was finally sent.
+
+    created_reader (task #418; main passes fetch_created_dates): offer_ids -> {offer_id: Ozon created_at},
+    read once for the handled offers; each note then adds created_at (the raw Ozon string, or None). A failed
+    read is one log line and every note gets created_at None. Without a reader the notes are as before.
 
     Returns {brand: {checked, not_in, re_entered, repriced, no_campaign_price, not_offered, refused,
     skipped_reason}} for the brands whose products were entered, or None (no campaign, nothing entered).
@@ -380,6 +386,16 @@ def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=p
                 result = "not_offered" if kind == "not_eligible" else "no_campaign_price"
             todo.append([b, oid, row, rec, kind, price, camp_price, result, inp])
 
+    created = None   # task #418: Ozon created_at of the handled offers (price_verify.py's new-product rule)
+    if created_reader is not None and todo:
+        try:
+            created = created_reader([t[1] for t in todo])
+            created = created if isinstance(created, dict) else {}
+        except Exception as e:  # noqa: BLE001 - one line, never a traceback
+            log(f"Campaign follow-up: could not read creation dates ({_one_line(e)}) - price_verify.py treats "
+                f"these products as not new")
+            created = {}
+
     updates = [{"offer_id": oid, "price": f"{price:.2f}", "old_price": f"{crossed_out(inp['first_price'], price):.2f}",
                 "min_price": f"{row['min_price']:.2f}", "currency_code": "USD"}
                for _, oid, row, _, _, price, _, result, inp in todo
@@ -415,6 +431,8 @@ def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=p
             result = "refused"
         note = {"result": result, "price_before": before,
                 "deep": (rec or {}).get("deep"), "shallow": (rec or {}).get("shallow")}
+        if created is not None:
+            note["created_at"] = created.get(oid) or None
         if result == "refused":
             note["error"] = errors.get(oid) or "refused"
         elif result != "re_entered":
@@ -991,7 +1009,7 @@ def main():
     if camp:
         try:
             followup = campaign_followup(camp, plan, push_brands, plan_offers, reader=read_campaign_after_push,
-                                         sleep=_sleep)
+                                         sleep=_sleep, created_reader=fetch_created_dates)
         except Exception as e:  # noqa: BLE001 - never stops the job: the plan is still written
             print(f"Campaign follow-up failed ({_one_line(e)}) - price_verify.py will report what is missing")
     for b, rec_b in by_brand.items():

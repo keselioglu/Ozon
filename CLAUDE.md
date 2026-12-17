@@ -917,7 +917,8 @@ What the Ozon checks cover:
   product", not pre_merge: live data): `health_price_verify_check.py` (no Ozon call; `--history`, `--date`) reads
   the newest line of `price_verify_history.jsonl` for today: fails when there is none or its `problems` > 0
   (types named; the offers are in `price_verify_<date>.json`); the offers the job doesn't price are a note with
-  their reasons. See "Elastic Boosting campaign price" under "Daily price job".
+  their reasons, and so are `campaign_pending_new` (task #418: new products the follow-up handled whose range
+  Ozon moved again; one still missing the next day is a problem). See "Elastic Boosting campaign price" under "Daily price job".
 - `price-management` (owner 2026-12-15, not pre_merge: live data): `health_price_management_check.py` (read-only,
   no Ozon call; `--file PATH`) fails when `price_management.json` is missing / unreadable, older than 26 h, misses
   a row of `price_management.ROWS`, counts 0 ladder offers, or the tab's helpers (`price_mgmt_cells`,
@@ -1970,7 +1971,14 @@ refused, skipped_reason}` and top-level `elastic_followup` (totals; null when it
 the other counts stay the first push's. The ladder state is not touched. Limits:
 - a product Ozon drops later than the re-read is still reported by `price_verify.py`;
 - a product created that night, whose range follows every price change, can drop out again after the
-  follow-up price; its detail then shows the follow-up result.
+  follow-up price; its detail then shows the follow-up result. Task #418: on 2026-12-17 the follow-up repriced 196
+  products to Ozon's shallow price, and 43 of them (all created that night) were above Ozon's range again at the
+  07:43 check (Ozon worked it out again from the new price, 0.888 x). 12-16's 59 were all in the campaign on 12-17:
+  the next run, on the settled range, fixes them. A second round would only cut the price ~12% per round towards
+  the limit, so the follow-up stays one round. Instead, `campaign_followup(..., created_reader=)` (main passes
+  `fetch_created_dates`, read-only `/v3/product/info/list`) adds `created_at` (Ozon's raw string, or None) to each
+  handled row's `campaign_followup` note; a failed read is one line ("Campaign follow-up: could not read creation
+  dates (...)"), every note then has created_at None. Without a reader the notes are as before.
 
 The next runs apply the rule to whatever range Ozon shows. **Crossed-out price** (`crossed_out()`, 2026-12-16): Ozon
 refuses the whole price update when old_price is above the price by too little (148 offers on 12-16 whose
@@ -1983,7 +1991,18 @@ as `no_crossed_out` (a ladder counter: dry run line "no crossed-out price (...)"
 price), min_price (all within $0.01), planned-in-campaign products in it, and no live offer missing from the
 plan; differing offers re-read up to 3 times 120 s apart (Ozon applies prices within minutes). A
 `campaign_missing` detail adds the price job's follow-up result when the row has one (`followup_text()`, e.g.
-"...; after the push: repriced 104.89 -> 92.62, Ozon range deep 73.68 / shallow 92.62"). Prints the
+"...; after the push: repriced 104.89 -> 92.62, Ozon range deep 73.68 / shallow 92.62"). **New products waiting
+for Ozon's range** (task #418): a planned-in product not in the campaign is not a problem but
+`info["pending_new"]` when (a) its follow-up result is `repriced` or `re_entered`, (b) its note's `created_at`
+(aware ISO) is 0-36 h (`NEW_PRODUCT_HOURS`) before the check and (c) it is neither in `problems.campaign_missing`
+nor in `campaign_pending_new` of yesterday's `price_verify_<date>.json`; every other missing product is
+`campaign_missing` with the same detail as before (no follow-up, follow-up skipped / refused / no campaign price,
+older products, no created_at, missing two checks in a row). `PROBLEMS` is unchanged. Waiting products are
+re-read like the others (one enrolled at a re-read counts as in the campaign); the log prints "Waiting for Ozon
+(not a problem today): N new product(s) ..." with up to 10 examples (detail + "; created <local time> - Ozon
+still works its range out ..."), the detail file adds top-level `campaign_pending_new` {offer_id: detail}, the
+history line adds `campaign_pending_new` (count, not in `problems`), and the OK line adds ", N new product(s)
+waiting for Ozon's range (next run)" (exit 0 when only they remain). Prints the
 counts, the not-priced reasons, up to 10 offers per problem, last line `Price check OK: ...` / `Price check: N
 problem(s) ...` (exit 0 / 1; 2 = no plan for today or a read error). `price_verify_<date>.json` (every offer
 per problem, not-priced offers per reason), `price_verify_history.jsonl` (`date, at, priced, checked, gone,

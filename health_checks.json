@@ -160,7 +160,7 @@
   {
    "id": "price-verify",
    "name": "Every product's price and Elastic Boosting campaign on Ozon as the 05:00 job sent them",
-   "why": "Owner 2026-12-15: 'i want to see results all good for every product, no mistake or forgotten product'. The 05:00 job pushes min(ladder, Elastic Boosting campaign price) and enters products in the campaign; price_verify.py reads every offer back from Ozon. Fails when there is no check today, or any offer's price / crossed-out price / limit differs from what was sent, a product planned in the campaign is not in it or was rejected, or a live offer is missing from the plan.",
+   "why": "Owner 2026-12-15: 'i want to see results all good for every product, no mistake or forgotten product'. The 05:00 job pushes min(ladder, Elastic Boosting campaign price) and enters products in the campaign; price_verify.py reads every offer back from Ozon. Fails when there is no check today, or any offer's price / crossed-out price / limit differs from what was sent, a product planned in the campaign is not in it or was rejected, or a live offer is missing from the plan. Task #418: a product Ozon created in the last 36 h that the job's follow-up entered or repriced, but whose range Ozon moved again, is a note (it is priced on the settled range the next run); one missing two checks in a row is a problem.",
    "run": "python health_price_verify_check.py",
    "timeout_s": 60
   },

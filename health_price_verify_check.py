@@ -8,6 +8,9 @@ Reads the newest line of price_verify_history.jsonl (no Ozon call, no writes; --
 when there is no line for today, or its `problems` > 0 (the types are named; the offers are in
 price_verify_<date>.json). The offers the job does not price (no cost, cost too old, ...) are listed as a note
 with their reasons. Last line `Price verify OK` or `Price verify: N problem(s)`; exit 1 on a problem.
+Task #418: products created in the last 36 h that the price job's follow-up entered or repriced, but whose
+campaign range Ozon moved again (`campaign_pending_new`, not counted in `problems`), are a note; one still
+missing in the next day's check is a campaign_missing problem there.
 """
 import argparse
 import json
@@ -48,6 +51,9 @@ def check(rec, day):
     if rec.get("not_priced"):
         notes.append(f"not priced by the job: {rec['not_priced']:,} - "
                      + ", ".join(f"{n:,} {why}" for why, n in (rec.get("not_priced_reasons") or {}).items()))
+    if rec.get("campaign_pending_new"):
+        notes.append(f"{rec['campaign_pending_new']:,} new product(s) created in the last 36 h waiting for Ozon's "
+                     f"campaign range (the follow-up handled them; missing two runs in a row is a problem)")
     problems = [f"{rec.get('problem_' + t, 0):,} offer(s): {t.replace('_', ' ')}" for t in TYPES
                 if rec.get("problem_" + t)]
     if rec.get("problems") and not problems:

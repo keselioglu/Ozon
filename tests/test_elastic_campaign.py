@@ -287,7 +287,7 @@ def test_followup_in_range_is_entered_again(env, monkeypatch, capsys):
     row = _plan_file(tmp_path)["offers"]["MS-A-1"]
     assert (row["price"], row["kind"], row["campaign"]) == (25.0, "deep", True)
     assert row["campaign_followup"] == {"result": "re_entered", "price_before": 25.0, "deep": 25.0,
-                                        "shallow": 30.0}
+                                        "shallow": 30.0, "created_at": None}     # task #418: not in Ozon's answer
     out = capsys.readouterr().out
     assert ("Campaign follow-up (campaign re-read after the push): 1 planned product(s) not in the campaign - "
             "re-entered 1, repriced to Ozon's new range 0, rule gives no campaign price now 0, no longer offered "
@@ -335,7 +335,7 @@ def test_followup_rule_gives_none_pushes_the_ladder_price(env, monkeypatch):
     row = _plan_file(tmp_path)["offers"]["MS-A-1"]
     assert (row["price"], row["old_price"], row["kind"], row["campaign"]) == (40.0, 40.0, "none", None)
     assert row["campaign_followup"] == {"result": "no_campaign_price", "price_before": 25.0, "deep": 15.0,
-                                        "shallow": 20.0}
+                                        "shallow": 20.0, "created_at": None}
 
 
 def test_followup_not_offered_any_more_pushes_the_ladder_price(env, monkeypatch):
@@ -346,7 +346,7 @@ def test_followup_not_offered_any_more_pushes_the_ladder_price(env, monkeypatch)
     row = _plan_file(tmp_path)["offers"]["MS-A-1"]
     assert (row["price"], row["kind"], row["campaign"]) == (40.0, "not_eligible", None)
     assert row["campaign_followup"] == {"result": "not_offered", "price_before": 25.0, "deep": None,
-                                        "shallow": None}
+                                        "shallow": None, "created_at": None}
 
 
 def test_followup_refused_price_keeps_the_first_price(env, monkeypatch, capsys):
@@ -592,3 +592,223 @@ def test_verify_followup_text_cases():
     assert pv.followup_text({"result": "not_offered", "price_before": 25.0, "deep": None, "shallow": None},
                             40.0) == ("after the push: no longer offered, ladder price 25.00 -> 40.00, "
                                       "not in the campaign's lists")
+
+
+# --- task #418: products created that night, whose range Ozon moves again after the follow-up's price -----
+# 2026-12-17: the follow-up repriced 196 products to Ozon's shallow price; 43 of them, created that night, were
+# above Ozon's range again at the 07:43 check (Ozon worked it out again from the new price). The next run
+# fixes them (12-16's 59 were all in on 12-17), so they wait for one run; missing two checks in a row = problem.
+
+def _followup_one():
+    """Inputs of a direct campaign_followup call: MS-1-1 out of the campaign, range moved (repriced 25 -> 22)."""
+    offers = {"MS-1-1": {"price": 25.0, "old_price": 40.0, "min_price": 20.84, "kind": "deep",
+                         "product_id": 1, "campaign": True}}
+    plan = {"M&S": {"cres": {"sent": 1}, "camp_inputs": {
+        "MS-1-1": {"ladder": 40.0, "cost_usd": 10.0, "limit": 20.84, "first_price": 40.0}}}}
+    recs = {1: {"enrolled": False, "deep": 18.0, "shallow": 22.0}}
+    return offers, [], plan, recs
+
+
+def test_followup_stores_created_at_from_the_reader(monkeypatch):
+    def fake_call(ep, body=None):
+        if ep == "/v1/product/import/prices":
+            return {"result": [{"offer_id": u["offer_id"], "updated": True, "errors": []} for u in body["prices"]]}
+        return {"active_product_ids": [1], "deactivated_product_ids": [], "rejected": [], "warnings": []}
+    monkeypatch.setattr(dpu, "call", fake_call)
+    offers, lines, plan, recs = _followup_one()
+    reads = []
+    fu = dpu.campaign_followup({"id": 7}, plan, ["M&S"], offers, reader=lambda cid: recs, sleep=lambda s: None,
+                               log=lines.append, created_reader=lambda ids: reads.append(list(ids)) or {
+                                   "MS-1-1": "2026-12-17T01:12:00Z"})
+    assert reads == [["MS-1-1"]] and fu["M&S"]["repriced"] == 1
+    assert offers["MS-1-1"]["campaign_followup"] == {"result": "repriced", "price_before": 25.0, "deep": 18.0,
+                                                     "shallow": 22.0, "created_at": "2026-12-17T01:12:00Z"}
+    # without a reader: the note is exactly as before (no created_at key)
+    offers, lines, plan, recs = _followup_one()
+    dpu.campaign_followup({"id": 7}, plan, ["M&S"], offers, reader=lambda cid: recs, sleep=lambda s: None,
+                          log=lines.append)
+    assert "created_at" not in offers["MS-1-1"]["campaign_followup"]
+
+
+def test_followup_created_reader_error_is_one_line(monkeypatch):
+    monkeypatch.setattr(dpu, "call", lambda ep, body=None: (
+        {"result": [{"offer_id": u["offer_id"], "updated": True, "errors": []} for u in body["prices"]]}
+        if ep == "/v1/product/import/prices" else
+        {"active_product_ids": [1], "deactivated_product_ids": [], "rejected": [], "warnings": []}))
+    offers, lines, plan, recs = _followup_one()
+
+    def boom(ids):
+        raise RuntimeError("HTTP 500\nboom")
+    fu = dpu.campaign_followup({"id": 7}, plan, ["M&S"], offers, reader=lambda cid: recs, sleep=lambda s: None,
+                               log=lines.append, created_reader=boom)
+    assert fu["M&S"]["repriced"] == 1 and offers["MS-1-1"]["price"] == 22.0
+    assert offers["MS-1-1"]["campaign_followup"]["created_at"] is None
+    bad = [ln for ln in lines if "creation dates" in ln]
+    assert bad == ["Campaign follow-up: could not read creation dates (RuntimeError: HTTP 500 boom) - "
+                   "price_verify.py treats these products as not new"]
+
+
+def test_price_job_passes_the_created_reader(env, monkeypatch):
+    """main() reads the handled offers' created_at with fetch_created_dates (the env's fake)."""
+    tmp_path, state, _ = env
+    state["created"]["MS-A-1"] = "2026-12-17T02:00:00Z"
+    _with_campaign(monkeypatch, state, IN_AT_25, after={11: {"enrolled": False, "deep": 18.0, "shallow": 22.0}})
+    assert _run(monkeypatch, "--apply") == 0
+    assert ["MS-A-1"] in state["created_reads"]
+    assert _plan_file(tmp_path)["offers"]["MS-A-1"]["campaign_followup"]["created_at"] == "2026-12-17T02:00:00Z"
+
+
+def _now():
+    from datetime import datetime, timezone
+    return datetime(2026, 12, 17, 4, 43, tzinfo=timezone.utc)        # 07:43 Istanbul
+
+
+def _pending_plan(created, result="repriced"):
+    plan = _plan()
+    plan["offers"]["A"].update(price=22.0, kind="shallow", campaign_followup={
+        "result": result, "price_before": 25.0, "deep": 18.0, "shallow": 22.0, "created_at": created})
+    return plan
+
+
+A22 = {"price": 22.0, "old_price": 40.0, "min_price": 20.83, "product_id": 1}
+
+
+def test_verify_new_followed_up_product_waits_for_ozon():
+    probs, info = pv.compare(_pending_plan("2026-12-17T00:43:00Z"), _oz(A=A22), {}, now=_now())
+    assert "A" not in probs["campaign_missing"] and set(info["pending_new"]) == {"A"}
+    assert info["pending_new"]["A"].startswith("product 1 not in the campaign (price 22.00); after the push: "
+                                               "repriced 25.00 -> 22.00, Ozon range deep 18.00 / shallow 22.00; "
+                                               "created 2026-12-17 ")
+    assert info["pending_new"]["A"].endswith(" - Ozon still works its range out from each new price; the next "
+                                             "price run prices it on the settled range")
+    assert set(probs) == set(pv.PROBLEMS)
+    _, info = pv.compare(_pending_plan("2026-12-17T00:43:00Z", "re_entered"), _oz(A=A22), {}, now=_now())
+    assert set(info["pending_new"]) == {"A"}
+
+
+@pytest.mark.parametrize("created, result, earlier", [
+    ("2026-12-15T12:43:00Z", "repriced", ()),            # 40 h before the check: not new
+    ("2026-12-17T05:00:00Z", "repriced", ()),            # after the check (clock oddity): not new
+    (None, "repriced", ()),                              # no created_at (old code, failed read)
+    ("2026-12-17 03:00", "repriced", ()),                # no time zone: not trusted
+    ("2026-12-17T00:43:00Z", "no_campaign_price", ()),   # the follow-up did not enter it
+    ("2026-12-17T00:43:00Z", "refused", ()),
+    ("2026-12-17T00:43:00Z", "repriced", ("A",)),        # missing yesterday too: a problem
+])
+def test_verify_other_missing_products_stay_problems(created, result, earlier):
+    probs, info = pv.compare(_pending_plan(created, result), _oz(A=A22), {}, now=_now(),
+                             earlier_missing=frozenset(earlier))
+    assert "A" in probs["campaign_missing"] and not info["pending_new"]
+    assert "created" not in probs["campaign_missing"]["A"]
+
+
+def test_verify_without_followup_or_now_unchanged():
+    probs, info = pv.compare(_plan(), _oz(), {}, now=_now())
+    assert probs["campaign_missing"]["A"] == "product 1 not in the campaign (price 25.00)"
+    probs, info = pv.compare(_pending_plan("2026-12-17T00:43:00Z"), _oz(A=A22), {})     # no now: not new
+    assert "A" in probs["campaign_missing"] and info["pending_new"] == {}
+
+
+def test_verify_pending_product_entered_at_a_reread_counts_in_campaign():
+    reads = [(_oz(A=A22), {3: 20}), (_oz(A=A22), {1: 15, 3: 20})]
+    waits = []
+    plan = _pending_plan("2026-12-17T00:43:00Z")
+    del plan["offers"]["C"]["campaign_rejected"]
+    probs, info = pv.run(plan, lambda cid: reads.pop(0), wait_s=1, rechecks=3, sleep=waits.append,
+                         log=lambda *a: None, now=_now())
+    assert waits == [1] and info["pending_new"] == {} and not probs["campaign_missing"]
+    assert info["in_campaign"] == 2
+
+
+def test_verify_pending_product_still_out_after_rereads_stays_pending():
+    plan = _pending_plan("2026-12-17T00:43:00Z")
+    probs, info = pv.run(plan, lambda cid: (_oz(A=A22), {}), wait_s=1, rechecks=2, sleep=lambda s: None,
+                         log=lambda *a: None, now=_now())
+    assert set(info["pending_new"]) == {"A"} and not probs["campaign_missing"] and info["in_campaign"] == 0
+
+
+def _today_plan(offers):
+    return {"date": pv.date.today().isoformat(), "built_at": "x", "campaign": {"id": 7}, "offers": offers,
+            "not_priced": {}}
+
+
+def test_verify_main_reproduces_2026_12_17(tmp_path, monkeypatch, capsys):
+    """43 repriced products created 03:05-06:30 local, check minutes later, none missing yesterday -> exit 0."""
+    from datetime import datetime, timedelta
+    monkeypatch.chdir(tmp_path)
+    now = datetime.now().astimezone()
+    offers, oz = {}, {}
+    for i in range(43):
+        created = (now - timedelta(minutes=60 + 5 * i)).isoformat()
+        offers[f"MS-{i}-1"] = {"price": 22.0, "old_price": 40.0, "min_price": 20.83, "kind": "shallow",
+                               "product_id": 100 + i, "campaign": True, "campaign_followup": {
+                                   "result": "repriced", "price_before": 25.0, "deep": 18.0, "shallow": 22.0,
+                                   "created_at": created}}
+        oz[f"MS-{i}-1"] = {"price": 22.0, "old_price": 40.0, "min_price": 20.83, "product_id": 100 + i}
+    offers["MS-OLD-1"] = {"price": 30.0, "old_price": 40.0, "min_price": 20.83, "kind": "shallow",
+                          "product_id": 999, "campaign": True}
+    oz["MS-OLD-1"] = {"price": 30.0, "old_price": 40.0, "min_price": 20.83, "product_id": 999}
+    (tmp_path / "price_plan.json").write_text(json.dumps(_today_plan(offers)), encoding="utf-8")
+    monkeypatch.setattr(pv, "read_ozon", lambda cid: (oz, {999: 55}))
+    assert pv.main(["--no-wait"]) == 0
+    out = capsys.readouterr().out
+    assert ("Waiting for Ozon (not a problem today): 43 new product(s) created in the last 36 h, entered or "
+            "repriced by the follow-up, whose range Ozon moved again - the next run handles them; missing again "
+            "tomorrow = a problem:") in out
+    assert ("Price check OK: all 44 priced offer(s) on Ozon as sent, 1 of 44 in the campaign, 43 new product(s) "
+            "waiting for Ozon's range (next run), no forgotten offer") in out
+    today = pv.date.today().isoformat()
+    rec = json.loads((tmp_path / "price_verify_history.jsonl").read_text(encoding="utf-8"))
+    assert rec["problems"] == 0 and rec["problem_campaign_missing"] == 0 and rec["campaign_pending_new"] == 43
+    for k in ("date", "at", "priced", "checked", "gone", "campaign_planned", "campaign_in", "kinds", "not_priced",
+              "not_priced_reasons", "problem_price", "problem_forgotten"):
+        assert k in rec, k
+    detail = json.loads((tmp_path / f"price_verify_{today}.json").read_text(encoding="utf-8"))
+    assert len(detail["campaign_pending_new"]) == 43 and detail["problems"]["campaign_missing"] == {}
+    lines, notes, problems = hv.check(hv.newest(str(tmp_path / "price_verify_history.jsonl"), today), today)
+    assert not problems
+    assert notes == ["43 new product(s) created in the last 36 h waiting for Ozon's campaign range (the follow-up "
+                     "handled them; missing two runs in a row is a problem)"]
+    assert hv.main(["--history", str(tmp_path / "price_verify_history.jsonl"), "--date", today]) == 0
+
+
+def test_verify_main_missing_two_days_in_a_row_is_a_problem(tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timedelta
+    monkeypatch.chdir(tmp_path)
+    now = datetime.now().astimezone()
+    note = {"result": "repriced", "price_before": 25.0, "deep": 18.0, "shallow": 22.0,
+            "created_at": (now - timedelta(hours=2)).isoformat()}
+    offers = {o: {"price": 22.0, "old_price": 40.0, "min_price": 20.83, "kind": "shallow", "product_id": pid,
+                  "campaign": True, "campaign_followup": dict(note)} for o, pid in (("A", 1), ("B", 2), ("C", 3))}
+    oz = {o: {"price": 22.0, "old_price": 40.0, "min_price": 20.83, "product_id": pid}
+          for o, pid in (("A", 1), ("B", 2), ("C", 3))}
+    (tmp_path / "price_plan.json").write_text(json.dumps(_today_plan(offers)), encoding="utf-8")
+    yesterday = (pv.date.today() - timedelta(days=1)).isoformat()
+    (tmp_path / f"price_verify_{yesterday}.json").write_text(json.dumps({
+        "problems": {"campaign_missing": {"A": "x"}}, "campaign_pending_new": {"B": "y"}}), encoding="utf-8")
+    monkeypatch.setattr(pv, "read_ozon", lambda cid: (oz, {}))
+    assert pv.main(["--no-wait"]) == 1
+    rec = json.loads((tmp_path / "price_verify_history.jsonl").read_text(encoding="utf-8"))
+    assert rec["problems"] == 2 and rec["problem_campaign_missing"] == 2 and rec["campaign_pending_new"] == 1
+    out = capsys.readouterr().out
+    assert "PROBLEM: 2 planned in the campaign but not in it:" in out
+
+
+def test_earlier_missing_ids_unreadable_file_is_empty(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert pv.earlier_missing_ids("2026-12-16") == frozenset()
+    (tmp_path / "price_verify_2026-12-16.json").write_text("{not json", encoding="utf-8")
+    assert pv.earlier_missing_ids("2026-12-16") == frozenset()
+
+
+def test_health_check_pending_only_passes_with_a_note(tmp_path):
+    p = tmp_path / "h.jsonl"
+    p.write_text(json.dumps({"date": "2026-12-18", "at": "2026-12-18T07:40:00", "problems": 0,
+                             "problem_campaign_missing": 0, "campaign_pending_new": 43}) + "\n", encoding="utf-8")
+    lines, notes, problems = hv.check(hv.newest(str(p), "2026-12-18"), "2026-12-18")
+    assert not problems and any(n.startswith("43 new product(s) created in the last 36 h") for n in notes)
+    assert hv.main(["--history", str(p), "--date", "2026-12-18"]) == 0
+    # problems > 0 still fails, pending or not
+    p.write_text(json.dumps({"date": "2026-12-18", "at": "2026-12-18T07:40:00", "problems": 2,
+                             "problem_campaign_missing": 2, "campaign_pending_new": 5}) + "\n", encoding="utf-8")
+    assert hv.main(["--history", str(p), "--date", "2026-12-18"]) == 1
