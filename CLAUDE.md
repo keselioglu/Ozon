@@ -950,10 +950,13 @@ What the Ozon checks cover:
   (types named; the offers are in `price_verify_<date>.json`); the offers the job doesn't price are a note with
   their reasons, and so are `campaign_pending_new` (task #418: new products the follow-up handled whose range
   Ozon moved again; one still missing the next day is a problem). See "Elastic Boosting campaign price" under "Daily price job".
-- `price-management` (owner 2026-12-15, not pre_merge: live data): `health_price_management_check.py` (read-only,
-  no Ozon call; `--file PATH`) fails when `price_management.json` is missing / unreadable, older than 26 h, misses
-  a row of `price_management.ROWS`, counts 0 ladder offers, or the tab's helpers (`price_mgmt_cells`,
-  `price_mgmt_asof`, `price_mgmt_campaign_cells`, `price_mgmt_campaign_note`) raise. Campaign summary (owner
+- `price-management` (owner 2026-12-15, task #423, not pre_merge: live data): `health_price_management_check.py`
+  (read-only, no Ozon call; `--file PATH`) fails when `price_management.json` is missing / unreadable, older than
+  26 h, misses a row of `price_management.ROWS` (an older layout), a group row (ladder price, Elastic Boosting
+  price, other campaigns' limit) isn't the sum of its parts for a brand, ladder + Elastic + not priced isn't a
+  brand's live offers (M&S, H&M), the ladder and Elastic groups price 0 offers, or the tab's helpers
+  (`price_mgmt_cells`, `price_mgmt_row_tag`, `price_mgmt_asof`, `price_mgmt_needs_refresh`, `price_mgmt_summary`,
+  `price_mgmt_plan_note`, `price_mgmt_campaign_cells`, `price_mgmt_campaign_note`) raise. Campaign summary (owner
   2026-12-16): fails when the file has no `campaign_rows`, or (with an Elastic Boosting summary) a
   `CAMPAIGN_ROWS` row is missing, a group's parts don't add up to it, the boost group differs from "in", or in +
   not in differs from a brand's live offers; no Elastic Boosting campaign on Ozon is a note. Prints the tables,
@@ -1304,21 +1307,37 @@ tkinter window with five tabs (the fifth, **Price Management**, is described bel
   override) and a collapsed **Daily plan allocations (offers)** section
   with the old per-category offer-allocation table and Spread evenly / By
   pool size.
-- **Price Management** (owner 2026-12-15, `PriceManagementTab`, last tab): one table, Price step | M&S | H&M |
-  Other, offers live on Ozon (one per size): "Step 1: 4x, on Elastic 2.4x (0-7 days unsold)", "Step 2: 3x, on
-  Elastic 2.3x", "Step 3: 2.7x, on Elastic 2.2x", "Step 4: 2.5x, on Elastic 2.2x" = ladder stages 0-3 from
-  `price_ladder_state.json` (owner 2026-12-17; a step's row counts its offers with or without Elastic Boosting;
-  Other is never on the ladder: "-"),
-  then On sale at campaign price (between limit and 2.7x) / at limit price / below limit price (no "above 2.7x"
-  row: the owner removed it 2026-12-15; that count stays in the file as `campaign_above_2_7x`):
-  each live offer in an active campaign once, by its LOWEST `action_price` vs. its Ozon `min_price` (within $0.01
-  = at; 2.7x = 2.7 x cost = min_price x 0.48 x 2.7, inclusive; owner 2026-12-15 "between limit and 2.7x"; an
-  offer with no min_price is only counted in the summary as `campaign_no_limit`; below-limit rows with any count
-  are highlighted red). Data `price_management.json` (gitignored) from `price_management.py`
-  (read-only: `/v5/product/info/prices`, GET `/v1/actions`, `/v1/actions/products`; an Ozon failure is one
-  line `Price management not refreshed: ...`, exit 1, no traceback), run by the tab's Refresh (worker thread,
-  `COMMANDS["price_management"]`, 15 min timeout), once on open when the file is missing or older than 26 h,
-  and as step 5 of `run_price_update.bat` after the 05:00 push (its result never changes the job's exit code).
+- **Price Management** (owner 2026-12-15, `PriceManagementTab`, last tab; redesigned for the rule of 2026-12-17,
+  task #423). At the top a "Price rule" box with `PRICE_RULE_NOTE` (the Daily tasks price card's text). Then
+  **Prices today** (rule of 2026-12-17): Price | M&S | H&M | Other, offers live on Ozon (one per size), bold group
+  rows with the sum of their indented parts (`price_management.ROWS`, (key, label, level), 17 rows; `ROW_GROUPS`):
+  **Ladder price (not on Elastic Boosting)**: Step 1 4x (0-7 unsold days) / Step 2 3x (after 7) / Step 3 2.7x
+  (after 12) / Step 4 2.5x (after 17, stays) = `stage_0..3`; **Elastic Boosting price**: A 2.4x (first 7 unsold
+  days) / A 2.3x (after 7) / A 2.2x (after 14) (`el_step_24/23/22`), B Ozon's 55% price (`el_deep`), C 2.2x cost
+  when Ozon's 55% price is lower (`el_floor`, entered or not), its ladder price (`el_own`); **Not priced by today's
+  price job** (`not_priced`); **Other campaigns: limit price (cost / 0.48)**: at / above / below the limit
+  (`campaign_at_limit` / `campaign_above_limit` / `campaign_below_limit`). Each live M&S / H&M offer is in exactly
+  one of ladder / Elastic / not priced, by `price_plan.json` (what the 05:00 job pushed: kind step -> the step row
+  by its stage, 2+ -> 2.2x; deep / floor / own; any other kind (not_eligible, an older plan's shallow / none) -> the
+  ladder step of the plan row's stage, else the ladder entry's, else 0; not in the plan's offers -> not priced).
+  Without a plan the ladder entry's `on_elastic` picks the Elastic step rows or the ladder rows (no entry: not
+  priced). Other is never priced by the job: "-" in those three groups. The limit rows count every brand but only
+  campaigns OTHER than Elastic Boosting (the rule: other campaigns sit at the limit): each offer once, by its
+  LOWEST `action_price` there vs. its Ozon `min_price`, within $0.01 = at (`limit_class`); no min_price ->
+  `campaign_no_limit` (summary only); below-limit counts red, above-limit counts amber. The day numbers and
+  multiples in the labels follow `daily_price_update` / `elastic_campaign` (a test checks them). The 2.7x campaign
+  band of 2026-12-15 is gone. Summary line: live offers per brand · priced by the ladder · on an Elastic Boosting
+  price · not priced · in another campaign (+ "N with no limit on Ozon"); a line names the price plan's date
+  (`plan_date`, warning when not today). File keys: `built_at, rows, live, on_ladder` (M&S / H&M offers in the
+  ladder or Elastic groups), `in_campaign` (any active campaign, Elastic included), `in_other_campaign`,
+  `campaign_no_limit, plan_date`, plus `campaigns`, `campaign_rows`, `elastic`. The whole body scrolls (the
+  Overview's canvas pattern, scrollbar only when needed), so both tables show every row down to 980x640.
+  An older-layout `price_management.json` still draws and is refreshed once on open
+  (`price_mgmt_needs_refresh`: missing, older than 26 h, or row keys other than `ROWS`). Data from
+  `price_management.py` (read-only: `/v5/product/info/prices`, GET `/v1/actions`, `/v1/actions/products`; an Ozon
+  failure is one line `Price management not refreshed: ...`, exit 1, no traceback), run by the tab's Refresh
+  (worker thread, `COMMANDS["price_management"]`, 15 min timeout), once on open as above, and as step 5 of
+  `run_price_update.bat` after the 05:00 push (its result never changes the job's exit code).
   `python price_management.py --print` prints the saved tables. Check `price-management`.
   **Campaigns** table under it (owner 2026-12-16: "put a summary to pricemanagement tab for elastic search and
   other campaigns"; `campaign_rows` in the file, `price_management.CAMPAIGN_ROWS`, bold group rows with their

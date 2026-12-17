@@ -167,7 +167,7 @@
   {
    "id": "price-management",
    "name": "Price Management tab shows today's ladder and campaign counts",
-   "why": "Owner 2026-12-15: the Price Management tab is how the owner sees how many offers sit at each price step (4x / 3x / 2.7x / 2.5x, on Elastic Boosting 2.4x / 2.3x / 2.2x, rule of 2026-12-17) and how many are in campaigns at, above or below their limit. Fails when price_management.json (refreshed by the 05:00 price job and the tab's Refresh) is missing, older than 26 h, misses a row or counts no ladder offer.",
+   "why": "Owner 2026-12-15 (rule of 2026-12-17, task #423): the Price Management tab is how the owner sees how the 05:00 job priced every offer: on the ladder (4x / 3x / 2.7x / 2.5x), on an Elastic Boosting price (2.4x / 2.3x / 2.2x, Ozon's 55% price, 2.2x floor) or not priced, and how many offers other campaigns hold at, above or below the limit (cost / 0.48). Fails when price_management.json (refreshed by the 05:00 price job and the tab's Refresh) is missing, older than 26 h, misses a row, a group doesn't add up to its parts, ladder + Elastic + not priced isn't the live offers of M&S / H&M, or no offer is priced.",
    "run": "python health_price_management_check.py",
    "timeout_s": 60
   },

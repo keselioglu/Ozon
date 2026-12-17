@@ -1,32 +1,42 @@
 """
-Price Management data for the Ozon Sales app's "Price Management" tab (owner 2026-12-15).
+Price Management data for the Ozon Sales app's "Price Management" tab (owner 2026-12-15; redesigned for the
+price rule of 2026-12-17, task #423).
 
-One table: how many live offers sit on each step of the markdown ladder (daily_price_update.py)
-and how many are in an Ozon campaign at a price above / at / below their limit, per brand
-(M&S, H&M, Other):
+First table, "Prices today": how today's 05:00 price job priced each live offer, per brand (M&S, H&M, Other).
+Group rows (level 0) hold the sum of their parts (level 1):
 
-    Price step                                    M&S    H&M    Other
-    Step 1: 4x, on Elastic 2.4x (0-7 days unsold) ...    ...    -      ladder stage 0
-    Step 2: 3x, on Elastic 2.3x                   ...    ...    -      ladder stage 1
-    Step 3: 2.7x, on Elastic 2.2x                 ...    ...    -      ladder stage 2
-    Step 4: 2.5x, on Elastic 2.2x                 ...    ...    -      ladder stage 3
-    On sale at campaign price (limit to 2.7x)     ...    ...    ...    min_price < lowest action_price <= 2.7 x cost
-    (an offer whose lowest campaign price is above 2.7 x cost is in no row: owner 2026-12-15 removed that row;
-     the summary's in_campaign still counts it, campaign_above_2_7x keeps the number)
-    On sale at limit price                        ...    ...    ...    lowest action_price = min_price
-    On sale below limit price                     ...    ...    ...    lowest action_price < min_price
+    Price                                                     M&S    H&M    Other
+    Ladder price (not on Elastic Boosting)                    ...    ...    -
+        Step 1: 4x cost (0-7 unsold days)                     ...    ...    -     plan kind not_eligible, stage 0
+        Step 2: 3x cost (after 7 unsold days)                 ...    ...    -     stage 1
+        Step 3: 2.7x cost (after 12 unsold days)              ...    ...    -     stage 2
+        Step 4: 2.5x cost (after 17 unsold days, stays)       ...    ...    -     stage 3
+    Elastic Boosting price                                    ...    ...    -
+        A: 2.4x cost (first 7 unsold days)                    ...    ...    -     plan kind step, stage 0
+        A: 2.3x cost (after 7 unsold days)                    ...    ...    -     step, stage 1
+        A: 2.2x cost (after 14 unsold days)                   ...    ...    -     step, stage 2+
+        B: Ozon's 55% price (between 2.2x and the step)       ...    ...    -     deep
+        C: 2.2x cost (Ozon's 55% price is lower)              ...    ...    -     floor (entered or not)
+        its ladder price (lower than the Elastic price)       ...    ...    -     own
+    Not priced by today's price job                           ...    ...    -     not in price_plan.json's offers
+    Other campaigns: limit price (cost / 0.48)                ...    ...    ...
+        at the limit price (the rule)                         ...    ...    ...   lowest action_price = min_price
+        above the limit price                                 ...    ...    ...   lowest action_price > min_price
+        below the limit price                                 ...    ...    ...   lowest action_price < min_price
 
-Days are calendar days in stock without an order at that step (owner 2026-12-17): 7 at step 1, 5 at step 2,
-5 at step 3 (daily_price_update.STEP_DAYS_BY_STAGE); on Elastic Boosting 7, 7, 5
-(ELASTIC_STEP_DAYS_BY_STAGE), so the day ranges assume no sale and no sold-out days. A step's row counts
-every offer at that step, with or without Elastic Boosting. "Other" (no M&S / H&M offer_id prefix) is never
-on the ladder: "-".
+The group of an offer comes from price_plan.json (what the price job pushed: "kind" and "stage"); any other
+kind (not_eligible, or an older plan's shallow / none) is a ladder price at the plan row's stage (else the
+ladder entry's, else 0). Without a plan the ladder entry decides: on_elastic true -> the Elastic step rows by
+stage, else the ladder rows; no ladder entry -> not priced. Days are calendar days in stock without an order
+(daily_price_update.STEP_DAYS_BY_STAGE 7 / 5 / 5, on Elastic Boosting ELASTIC_STEP_DAYS_BY_STAGE 7 / 7 / 5;
+multiples daily_price_update.LADDER x FIRST_MULTIPLIER and elastic_campaign.ELASTIC_STEPS / ELASTIC_FLOOR).
+"Other" (no M&S / H&M offer_id prefix) is never priced by the job: "-" in those three groups.
 
-Counts are offers (one per size), live = in Ozon's /v5/product/info/prices list (not archived).
-An offer in several campaigns counts once, by its LOWEST action_price (what the buyer pays).
-"Limit" = the offer's min_price on Ozon (cost / 0.48, sent every morning by the price job);
-"at" = within LIMIT_TOLERANCE_USD of it. Cost = min_price x 0.48, so 2.7x cost = min_price x 1.296.
+The limit rows count every brand, but only campaigns OTHER than Elastic Boosting (the rule: other campaigns
+sit at the limit). An offer in several of them counts once, by its LOWEST action_price. "Limit" = the offer's
+min_price on Ozon (cost / 0.48, sent every morning by the price job); "at" = within LIMIT_TOLERANCE_USD of it.
 An offer with no min_price on Ozon can't be placed: counted in "campaign_no_limit" (summary only).
+Counts are offers (one per size), live = in Ozon's /v5/product/info/prices list (not archived).
 
 Campaign summary (owner 2026-12-16: "put a summary to pricemanagement tab for elastic search and other
 campaigns"), a second table in the tab, same columns, saved as "campaign_rows" (CAMPAIGN_ROWS order, then
@@ -71,19 +81,39 @@ LADDER_FILE = os.path.join(HERE, "price_ladder_state.json")
 BRANDS = ("M&S", "H&M", "Other")
 LIMIT_TOLERANCE_USD = 0.01
 FLOOR_RATIO = 0.48      # min_price = cost / 0.48 (daily_price_update.FLOOR_RATIO)
-CAMPAIGN_TOP_MULTIPLE = 2.7   # owner 2026-12-15: "between limit and 2.7x" (x cost)
 MAX_AGE_HOURS = 26      # the app refreshes on open past this; the health check fails past it
 
-# key, label, ladder stage (None = campaign row)
+# key, label, level (0 = group with the sum of its parts, 1 = part); the rule of 2026-12-17 (task #423).
+# The day numbers and multiples follow daily_price_update / elastic_campaign (tests/test_price_management.py).
 ROWS = (
-    ("stage_0", "Step 1: 4x, on Elastic 2.4x (0-7 days unsold)", 0),
-    ("stage_1", "Step 2: 3x, on Elastic 2.3x (7-12 days; Elastic 7-14)", 1),
-    ("stage_2", "Step 3: 2.7x, on Elastic 2.2x (12-17 days; Elastic 14+)", 2),
-    ("stage_3", "Step 4: 2.5x, on Elastic 2.2x (17+ days unsold)", 3),
-    ("campaign_limit_to_2_7x", "On sale at campaign price (between limit and 2.7x)", None),
-    ("campaign_at_limit", "On sale at limit price", None),
-    ("campaign_below_limit", "On sale below limit price", None),
+    ("ladder", "Ladder price (not on Elastic Boosting)", 0),
+    ("stage_0", "Step 1: 4x cost (0-7 unsold days)", 1),
+    ("stage_1", "Step 2: 3x cost (after 7 unsold days)", 1),
+    ("stage_2", "Step 3: 2.7x cost (after 12 unsold days)", 1),
+    ("stage_3", "Step 4: 2.5x cost (after 17 unsold days, stays)", 1),
+    ("elastic", "Elastic Boosting price", 0),
+    ("el_step_24", "A: 2.4x cost (first 7 unsold days)", 1),
+    ("el_step_23", "A: 2.3x cost (after 7 unsold days)", 1),
+    ("el_step_22", "A: 2.2x cost (after 14 unsold days)", 1),
+    ("el_deep", "B: Ozon's 55% price (between 2.2x and the step)", 1),
+    ("el_floor", "C: 2.2x cost (Ozon's 55% price is lower)", 1),
+    ("el_own", "its ladder price (lower than the Elastic price)", 1),
+    ("not_priced", "Not priced by today's price job", 0),
+    ("limit", "Other campaigns: limit price (cost / 0.48)", 0),
+    ("campaign_at_limit", "at the limit price (the rule)", 1),
+    ("campaign_above_limit", "above the limit price", 1),
+    ("campaign_below_limit", "below the limit price", 1),
 )
+# group -> its parts (a group without parts holds its own count)
+ROW_GROUPS = {
+    "ladder": ("stage_0", "stage_1", "stage_2", "stage_3"),
+    "elastic": ("el_step_24", "el_step_23", "el_step_22", "el_deep", "el_floor", "el_own"),
+    "limit": ("campaign_at_limit", "campaign_above_limit", "campaign_below_limit"),
+}
+PRICED_GROUPS = ("ladder", "elastic", "not_priced")     # M&S / H&M only: every live offer in exactly one
+LADDER_STAGE_ROWS = ("stage_0", "stage_1", "stage_2", "stage_3")
+ELASTIC_STEP_ROWS = ("el_step_24", "el_step_23", "el_step_22")   # ladder stage 0, 1, 2+
+ELASTIC_KIND_ROW = {"deep": "el_deep", "floor": "el_floor", "own": "el_own"}
 LADDER_BRANDS = ("M&S", "H&M")
 PLAN_FILE = os.path.join(HERE, "price_plan.json")    # daily_price_update.PLAN_FILE: what the price job pushed
 
@@ -135,8 +165,8 @@ def _num(v):
     return f if f > 0 else None
 
 
-def campaign_class(action_price, min_price, tol=LIMIT_TOLERANCE_USD):
-    """'campaign_limit_to_2_7x' / 'campaign_above_2_7x' / 'campaign_at_limit' / 'campaign_below_limit',
+def limit_class(action_price, min_price, tol=LIMIT_TOLERANCE_USD):
+    """'campaign_at_limit' / 'campaign_above_limit' / 'campaign_below_limit' (within tol USD of min_price = at),
     'campaign_no_limit' (no min_price on Ozon), or None without a usable action price. Pure."""
     a = _num(action_price)
     if a is None:
@@ -148,59 +178,93 @@ def campaign_class(action_price, min_price, tol=LIMIT_TOLERANCE_USD):
         return "campaign_below_limit"
     if a <= m + tol:
         return "campaign_at_limit"
-    top = m * FLOOR_RATIO * CAMPAIGN_TOP_MULTIPLE      # 2.7 x cost
-    return "campaign_limit_to_2_7x" if a <= top + tol else "campaign_above_2_7x"
+    return "campaign_above_limit"
 
 
-def build(live, ladder, enrolled, now=None):
+def _stage(*sources):
+    """The first int stage among the given dicts' "stage", clamped to 0..3; 0 when none has one. Pure."""
+    for s in sources:
+        if not isinstance(s, dict) or s.get("stage") is None:
+            continue
+        try:
+            return min(max(int(s.get("stage")), 0), len(LADDER_STAGE_ROWS) - 1)
+        except (TypeError, ValueError):
+            continue
+    return 0
+
+
+def price_row(plan_offers, pl, entry):
+    """The "Prices today" row of one M&S / H&M offer. Pure.
+    plan_offers: price_plan.json's offers (None = no plan); pl: the offer's plan row (None = not in the plan);
+    entry: its price_ladder_state.json entry (or None)."""
+    entry = entry if isinstance(entry, dict) else None
+    if plan_offers is None:                                   # no plan: the ladder entry decides
+        if entry is None:
+            return "not_priced"
+        stage = _stage(entry)
+        if entry.get("on_elastic"):
+            return ELASTIC_STEP_ROWS[min(stage, len(ELASTIC_STEP_ROWS) - 1)]
+        return LADDER_STAGE_ROWS[stage]
+    if not isinstance(pl, dict):
+        return "not_priced"
+    kind = pl.get("kind")
+    if kind == "step":
+        return ELASTIC_STEP_ROWS[min(_stage(pl, entry), len(ELASTIC_STEP_ROWS) - 1)]
+    if kind in ELASTIC_KIND_ROW:
+        return ELASTIC_KIND_ROW[kind]
+    return LADDER_STAGE_ROWS[_stage(pl, entry)]              # not_eligible, or an older plan's shallow / none
+
+
+def build(live, ladder, enrolled, now=None, plan=None, elastic_enrolled=None):
     """The saved document. Pure.
     live: offer_id -> {"product_id", "min_price"} for every live offer.
-    ladder: price_ladder_state.json (offer_id -> entry with "stage").
-    enrolled: product_id -> lowest action_price over the active campaigns."""
+    ladder: price_ladder_state.json (offer_id -> entry with "stage", "on_elastic").
+    enrolled: product_id -> lowest action_price over the active campaigns other than Elastic Boosting.
+    plan: price_plan.json (offers with "kind" / "stage") or None.
+    elastic_enrolled: product_ids in Elastic Boosting (only for the summary's in_campaign)."""
     counts = {k: {b: 0 for b in BRANDS} for k, _, _ in ROWS}
-    on_ladder = 0
-    in_campaign = 0
-    no_limit = 0
-    above_top = 0
+    ladder = ladder if isinstance(ladder, dict) else {}
+    plan_offers = None
+    if isinstance(plan, dict):
+        plan_offers = plan.get("offers") if isinstance(plan.get("offers"), dict) else {}
+    elastic_enrolled = set(elastic_enrolled or ())
+    on_ladder = in_campaign = in_other = no_limit = 0
     for oid, info in live.items():
         b = brand_of(oid)
-        e = ladder.get(oid)
-        if isinstance(e, dict) and b in LADDER_BRANDS:
-            try:
-                stage = int(e.get("stage", 0))
-            except (TypeError, ValueError):
-                stage = None
-            if stage in (0, 1, 2, 3):
-                counts[f"stage_{stage}"][b] += 1
+        if b in LADDER_BRANDS:
+            key = price_row(plan_offers, (plan_offers or {}).get(oid), ladder.get(oid))
+            counts[key][b] += 1
+            if key != "not_priced":
                 on_ladder += 1
         pid = info.get("product_id")
         if pid in enrolled:
-            cls = campaign_class(enrolled[pid], info.get("min_price"))
+            in_other += 1
+            cls = limit_class(enrolled[pid], info.get("min_price"))
             if cls == "campaign_no_limit":
                 no_limit += 1
-                in_campaign += 1
-            elif cls == "campaign_above_2_7x":
-                above_top += 1
-                in_campaign += 1
             elif cls:
                 counts[cls][b] += 1
-                in_campaign += 1
+        if pid in enrolled or pid in elastic_enrolled:
+            in_campaign += 1
+    for group, parts in ROW_GROUPS.items():
+        counts[group] = {b: sum(counts[p][b] for p in parts) for b in BRANDS}
     rows = []
-    for key, label, stage in ROWS:
+    for key, label, level in ROWS:
         cells = dict(counts[key])
-        if stage is not None:
-            cells["Other"] = None       # never on the ladder
-        rows.append({"key": key, "label": label, **cells})
+        if key in PRICED_GROUPS or key in ROW_GROUPS["ladder"] or key in ROW_GROUPS["elastic"]:
+            cells["Other"] = None       # never priced by the price job
+        rows.append({"key": key, "label": label, "level": level, **cells})
     live_by_brand = {b: 0 for b in BRANDS}
     for oid in live:
         live_by_brand[brand_of(oid)] += 1
     return {"built_at": (now or datetime.now()).astimezone().isoformat(timespec="seconds"),
             "rows": rows, "live": live_by_brand, "on_ladder": on_ladder, "in_campaign": in_campaign,
-            "campaign_no_limit": no_limit, "campaign_above_2_7x": above_top}
+            "in_other_campaign": in_other, "campaign_no_limit": no_limit,
+            "plan_date": plan.get("date") if isinstance(plan, dict) else None}
 
 
 def lowest_action_prices(campaign_products):
-    """product_id -> lowest action_price over every campaign's enrolled products. Pure."""
+    """product_id -> lowest action_price over the given campaigns' enrolled products. Pure."""
     out = {}
     for p in campaign_products:
         pid, a = p.get("id"), _num(p.get("action_price"))
@@ -317,9 +381,10 @@ def read_plan(path=PLAN_FILE):
 
 
 def read_ozon():
-    """(live, enrolled, campaigns, summary) from Ozon, read-only. summary = {"elastic": {id, title, quarantined}
-    or None, "camp": Elastic Boosting records, "others": other campaigns' product ids, "stock": units of the
-    live offers not in Elastic Boosting}."""
+    """(live, enrolled, campaigns, summary) from Ozon, read-only. enrolled = product_id -> lowest action_price
+    over the active campaigns OTHER than Elastic Boosting (the limit rows). summary = {"elastic": {id, title,
+    quarantined} or None, "camp": Elastic Boosting records, "others": other campaigns' product ids, "stock":
+    units of the live offers not in Elastic Boosting}."""
     import elastic_campaign as ec
     from check_auto_added_campaign_products import list_enrolled_products
     from enroll_campaigns import list_active_campaigns, list_candidates
@@ -338,7 +403,7 @@ def read_ozon():
             rows = list_enrolled_products(c["id"])
             others.append({"id": c["id"], "title": c.get("title"), "enrolled": {p.get("id") for p in rows},
                            "candidates": {p.get("id") for p in list_candidates(c["id"])}})
-        products.extend(rows)
+            products.extend(rows)                        # the limit rows: campaigns other than Elastic Boosting
         campaigns.append({"id": c["id"], "title": c.get("title"), "enrolled": len(rows)})
     stock = {}
     if el:
@@ -369,10 +434,13 @@ def load(path=OUT_FILE):
 
 
 def table_text(doc):
-    w = max(len(label) for _, label, _ in ROWS) + 2
-    lines = [f"{'Price step':<{w}}" + "".join(f"{b:>9}" for b in BRANDS)]
-    for r in doc["rows"]:
-        lines.append(f"{r['label']:<{w}}" + "".join(
+    """The "Prices today" table as text: parts indented, '-' for None."""
+    rows = doc.get("rows") or []
+    labels = [("    " if r.get("level") else "") + str(r.get("label") or r.get("key") or "") for r in rows]
+    w = max([len(x) for x in labels] + [len("Price")]) + 2
+    lines = [f"{'Price':<{w}}" + "".join(f"{b:>9}" for b in BRANDS)]
+    for label, r in zip(labels, rows):
+        lines.append(f"{label:<{w}}" + "".join(
             f"{'-' if r.get(b) is None else format(r[b], ','):>9}" for b in BRANDS))
     return "\n".join(lines)
 
@@ -418,11 +486,13 @@ def main(argv=None):
         if not live:
             print("Ozon returned no live offers; price_management.json left unchanged.")
             return 1
-        doc = build(live, ladder, enrolled)
+        plan = read_plan()
+        camp = summary.get("camp") or {}
+        doc = build(live, ladder, enrolled, plan=plan,
+                    elastic_enrolled={pid for pid, r in camp.items() if (r or {}).get("enrolled")})
         doc["campaigns"] = campaigns
         el = summary.get("elastic")
-        plan = read_plan() if el else None
-        counts = elastic_counts(live, summary.get("camp") or {}, plan, summary.get("stock")) if el else None
+        counts = elastic_counts(live, camp, plan, summary.get("stock")) if el else None
         doc["campaign_rows"] = campaign_rows(counts, summary.get("others") or [], live)
         if el:
             doc["elastic"] = {**el, "plan_date": (plan or {}).get("date")}
@@ -431,8 +501,10 @@ def main(argv=None):
     if doc.get("campaign_rows"):
         print()
         print(campaign_table_text(doc))
-    print(f"Live {sum(doc['live'].values()):,} offers, on the ladder {doc['on_ladder']:,}, "
-          f"in a campaign {doc['in_campaign']:,}; built {doc['built_at']}")
+    print(f"Live {sum((doc.get('live') or {}).values()):,} offers, priced on the ladder or Elastic "
+          f"{doc.get('on_ladder', 0):,}, in a campaign {doc.get('in_campaign', 0):,} (another campaign than "
+          f"Elastic Boosting {doc.get('in_other_campaign', 0):,}); price plan of {doc.get('plan_date') or 'none'}; "
+          f"built {doc.get('built_at')}")
     return 0
 
 

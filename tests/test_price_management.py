@@ -18,16 +18,15 @@ def _live(**offers):
     return {oid: {"product_id": pid, "min_price": mn} for oid, (pid, mn) in offers.items()}
 
 
-def test_campaign_class_limit_2_7x_at_below():
-    # limit 50 -> cost 24 -> 2.7x cost = 64.80 (owner 2026-12-15: "between limit and 2.7x")
-    assert pm.campaign_class(60.0, 50.0) == "campaign_limit_to_2_7x"
-    assert pm.campaign_class(64.80, 50.0) == "campaign_limit_to_2_7x"   # 2.7x itself is in the row
-    assert pm.campaign_class(64.90, 50.0) == "campaign_above_2_7x"
-    assert pm.campaign_class(50.0, 50.0) == "campaign_at_limit"
-    assert pm.campaign_class(50.005, 50.0) == "campaign_at_limit"
-    assert pm.campaign_class(49.0, 50.0) == "campaign_below_limit"
-    assert pm.campaign_class(49.0, None) == "campaign_no_limit"
-    assert pm.campaign_class(0, 50.0) is None and pm.campaign_class(None, 50.0) is None
+def test_limit_class_at_above_below_within_a_cent():
+    assert pm.limit_class(50.0, 50.0) == "campaign_at_limit"
+    assert pm.limit_class(50.01, 50.0) == "campaign_at_limit"
+    assert pm.limit_class(49.99, 50.0) == "campaign_at_limit"
+    assert pm.limit_class(50.02, 50.0) == "campaign_above_limit"
+    assert pm.limit_class(200.0, 50.0) == "campaign_above_limit"     # no upper band any more
+    assert pm.limit_class(49.98, 50.0) == "campaign_below_limit"
+    assert pm.limit_class(49.0, None) == "campaign_no_limit"
+    assert pm.limit_class(0, 50.0) is None and pm.limit_class(None, 50.0) is None
 
 
 def test_lowest_action_price_wins_across_campaigns():
@@ -36,37 +35,111 @@ def test_lowest_action_price_wins_across_campaigns():
     assert got == {1: 55.0, 2: 40.5}
 
 
-def test_build_counts_steps_and_campaigns_per_brand():
-    live = _live(**{"MS-T1-S": (1, "50"), "MS-T1-M": (2, "50"), "HM-1234567001-S": (3, "40"),
-                    "1-HM-1234567002-M": (4, "40"), "OTHER-1": (5, "10")})
-    ladder = {"MS-T1-S": {"stage": 0}, "MS-T1-M": {"stage": 2}, "HM-1234567001-S": {"stage": 1},
-              "1-HM-1234567002-M": {"stage": 3}, "OTHER-1": {"stage": 0},     # Other is never on the ladder
-              "MS-GONE": {"stage": 0}}                                          # not live: not counted
-    enrolled = {1: 60.0, 2: 50.0, 3: 39.0, 5: 12.0, 4: 100.0}   # 4: limit 40 -> 2.7x cost 51.84
-    doc = pm.build(live, ladder, enrolled, now=datetime(2026, 12, 15, 12, 0))
+def _plan_inputs():
+    live = _live(**{"MS-A-S": (1, "50"), "MS-A-M": (2, "50"), "MS-B-S": (3, "50"), "MS-C-S": (4, "50"),
+                    "MS-D-S": (5, "50"), "MS-E-S": (6, "50"), "MS-NEW-S": (7, "50"),
+                    "HM-1234567001-S": (11, "40"), "HM-1234567002-S": (12, "40"), "1-HM-1234567003-M": (13, "40"),
+                    "HM-1234567004-S": (14, "40"), "HM-1234567005-S": (15, "40"),
+                    "OTHER-1": (21, "10"), "OTHER-2": (22, None)})
+    ladder = {"MS-A-S": {"stage": 0}, "MS-A-M": {"stage": 1}, "MS-B-S": {"stage": 3},
+              "HM-1234567005-S": {"stage": 2, "on_elastic": True}, "MS-GONE": {"stage": 0}}
+    plan = {"date": "2026-12-17", "offers": {
+        "MS-A-S": {"kind": "step", "stage": 0}, "MS-A-M": {"kind": "step", "stage": 1},
+        "MS-B-S": {"kind": "step", "stage": 3},                         # stage 3 on Elastic: still 2.2x
+        "MS-C-S": {"kind": "deep", "stage": 0}, "MS-D-S": {"kind": "floor", "stage": 2, "campaign": None},
+        "MS-E-S": {"kind": "own", "stage": 1},
+        "HM-1234567001-S": {"kind": "not_eligible", "stage": 0},
+        "HM-1234567002-S": {"kind": "not_eligible", "stage": 3},
+        "1-HM-1234567003-M": {"kind": "shallow", "stage": 1},            # a plan from before 2026-12-17
+        "HM-1234567005-S": {"kind": "not_eligible"},                     # stage from the ladder entry
+        "OTHER-1": {"kind": "not_eligible"}},
+        "not_priced": {"H&M cost too old": ["HM-1234567004-S"]}}
+    # other campaigns only (Elastic Boosting excluded by read_ozon): limit 50 / 40 / 10
+    enrolled = {1: 50.0, 2: 60.0, 11: 39.0, 21: 10.005, 22: 5.0}
+    return live, ladder, plan, enrolled
+
+
+def test_build_places_each_offer_by_the_plan():
+    live, ladder, plan, enrolled = _plan_inputs()
+    doc = pm.build(live, ladder, enrolled, now=datetime(2026, 12, 17, 12, 0), plan=plan,
+                   elastic_enrolled={1, 3, 4, 99})
     rows = {r["key"]: r for r in doc["rows"]}
     assert [r["key"] for r in doc["rows"]] == [k for k, _, _ in pm.ROWS]
-    assert rows["stage_0"]["M&S"] == 1 and rows["stage_2"]["M&S"] == 1
-    assert rows["stage_1"]["H&M"] == 1 and rows["stage_3"]["H&M"] == 1
-    assert rows["stage_0"]["Other"] is None
-    assert rows["campaign_limit_to_2_7x"]["label"] == "On sale at campaign price (between limit and 2.7x)"
-    assert {b: rows["campaign_limit_to_2_7x"][b] for b in pm.BRANDS} == {"M&S": 1, "H&M": 0, "Other": 1}
-    assert "campaign_above_2_7x" not in rows and doc["campaign_above_2_7x"] == 1   # owner 2026-12-15: no row
-    assert rows["campaign_at_limit"]["M&S"] == 1 and rows["campaign_below_limit"]["H&M"] == 1
-    assert doc["on_ladder"] == 4 and doc["in_campaign"] == 5 and doc["campaign_no_limit"] == 0
-    assert doc["live"] == {"M&S": 2, "H&M": 2, "Other": 1}
+    ms = {k: rows[k]["M&S"] for k in rows}
+    hm = {k: rows[k]["H&M"] for k in rows}
+    assert (ms["el_step_24"], ms["el_step_23"], ms["el_step_22"], ms["el_deep"], ms["el_floor"], ms["el_own"]) \
+        == (1, 1, 1, 1, 1, 1)
+    assert ms["elastic"] == 6 and ms["ladder"] == 0 and ms["not_priced"] == 1     # MS-NEW: not in the plan
+    assert (hm["stage_0"], hm["stage_1"], hm["stage_2"], hm["stage_3"]) == (1, 1, 1, 1)
+    assert hm["ladder"] == 4 and hm["elastic"] == 0 and hm["not_priced"] == 1
+    for b in pm.LADDER_BRANDS:                                   # exactly one group per live offer
+        assert sum(rows[g][b] for g in pm.PRICED_GROUPS) == doc["live"][b]
+        for g, parts in pm.ROW_GROUPS.items():
+            assert rows[g][b] == sum(rows[k][b] for k in parts)
+    for k in ("ladder", "stage_0", "stage_3", "elastic", "el_step_24", "el_own", "not_priced"):
+        assert rows[k]["Other"] is None
+    # limit rows: other campaigns only, every brand, within a cent
+    assert (rows["campaign_at_limit"]["M&S"], rows["campaign_above_limit"]["M&S"]) == (1, 1)
+    assert rows["campaign_below_limit"]["H&M"] == 1 and rows["campaign_at_limit"]["Other"] == 1
+    assert rows["limit"] == {"key": "limit", "label": rows["limit"]["label"], "level": 0,
+                             "M&S": 2, "H&M": 1, "Other": 1}
+    assert doc["campaign_no_limit"] == 1 and doc["in_other_campaign"] == 5
+    assert doc["in_campaign"] == 7                               # 5 others + Elastic-only 3 and 4
+    assert doc["on_ladder"] == 10 and doc["plan_date"] == "2026-12-17"
+    assert doc["live"] == {"M&S": 7, "H&M": 5, "Other": 2}
+    assert "campaign_above_2_7x" not in doc
 
 
-def test_labels_follow_the_7_5_5_ladder_and_elastic_steps():
+def test_build_without_a_plan_uses_on_elastic():
+    live, ladder, _, enrolled = _plan_inputs()
+    doc = pm.build(live, ladder, {}, now=datetime(2026, 12, 17), plan=None)
+    rows = {r["key"]: r for r in doc["rows"]}
+    assert (rows["stage_0"]["M&S"], rows["stage_1"]["M&S"], rows["stage_3"]["M&S"]) == (1, 1, 1)
+    assert rows["el_step_22"]["H&M"] == 1 and rows["elastic"]["H&M"] == 1      # on_elastic, stage 2
+    assert rows["not_priced"]["M&S"] == 4 and rows["not_priced"]["H&M"] == 4  # no ladder entry
+    assert doc["plan_date"] is None and rows["limit"]["M&S"] == 0
+    assert pm.price_row(None, None, {"stage": 3, "on_elastic": True}) == "el_step_22"
+    assert pm.price_row(None, None, {"stage": "x"}) == "stage_0"
+    assert pm.price_row({}, None, {"stage": 1}) == "not_priced"               # a plan without the offer
+
+
+def test_no_2_7x_campaign_limit_left():
+    import planner_ui as ui
+    src = open(pm.__file__, encoding="utf-8").read()
+    for bad in ("2_7x", "CAMPAIGN_TOP_MULTIPLE", "campaign_class", "1.296", "limit and 2.7", "limit to 2.7"):
+        assert bad not in src
+    texts = [ui.PRICE_MGMT_FOOTNOTE, ui.PRICE_MGMT_CAMPAIGN_FOOTNOTE] + [label for _, label, _ in pm.ROWS]
+    for t in texts:
+        assert "1.296" not in t and "limit and 2.7" not in t and "2.7 x cost" not in t
+    assert [label for k, label, _ in pm.ROWS if "2.7" in label] == ["Step 3: 2.7x cost (after 12 unsold days)"]
+
+
+def _x(v):
+    return f"{v:g}x"
+
+
+def test_labels_follow_the_price_job_constants():
     import daily_price_update as dpu   # set_margin_floor_prices stubbed above when missing
     import elastic_campaign as ec
-    assert dpu.STEP_DAYS_BY_STAGE == (7, 5, 5) and dpu.ELASTIC_STEP_DAYS_BY_STAGE == (7, 7, 5)
-    assert ec.ELASTIC_STEPS == (2.4, 2.3, 2.2) and dpu.LADDER[-1] * dpu.FIRST_MULTIPLIER == 2.5
-    labels = [label for _, label, stage in pm.ROWS if stage is not None]
-    assert labels == ["Step 1: 4x, on Elastic 2.4x (0-7 days unsold)",
-                      "Step 2: 3x, on Elastic 2.3x (7-12 days; Elastic 7-14)",
-                      "Step 3: 2.7x, on Elastic 2.2x (12-17 days; Elastic 14+)",
-                      "Step 4: 2.5x, on Elastic 2.2x (17+ days unsold)"]
+    labels = {k: label for k, label, _ in pm.ROWS}
+    mult = [round(dpu.FIRST_MULTIPLIER * s, 4) for s in dpu.LADDER]
+    days, el_days = dpu.STEP_DAYS_BY_STAGE, dpu.ELASTIC_STEP_DAYS_BY_STAGE
+    assert labels["stage_0"] == f"Step 1: {_x(mult[0])} cost (0-{days[0]} unsold days)"
+    assert labels["stage_1"] == f"Step 2: {_x(mult[1])} cost (after {days[0]} unsold days)"
+    assert labels["stage_2"] == f"Step 3: {_x(mult[2])} cost (after {sum(days[:2])} unsold days)"
+    assert labels["stage_3"] == f"Step 4: {_x(mult[3])} cost (after {sum(days)} unsold days, stays)"
+    s = ec.ELASTIC_STEPS
+    assert labels["el_step_24"] == f"A: {_x(s[0])} cost (first {el_days[0]} unsold days)"
+    assert labels["el_step_23"] == f"A: {_x(s[1])} cost (after {el_days[0]} unsold days)"
+    assert labels["el_step_22"] == f"A: {_x(s[2])} cost (after {sum(el_days[:2])} unsold days)"
+    assert f"between {_x(ec.ELASTIC_FLOOR)} and the step" in labels["el_deep"]
+    assert labels["el_floor"].startswith(f"C: {_x(ec.ELASTIC_FLOOR)} cost")
+    assert f"cost / {dpu.FLOOR_RATIO:g}" in labels["limit"] and pm.FLOOR_RATIO == dpu.FLOOR_RATIO
+    assert set(ec.KINDS) - {"not_eligible"} == {"step"} | set(pm.ELASTIC_KIND_ROW)
+    assert len(pm.ROWS) == 17 and [k for k, _, _ in pm.ROWS] == [
+        "ladder", "stage_0", "stage_1", "stage_2", "stage_3", "elastic", "el_step_24", "el_step_23", "el_step_22",
+        "el_deep", "el_floor", "el_own", "not_priced", "limit", "campaign_at_limit", "campaign_above_limit",
+        "campaign_below_limit"]
 
 
 def test_save_load_and_print(tmp_path, capsys, monkeypatch):
@@ -78,13 +151,21 @@ def test_save_load_and_print(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(pm, "OUT_FILE", str(path))
     monkeypatch.setattr(pm, "load", lambda p=str(path): json.loads(open(p, encoding="utf-8").read()))
     assert pm.main(["--print"]) == 0
-    assert "Step 2: 3x, on Elastic 2.3x (7-12 days; Elastic 7-14)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "    Step 2: 3x cost (after 7 unsold days)" in out and "Ladder price (not on Elastic Boosting)" in out
 
 
 def test_tab_helpers():
     import planner_ui as ui
     assert "Price Management" in ui.tab_names()
     assert ui.price_mgmt_cells({"label": "x", "M&S": 6407, "H&M": 0, "Other": None}) == ["x", "6,407", "0", "-"]
+    assert ui.price_mgmt_cells({"label": "x", "level": 1, "M&S": 1, "H&M": None})[0] == "      x"
+    assert ui.price_mgmt_row_tag({"key": "ladder", "level": 0}) == "group"
+    assert ui.price_mgmt_row_tag({"key": "stage_0", "level": 1, "M&S": 5}) == ""
+    assert ui.price_mgmt_row_tag({"key": "campaign_below_limit", "level": 1, "M&S": 0, "H&M": 2}) == "alert"
+    assert ui.price_mgmt_row_tag({"key": "campaign_above_limit", "level": 1, "Other": 3}) == "warn"
+    assert ui.price_mgmt_row_tag({"key": "campaign_above_limit", "level": 1, "M&S": 0}) == ""
+    assert ui.price_mgmt_row_tag(None) == ""
     text, stale = ui.price_mgmt_asof({"built_at": "2026-12-15T10:00:00"}, now=datetime(2026, 12, 15, 11))
     assert text == "data as of 2026-12-15 10:00" and not stale
     assert ui.price_mgmt_asof({"built_at": "2026-12-13T10:00:00"}, now=datetime(2026, 12, 15, 11))[1]
@@ -103,6 +184,35 @@ def test_script_is_read_only_toward_ozon():
     assert "from margin_pricing import get_real_stock" in src                    # /v4/product/info/stocks
 
 
+def test_tab_needs_refresh_on_an_old_layout_and_summary():
+    import planner_ui as ui
+    now = datetime(2026, 12, 17, 11)
+    live, ladder, plan, enrolled = _plan_inputs()
+    doc = json.loads(json.dumps(pm.build(live, ladder, enrolled, now=datetime(2026, 12, 17, 6), plan=plan)))
+    assert ui.price_mgmt_needs_refresh(doc, now=now) is False
+    assert ui.price_mgmt_needs_refresh(doc, now=datetime(2026, 12, 19, 11)) is True     # stale
+    assert ui.price_mgmt_needs_refresh(None) is True
+    old = {"built_at": "2026-12-17T06:00:00", "live": {"M&S": 1}, "on_ladder": 1, "in_campaign": 1,
+           "rows": [{"key": "stage_0", "label": "Step 1: 4x, on Elastic 2.4x (0-7 days unsold)", "M&S": 1,
+                     "H&M": 0, "Other": None},
+                    {"key": "campaign_limit_to_2_7x", "label": "On sale at campaign price", "M&S": 1, "H&M": 0,
+                     "Other": 0}]}
+    assert ui.price_mgmt_needs_refresh(old, now=now) is True
+    for r in old["rows"]:                                         # an old file still draws
+        ui.price_mgmt_cells(r), ui.price_mgmt_row_tag(r)
+    assert ui.price_mgmt_summary(old).startswith("Live offers: M&S 1 · H&M 0 · Other 0")
+    assert ui.price_mgmt_plan_note(old) == ("", False)
+    text = ui.price_mgmt_summary(doc)
+    assert ("priced by the ladder 4 · on an Elastic Boosting price 6 · not priced 2 · in another campaign 5 · "
+            "1 with no limit on Ozon") in text
+    assert ui.price_mgmt_plan_note(doc, today="2026-12-17") == ("priced by today's price job (2026-12-17)", False)
+    assert ui.price_mgmt_plan_note(doc, today="2026-12-18") == (
+        "priced by the price job of 2026-12-17 (not today)", True)
+    assert ui.price_mgmt_plan_note({"plan_date": None})[1] is True
+    import health_price_management_check as h
+    assert any(p.startswith("rows missing") for p in h.check({**old, "campaign_rows": []}, now=now))
+
+
 def test_health_check(tmp_path, capsys):
     import health_price_management_check as h
     doc = pm.build(_live(**{"MS-1": (1, "5")}), {"MS-1": {"stage": 1}}, {}, now=datetime(2026, 12, 15, 6))
@@ -115,6 +225,42 @@ def test_health_check(tmp_path, capsys):
     empty = pm.build({}, {}, {}, now=datetime(2026, 12, 15, 6))
     assert any("count 0" in p for p in h.check(empty, now=datetime(2026, 12, 15, 7)))
     assert h.main(["--file", str(tmp_path / "missing.json")]) == 1
+
+
+def test_health_check_groups_and_live_totals(tmp_path, capsys):
+    import health_price_management_check as h
+    now = datetime(2026, 12, 17, 11)
+    live, ladder, plan, enrolled = _plan_inputs()
+
+    def fresh():
+        d = json.loads(json.dumps(pm.build(live, ladder, enrolled, now=datetime(2026, 12, 17, 6), plan=plan)))
+        d["campaign_rows"] = []
+        return d
+
+    assert h.check(fresh(), now=now) == []
+    path = tmp_path / "pm.json"
+    pm.save(fresh(), str(path))
+    h.main(["--file", str(path)])                               # prints the tables (age vs the real clock)
+    assert "Ladder price (not on Elastic Boosting)" in capsys.readouterr().out
+    d = fresh()
+    d["rows"][1]["H&M"] += 1                                    # stage_0 off by one: ladder group and live
+    probs = h.check(d, now=now)
+    assert any("'Ladder price (not on Elastic Boosting)' is 4 but its rows add up to 5" in p for p in probs)
+    d = fresh()
+    by = {r["key"]: r for r in d["rows"]}
+    by["not_priced"]["M&S"] += 1                                # an offer counted twice
+    assert any(p.startswith("M&S: ladder 0 + Elastic 6 + not priced 2 is not the 7 live") for p in h.check(d, now=now))
+    d = fresh()
+    by = {r["key"]: r for r in d["rows"]}
+    by["campaign_above_limit"]["Other"] = 4                     # limit group off
+    assert any("Other: 'Other campaigns: limit price" in p for p in h.check(d, now=now))
+    d = fresh()
+    d["rows"] = [r for r in d["rows"] if r["key"] != "el_own"]
+    assert h.check(d, now=now)[0].startswith("rows missing: el_own")
+    nothing = pm.build({"MS-1": {"product_id": 1, "min_price": "5"}}, {}, {}, now=datetime(2026, 12, 17, 6),
+                       plan={"offers": {}})
+    nothing["campaign_rows"] = []
+    assert any("count 0 offers" in p for p in h.check(nothing, now=now))
 
 
 def test_ozon_failure_is_one_line_no_traceback(monkeypatch, capsys, tmp_path):

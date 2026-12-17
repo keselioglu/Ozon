@@ -1,15 +1,18 @@
 """
-Health check `price-management` (owner 2026-12-15): is the app's Price Management tab showing today's numbers?
+Health check `price-management` (owner 2026-12-15; task #423 rule of 2026-12-17): is the app's Price Management
+tab showing today's numbers?
 
 Reads price_management.json (written by price_management.py: the 05:00 run_price_update.bat after the price
 push, and the tab's Refresh). No Ozon call, no writes. Fails when the file is missing or unreadable, its
-built_at is older than 26 h, a row of price_management.ROWS is missing, the ladder rows count no offer at
-all, or the tab's own helpers (planner_ui.price_mgmt_cells / price_mgmt_asof / price_mgmt_campaign_cells /
-price_mgmt_campaign_note) raise. Campaign summary (owner 2026-12-16): fails when the file has no
-campaign_rows, or, with an Elastic Boosting summary, a CAMPAIGN_ROWS row is missing, a group's parts don't add
-up to it, the boost group differs from "in", or in + not in differs from the live offers of a brand. No Elastic
-Boosting campaign on Ozon is a note. Prints the tables, then `Price management OK` or
-`Price management: N problem(s)`; exit 1 on a problem.
+built_at is older than 26 h, a row of price_management.ROWS is missing, a group row (ladder price, Elastic
+Boosting price, other campaigns' limit) isn't the sum of its parts for a brand, ladder + Elastic + not priced
+isn't the live offers of M&S / H&M, the ladder and Elastic groups price no offer at all, or the tab's own
+helpers (planner_ui.price_mgmt_cells / price_mgmt_row_tag / price_mgmt_asof / price_mgmt_needs_refresh /
+price_mgmt_summary / price_mgmt_plan_note / price_mgmt_campaign_cells / price_mgmt_campaign_note) raise.
+Campaign summary (owner 2026-12-16): fails when the file has no campaign_rows, or, with an Elastic Boosting
+summary, a CAMPAIGN_ROWS row is missing, a group's parts don't add up to it, the boost group differs from "in",
+or in + not in differs from the live offers of a brand. No Elastic Boosting campaign on Ozon is a note. Prints
+the tables, then `Price management OK` or `Price management: N problem(s)`; exit 1 on a problem.
   python health_price_management_check.py [--file PATH]
 """
 import argparse
@@ -38,25 +41,57 @@ def check(doc, now=None):
                             f"the 05:00 price job should refresh it daily")
     except (TypeError, ValueError):
         problems.append(f"price_management.json has no readable built_at ({doc.get('built_at')!r})")
-    keys = [r.get("key") for r in doc.get("rows") or [] if isinstance(r, dict)]
-    missing = [k for k, _, _ in pm.ROWS if k not in keys]
-    if missing:
-        problems.append(f"rows missing: {', '.join(missing)}")
-    ladder = sum(int(r.get(b) or 0) for r in doc.get("rows") or [] if str(r.get("key", "")).startswith("stage_")
-                 for b in pm.LADDER_BRANDS)
-    if not ladder:
-        problems.append("the ladder rows count 0 offers (price_ladder_state.json empty or no live offer on it)")
+    problems += price_problems(doc)
     problems += campaign_problems(doc)
     try:
         import planner_ui as ui
         for r in doc.get("rows") or []:
             ui.price_mgmt_cells(r)
+            ui.price_mgmt_row_tag(r)
         ui.price_mgmt_asof(doc)
+        ui.price_mgmt_needs_refresh(doc)
+        ui.price_mgmt_summary(doc)
+        ui.price_mgmt_plan_note(doc)
         for r in doc.get("campaign_rows") or []:
             ui.price_mgmt_campaign_cells(r)
         ui.price_mgmt_campaign_note(doc)
     except Exception as e:
         problems.append(f"the Price Management tab's helpers fail: {e}")
+    return problems
+
+
+def price_problems(doc):
+    """The "Prices today" table's problems (list of str). Pure."""
+    by = {r.get("key"): r for r in doc.get("rows") or [] if isinstance(r, dict)}
+    missing = [k for k, _, _ in pm.ROWS if k not in by]
+    if missing:
+        return [f"rows missing: {', '.join(missing)} (an older price_management.json: run python "
+                f"price_management.py)"]
+
+    def n(key, b):
+        try:
+            return int(by[key].get(b) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    problems = []
+    for group, parts in pm.ROW_GROUPS.items():
+        for b in pm.BRANDS:
+            if n(group, b) != sum(n(k, b) for k in parts):
+                problems.append(f"{b}: '{by[group].get('label')}' is {n(group, b):,} but its rows add up to "
+                                f"{sum(n(k, b) for k in parts):,}")
+    priced = 0
+    for b in pm.LADDER_BRANDS:
+        total = sum(n(g, b) for g in pm.PRICED_GROUPS)
+        live = int((doc.get("live") or {}).get(b) or 0)
+        if total != live:
+            problems.append(f"{b}: ladder {n('ladder', b):,} + Elastic {n('elastic', b):,} + not priced "
+                            f"{n('not_priced', b):,} is not the {live:,} live offers (an offer is missing or "
+                            f"counted twice)")
+        priced += n("ladder", b) + n("elastic", b)
+    if not priced:
+        problems.append("the ladder and Elastic Boosting price rows count 0 offers (no price plan and an empty "
+                        "price_ladder_state.json, or no live offer priced)")
     return problems
 
 
