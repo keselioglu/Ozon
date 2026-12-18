@@ -917,15 +917,36 @@ go to add to products". **Built and shown only: nothing has been sent to Ozon.**
   (regular) figure (`drawing_crop` 0.5).
 - **Russian**: `size_guide_ru.TRANSLATIONS`, written by hand (no machine translation, no Claude call). A text
   without one is listed (`untranslated: ...`) and its chart is not drawn. Values use the Russian decimal comma.
-- **Image** `size_guide_image.render`: JPEG 1200 x 1600 (3:4), brand line, "ТАБЛИЦА РАЗМЕРОВ", "Женщины · Брюки",
-  "Мерки тела в сантиметрах", "КАК ИЗМЕРИТЬ" (drawing + numbered steps), the table, grey notes; the whole page
-  shrinks (to 0.5 at most) until it fits.
+- **Russian sizes** (owner 2026-12-18: "add russian sizes for all size charts"): every size table gets a
+  "Российский размер" column right after its first column, by the **listings' own rules** (`ru_size_value`), so the
+  chart shows the Russian size the buyer picks on Ozon (attribute 4295): letters -> `ozon_mapping.LETTER_TO_RU_SIZE`
+  (XS 42, S 44, M 46 ..., men too; M&S XXXL / XXXXL = 3XL / 4XL), an EU number -> EU + 6 (= M&S UK + 34, hm_catalog's
+  numeric rule); socks are "universal" on Ozon, so their charts show "Российский размер обуви" = EU - 1. A block's
+  rule: M&S `MS_CHARTS` tables' `"ru": (rule, column)`, H&M `hm_ru_rule` (Beden letters / EUR / footwear). Kept as
+  `ru_sizes` in the manifest and shown in the app. Known: our listings give men's letters and H&M's letters the
+  women's M&S table (H&M M = EUR 40-42 -> 46; men's M = 46), lower than Russia's usual men's sizes; the charts follow
+  the listings, not the other way round.
+- **M&S drawings** (owner: "for m&s we can use same icons body shapes as HM for relevant categories"): `MS_DRAWINGS`
+  maps each M&S chart to H&M's women upper / full / lower or men upper / lower drawing, and each M&S step to the
+  drawing's marker number (`step_numbers`; a step without a marker, the man's neck, gets a dot). M&S socks get none
+  (M&S gives no foot length). The H&M read fetches these drawings too (`wanted_drawings`); a chart whose drawing
+  isn't on disk is still drawn, as a build problem.
+- **Image** `size_guide_image.render` (a product photo, owner: "should look attractive, add HM and MS logos on top
+  instead of text and under that write sth like Marks and spencer collection size chart"): JPEG 1200 x 1600 (3:4),
+  a brand-coloured bar at the top and bottom edge, the logo (`size_guide_assets/hm_logo.png`, `ms_logo.png`, in git;
+  rendered from Wikimedia Commons' H&M-Logo.svg / M&S_logo.svg), "Таблица размеров коллекции Marks & Spencer" /
+  "... H&M" (`size_guide_ru.collection_line`, one line), a badge "Женщины · Брюки", "Мерки тела в сантиметрах" (only
+  over a table with cm), "КАК ИЗМЕРИТЬ" in a grey panel (drawing on a white card; a wide drawing above the steps;
+  steps in filled brand-coloured circles), the tables (brand-coloured header, rounded, striped, the Russian size
+  column tinted and bold; a two-column table of at most 6 rows, the leg lengths, laid out sideways), grey notes.
+  Fonts Segoe UI, else Arial. Scale 1.15 down to 0.5 until it fits, then centred vertically.
 - **Files** (gitignored `size_guides/`): `<brand>_<gender>_<label>.jpg` and `size_guides.json` `{version, built_at,
   charts {key: {key, brand, gender, category, title_ru, headline_tr, source, live_offers, translations [[tr, ru]],
   status, built_at, file, articles, drawing}}, problems, notes, untranslated}`. Status `awaiting_go`; a later
   status (`approved`, `pushed`) and `approved_at` / `pushed_at` are kept on a rebuild.
 - **App**: tab **Size Charts** (last, `SizeChartsTab`): the list (brand, gender, category, live offers, status),
-  the selected chart's photo (double-click opens the JPEG) and every Turkish -> Russian text next to it, the line
+  the selected chart's photo (double-click opens the JPEG) and next to it its Russian sizes ("XS → 42 · S → 44",
+  `size_chart_ru_line`) and every Turkish -> Russian text, the line
   "Nothing has been sent to Ozon ...". View only: Reload reads the manifest on a worker thread.
 - **After the go** (not built): Ozon takes image URLs only, so the JPEGs need a public host Ozon can download from
   in Russia: the Yandex `MEDIA_S3_*` keys (`r2_storage.py`; r2.dev is blocked there). Ozon allows 15 images a
@@ -1122,8 +1143,10 @@ What the Ozon checks cover:
   (read-only: the manifest, the JPEGs and the app's helpers; no Ozon / M&S / H&M call). Fails when
   `size_guides/size_guides.json` is missing or has no chart, a chart's JPEG is missing or not a 1200 x 1600 JPEG, a
   chart has no Russian title, a Turkish -> Russian pair's Russian is empty, has Turkish letters or no Cyrillic (sizes
-  and numbers excepted), an unknown status, the build's `problems` (a category without a chart) or `untranslated`
-  are not empty, or the Size Charts tab's helpers fail. Ends `Size charts OK` or `Size charts: N problem(s)`.
+  and numbers excepted), a chart has no Russian sizes (`ru_sizes`) or was drawn without its drawing
+  (`drawing_drawn` false), an unknown status, the build's `problems` (a category without a chart) or `untranslated`
+  are not empty, or the Size Charts tab's helpers fail (or show no Russian sizes). Ends `Size charts OK` or `Size
+  charts: N problem(s)`.
 - `products-list` (task #400, not pre_merge: it reads live data): `health_products_check.py` (stdlib,
   read-only, no Ozon, M&S or H&M call, no writes; `--register PATH`, `--live-ids PATH`). Fails when
   `product_register.json` is missing or corrupt or its `built_at` is older than 26 h (or unreadable); when

@@ -37,6 +37,15 @@ def chart_title(brand, gender, label):
     return f"{GENDER_WORD.get(gender, gender)} · {CATEGORY_RU.get(label, label)}"
 
 
+# Under the logo (owner 2026-12-18: "under that write sth like Marks and spencer collection size chart"); brand
+# names stay in Latin letters, as on Ozon's brand attribute.
+BRAND_NAME = {"M&S": "Marks & Spencer", "H&M": "H&M"}
+
+
+def collection_line(brand):
+    return f"Таблица размеров коллекции {BRAND_NAME.get(brand, brand)}"
+
+
 TRANSLATIONS = {
     # --- M&S: column headings ---
     "BEDEN": "Размер",

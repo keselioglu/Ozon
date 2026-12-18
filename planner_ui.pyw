@@ -5488,6 +5488,16 @@ def size_chart_pairs(entry):
         return []
 
 
+def size_chart_ru_line(entry):
+    """The chart's Russian sizes as one line, "XS → 42 · S → 44 · ...", or "" when it has none (an older
+    manifest). Pure, never raises."""
+    try:
+        pairs = [p for p in entry.get("ru_sizes") or [] if isinstance(p, (list, tuple)) and len(p) == 2 and p[1]]
+        return " · ".join(f"{src} → {str(ru).replace('.', ',')}" for src, ru in pairs)
+    except Exception:
+        return ""
+
+
 def size_chart_fit(box_w, box_h, img=SIZE_CHART_IMAGE):
     """The largest (w, h) of the image's shape inside the box, at least 60 x 80. Pure."""
     iw, ih = img
@@ -5656,6 +5666,10 @@ class SizeChartsTab(_WidgetHelpers):
                              "meta")
             if entry.get("source"):
                 self.text.insert("end", f"source: {entry['source']}\n", "meta")
+            ru_line = size_chart_ru_line(entry)
+            if ru_line:
+                self.text.insert("end", "\nRussian size (Российский размер), as on our Ozon listings\n", "tr")
+                self.text.insert("end", ru_line + "\n", "ru")
             self.text.insert("end", "\n")
             for tr, ru in size_chart_pairs(entry):
                 self.text.insert("end", tr + "\n", "tr")

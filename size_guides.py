@@ -16,8 +16,13 @@ This step only BUILDS the charts: nothing is sent to Ozon. Adding them to the pr
      measurement drawing), read in the H&M Chrome (hm_site.HMBrowser, hidden) for 1-3 live articles of each
      category; the guide most of them share is used. Cached in size_guides/hm_guides.json for HM_CACHE_DAYS.
   4. Every Turkish text -> Russian through size_guide_ru.TRANSLATIONS (written and checked by hand, no machine
-     translation); a text without a translation is listed and its chart is not drawn.
-  5. size_guide_image.render() -> size_guides/<key>.jpg (1200 x 1600, 3:4 like Ozon's clothing photos).
+     translation); a text without a translation is listed and its chart is not drawn. Every size table gets a
+     "Российский размер" column (owner 2026-12-18 "add russian sizes for all size charts") by the listings' own
+     rules (ru_size_value), so the chart shows the Russian size the buyer picks on Ozon; socks the Russian shoe
+     size. M&S charts get H&M's body drawings (owner: "for m&s we can use same icons body shapes as HM"), each
+     M&S step numbered like the drawing's marker (MS_DRAWINGS).
+  5. size_guide_image.render() -> size_guides/<key>.jpg (1200 x 1600, 3:4 like Ozon's clothing photos), with the
+     brand's logo on top (size_guide_assets/) and "Таблица размеров коллекции <brand>" under it.
   6. size_guides/size_guides.json: one entry per chart (brand, gender, category, titles, the source, the
      Turkish -> Russian pairs shown in the app, live offers, status "awaiting_go"). An owner decision kept in the
      old file (status / approved_at) is carried over on a rebuild.
@@ -233,6 +238,21 @@ MS_TEXT = {
 MS_STEP_TITLES = {"chest_w": "Göğüs", "waist_w": "Bel", "hip_w": "Basen", "leg_w": "İç bacak uzunluğu",
                   "neck_m": "Boyun çevresi", "chest_m": "Göğüs", "waist_m": "Bel", "leg_m": "İç bacak uzunluğu"}
 
+# H&M's measurement drawings on the M&S charts (owner 2026-12-18: "for m&s we can use same icons body shapes as
+# HM for relevant categories"): drawing -> (H&M's image, the drawing's marker number for each M&S step). A step
+# the drawing has no marker for (a man's neck) is listed with a dot. Socks get none (M&S gives no foot length).
+HM_DRAWING_BASE = "https://image.hm.com/content/dam/Customer-Service/Sizeguide/sizeguide-2021/"
+MS_DRAWINGS = {
+    "women_upper": (HM_DRAWING_BASE + "Size guide _ Women _ Upper body_Meternity Upper body_1.png",
+                    {"chest_w": 1, "waist_w": 2, "hip_w": 4}),
+    "women_full": (HM_DRAWING_BASE + "Size guide _ Women _ Full body_Full Maternity body_1.png",
+                   {"chest_w": 1, "waist_w": 2, "hip_w": 4, "leg_w": 5}),
+    "women_lower": (HM_DRAWING_BASE + "Size guide _ Women _ Lower body_Meternity lower body_1.png",
+                    {"waist_w": 1, "hip_w": 2, "leg_w": 3}),
+    "men_upper": (HM_DRAWING_BASE + "Size guide _ Man _ Upper body_1.png", {"chest_m": 1, "waist_m": 2}),
+    "men_lower": (HM_DRAWING_BASE + "Size guide _ Men _ Lower body_1.png", {"waist_m": 1, "leg_m": 3}),
+}
+
 # Table options: header (the first row starts with it; exact: is it), nth (the nth such table on the page),
 # first_cell (the table's caption row), skip_rows (rows dropped before transpose), transpose (sizes are columns
 # on the page), eu_from_uk (adds the EU size, UK + 28 as the page's own conversion table), header_row (the
@@ -242,57 +262,57 @@ W_BOTTOM = ["BEDEN", "BEDEN (İNGİLTERE)", "AVRUPA BEDENİ", "BEL (cm)", "BASEN
 W_DRESS = ["BEDEN", "AVRUPA BEDENİ", "GÖĞÜS (CM)", "BEL (CM)", "BASEN (CM)"]
 M_WAIST = ["BEDEN", "BEDEN (İNGİLTERE - inç)", "AVRUPA BEDENİ", "BEL ÖLÇÜSÜ (cm)"]
 M_UNDERWEAR = {"header": ["İç Giyim", "Beden"], "skip_rows": 1, "transpose": True,
-               "header_row": ["Beden", "Bel (cm)"]}
-M_CHEST = {"header": ["Beden", "Göğüs (cm)"], "nth": 1}     # nth 0 is a coat table without a heading
+               "header_row": ["Beden", "Bel (cm)"], "ru": ("letter", 0)}
+M_CHEST = {"header": ["Beden", "Göğüs (cm)"], "nth": 1, "ru": ("letter", 0)}   # nth 0: a coat table, no heading
 MS_CHARTS = {
-    "w_tops": {"headline": "KADIN ÜSTLER (SWEATSHIRT, BLUZ, GÖMLEK VB.)", "tables": [{"header": W_TOP}],
-               "steps": ["chest_w", "waist_w"], "notes": ["body", "fit_w"]},
+    "w_tops": {"headline": "KADIN ÜSTLER (SWEATSHIRT, BLUZ, GÖMLEK VB.)", "tables": [{"header": W_TOP, "ru": ("eu", 2)}],
+               "steps": ["chest_w", "waist_w"], "notes": ["body", "fit_w"], "drawing": "women_upper"},
     "w_jackets": {"headline": "KADIN CEKETLER VE MONTLAR İÇİN BEDEN TABLOLARI",
                   "tables": [{"header": ["Beden", "6", "8", "10"], "first_cell": "Ceketler & Montlar",
                               "transpose": True, "eu_from_uk": True,
                               "header_row": ["BEDEN (İNGİLTERE)", "AVRUPA BEDENİ", "GÖĞÜS (cm)", "BEL (cm)",
-                                             "BASEN (cm)"]}],
-                  "steps": ["chest_w", "waist_w", "hip_w"], "notes": ["body", "fit_w"]},
+                                             "BASEN (cm)"], "ru": ("eu", 1)}],
+                  "steps": ["chest_w", "waist_w", "hip_w"], "notes": ["body", "fit_w"], "drawing": "women_upper"},
     "w_trousers": {"headline": "KADIN PANTOLON & JEAN",
-                   "tables": [{"header": W_BOTTOM},
+                   "tables": [{"header": W_BOTTOM, "ru": ("eu", 2)},
                               {"header": ["Paça Boyu"], "header_row": ["Paça Boyu", "İç bacak uzunluğu (cm)"]}],
-                   "steps": ["waist_w", "hip_w", "leg_w"], "notes": ["body", "leg_note"]},
-    "w_bottoms": {"headline": "KADIN PANTOLON & JEAN", "tables": [{"header": W_BOTTOM}],
-                  "steps": ["waist_w", "hip_w"], "notes": ["body", "fit_w"]},
-    "w_dress": {"headline": "ELBİSE", "tables": [{"header": W_DRESS}],
-                "steps": ["chest_w", "waist_w", "hip_w"], "notes": ["body", "fit_w"]},
-    "w_nightwear": {"headline": "PİJAMA ALTI, PİJAMA TAKIMI", "tables": [{"header": W_DRESS}],
-                    "steps": ["chest_w", "waist_w", "hip_w"], "notes": ["body", "fit_w"]},
+                   "steps": ["waist_w", "hip_w", "leg_w"], "notes": ["body", "leg_note"], "drawing": "women_lower"},
+    "w_bottoms": {"headline": "KADIN PANTOLON & JEAN", "tables": [{"header": W_BOTTOM, "ru": ("eu", 2)}],
+                  "steps": ["waist_w", "hip_w"], "notes": ["body", "fit_w"], "drawing": "women_lower"},
+    "w_dress": {"headline": "ELBİSE", "tables": [{"header": W_DRESS, "ru": ("eu", 1)}],
+                "steps": ["chest_w", "waist_w", "hip_w"], "notes": ["body", "fit_w"], "drawing": "women_full"},
+    "w_nightwear": {"headline": "PİJAMA ALTI, PİJAMA TAKIMI", "tables": [{"header": W_DRESS, "ru": ("eu", 1)}],
+                    "steps": ["chest_w", "waist_w", "hip_w"], "notes": ["body", "fit_w"], "drawing": "women_full"},
     "w_knickers": {"headline": "KADIN KÜLOTLAR",
                    "tables": [{"header": ["BEDEN", "BEDEN (İNGİLTERE - inç)", "AVRUPA BEDEN", "BEL (cm)",
                                           "BASEN (cm)"],
                                "header_row": ["BEDEN", "BEDEN (İNGİLTERE)", "AVRUPA BEDENİ", "BEL (cm)",
-                                              "BASEN (cm)"]}],
-                   "steps": ["waist_w", "hip_w"], "notes": ["body"]},
+                                              "BASEN (cm)"], "ru": ("eu", 2)}],
+                   "steps": ["waist_w", "hip_w"], "notes": ["body"], "drawing": "women_lower"},
     "w_socks": {"headline": "AYAKKABI",
-                "tables": [{"header": ["BEDEN", "AVRUPA BEDENİ"], "exact": True,
+                "tables": [{"header": ["BEDEN", "AVRUPA BEDENİ"], "exact": True, "ru": ("shoe", 1),
                             "header_row": ["Ayakkabı bedeni (İngiltere)", "Ayakkabı bedeni (Avrupa)"]}],
                 "steps": [], "notes": []},
     "m_tops": {"headline": "SWEATSHIRT, T-SHIRT, KAZAK, HIRKA", "tables": [M_CHEST],
-               "steps": ["chest_m"], "notes": ["body"]},
+               "steps": ["chest_m"], "notes": ["body"], "drawing": "men_upper"},
     "m_shirts": {"headline": "ERKEK GÖMLEK BEDEN ÖLÇÜM TABLOSU",
                  "tables": [{"header": ["Beden", "Boyun Çevresi (İNGİLTERE)", "Boyun Çevresi (cm)", "Göğüs (cm)",
-                                        "Kol Boyu (cm)"]}],
-                 "steps": ["neck_m", "chest_m"], "notes": ["shirt_m", "body"]},
+                                        "Kol Boyu (cm)"], "ru": ("letter", 0)}],
+                 "steps": ["chest_m", "neck_m"], "notes": ["shirt_m", "body"], "drawing": "men_upper"},
     "m_trousers": {"headline": "ERKEK PANTOLON",
-                   "tables": [{"header": M_WAIST},
+                   "tables": [{"header": M_WAIST, "ru": ("letter", 0)},
                               {"header": ["PAÇA BOYLARI (İNGİLTERE - inç)", "PAÇA BOYLARI (cm)"],
                                "header_row": ["Paça boyu (İngiltere)", "İç bacak uzunluğu (cm)"]}],
-                   "steps": ["waist_m", "leg_m"], "notes": ["body", "leg_note_m"]},
-    "m_bottoms": {"headline": "ERKEK PANTOLON", "tables": [{"header": M_WAIST}],
-                  "steps": ["waist_m"], "notes": ["body"]},
+                   "steps": ["waist_m", "leg_m"], "notes": ["body", "leg_note_m"], "drawing": "men_lower"},
+    "m_bottoms": {"headline": "ERKEK PANTOLON", "tables": [{"header": M_WAIST, "ru": ("letter", 0)}],
+                  "steps": ["waist_m"], "notes": ["body"], "drawing": "men_lower"},
     "m_underwear": {"headline": "ERKEK İÇ GİYİM İÇİN BEDEN TABLOLARI", "tables": [M_UNDERWEAR],
-                    "steps": ["waist_m"], "notes": ["body"]},
+                    "steps": ["waist_m"], "notes": ["body"], "drawing": "men_lower"},
     "m_nightwear": {"headline": "ERKEK İÇ GİYİM",
                     "tables": [{**M_CHEST, "title": "Üst"}, {**M_UNDERWEAR, "title": "Alt"}],
-                    "steps": ["chest_m", "waist_m"], "notes": ["body"]},
+                    "steps": ["chest_m", "waist_m"], "notes": ["body"], "drawing": "men_upper"},
     "m_socks": {"headline": "AYAKKABI",
-                "tables": [{"header": ["İNGİLTERE BEDENİ", "AVRUPA BEDENİ"], "exact": True,
+                "tables": [{"header": ["İNGİLTERE BEDENİ", "AVRUPA BEDENİ"], "exact": True, "ru": ("shoe", 1),
                             "header_row": ["Ayakkabı bedeni (İngiltere)", "Ayakkabı bedeni (Avrupa)"]}],
                 "steps": [], "notes": []},
 }
@@ -340,10 +360,75 @@ def ms_chart(spec_key, tables):
         width = len(rows[0])
         rows = [[tidy_value(c) for c in (r + [""] * (width - len(r)))[:width]] for r in rows]
         rows = [r for r in rows[:1] + [r for r in rows[1:] if any(r)]]
-        blocks.append({"title": t.get("title"), "rows": rows})
+        blocks.append({"title": t.get("title"), "rows": rows, "ru": t.get("ru")})
     steps = [(MS_STEP_TITLES[s], MS_TEXT[s]) for s in spec["steps"]]
+    drawing, markers = MS_DRAWINGS.get(spec.get("drawing"), (None, {}))
     return {"headline": spec["headline"], "blocks": blocks, "steps": steps,
-            "notes": [MS_TEXT[n] for n in spec["notes"]], "drawing": None, "source": MS_URL}
+            "notes": [MS_TEXT[n] for n in spec["notes"]], "drawing": drawing,
+            "step_numbers": [markers.get(s) for s in spec["steps"]] if drawing else None, "source": MS_URL}
+
+
+# --- Russian sizes (owner 2026-12-18: "add russian sizes for all size charts") --------------------------------
+# The listings' own rules, so a chart's Russian size is the one the buyer picks on Ozon (attribute 4295):
+#   letter: ozon_mapping.LETTER_TO_RU_SIZE (XXS 40, XS 42, S 44, M 46, L 48, XL 50, XXL 52, 3XL 54 ...), men too
+#           (upload_to_ozon / hm_catalog.ru_size); M&S's XXXL / XXXXL are 3XL / 4XL;
+#   eu:     EU + 6 (M&S "36 (UK 8)" = UK + 34 = 42, hm_catalog's numeric rule: H&M "38" = 44);
+#   shoe:   socks are "universal" on Ozon, so a socks chart shows the Russian SHOE size, EU - 1 (EU 39 = 38).
+# A block's "ru" = (rule, column of the source size); the column goes in right after the table's first column.
+RU_HEAD = {"letter": "Российский размер", "eu": "Российский размер", "shoe": "Российский размер обуви"}
+LETTER_ALIASES = {"XXXL": "3XL", "XXXXL": "4XL", "XXXXXL": "5XL", "2XL": "XXL"}
+NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def _ru_num(x, rule):
+    if rule == "eu":
+        return str(int(x) + 6) if x == int(x) and 30 <= x <= 70 and int(x) % 2 == 0 else None
+    if rule == "shoe" and 15 <= x <= 52:
+        return f"{x - 1:g}"
+    return None
+
+
+def ru_size_value(value, rule):
+    """The Russian size for one source size cell, or None. 'S' -> '44', 'XXXL' -> '54' (letter); '36' -> '42',
+    '36–38' -> '42–44' (eu); '39.5' -> '38.5' (shoe). Pure."""
+    v = re.sub(r"\s+", "", str(value or "")).upper()
+    if not v:
+        return None
+    if rule == "letter":
+        import ozon_mapping
+        return ozon_mapping.LETTER_TO_RU_SIZE.get(LETTER_ALIASES.get(v, v))
+    nums = NUM_RE.findall(v)
+    if rule not in ("eu", "shoe") or not nums or len(nums) > 2 or re.search(r"[A-Z]", v):
+        return None
+    out = [_ru_num(float(n.replace(",", ".")), rule) for n in nums]
+    return "–".join(dict.fromkeys(out)) if all(out) else None
+
+
+def ru_sizes(block):
+    """[(source size, Russian size)] for a block's rows (header left out), or [] when it has no "ru" rule. Pure."""
+    spec = block.get("ru")
+    if not spec:
+        return []
+    rule, col = spec
+    out = []
+    for r in block["rows"][1:]:
+        src = r[col] if col < len(r) else ""
+        out.append((r[0], ru_size_value(src, rule)))
+    return out
+
+
+def with_ru_column(block, rows):
+    """`rows` (the block's rows, maybe already in Russian) with the "Российский размер" column after the first
+    column; a row without one shows "—". Unchanged when the block has no rule or no row gets a Russian size.
+    -> (rows, index of the new column or None). Pure."""
+    pairs = ru_sizes(block)
+    if not pairs or not any(ru for _, ru in pairs):
+        return rows, None
+    head = RU_HEAD[block["ru"][0]]
+    out = [[rows[0][0], head, *rows[0][1:]]]
+    for r, (_, ru) in zip(rows[1:], pairs):
+        out.append([r[0], ru or "—", *r[1:]])
+    return out, 1
 
 
 def read_ms_page(fetch=None):
@@ -391,6 +476,17 @@ def hm_rows(rows):
     return rows
 
 
+def hm_ru_rule(rows, kind):
+    """The Russian size rule of an H&M table (sizes down the rows): letters in the 'Beden' column, else EUR
+    numbers (+6), the footwear guide's EUR shoe sizes (-1). Pure."""
+    first = (rows[0][0] if rows and rows[0] else "").strip().casefold()
+    if first == "beden":
+        return ("letter", 0)
+    if first == "eur":
+        return ("shoe" if "footwear" in str(kind or "").casefold() else "eu", 0)
+    return None
+
+
 def hm_chart(guide):
     """One H&M size guide (the service's first item) -> chart dict, or None when it has no table. Only the
     regular-size table (HM_KEEP_BLOCK; else the first), sizes down the rows; steps without a title are notes.
@@ -413,6 +509,8 @@ def hm_chart(guide):
         return None
     kept = [b for b in blocks if (b["title"] or "").casefold() == HM_KEEP_BLOCK] or blocks[:1]
     blocks = [{"title": None, "rows": hm_rows(b["rows"])} for b in kept[:1]]
+    for b in blocks:
+        b["ru"] = hm_ru_rule(b["rows"], guide.get("sizeGuideType"))
     steps, notes = [], []
     for i in guide.get("introComponentItems") or []:
         title, desc = hm_text(i.get("title")), hm_step_text(i.get("description"))
@@ -483,8 +581,7 @@ def read_hm_guides(articles, cache, browser_factory=None, sleep=time.sleep, save
     2026-12-18 a 4th Chrome started a minute after the 3rd never opened its port and the run hung. save(cache)
     after every read. Stops at the first 403 / 429. Then the drawings. -> reads done."""
     todo = [a for a in articles if a not in cache]
-    missing_drawings = {src for e in cache.values() for src in [(hm_chart(e.get("guide")) or {}).get("drawing")]
-                        if src and not drawing_path(src).exists()}
+    missing_drawings = {src for src in wanted_drawings(cache) if not drawing_path(src).exists()}
     if not todo and not missing_drawings:
         return 0
     if browser_factory is None:
@@ -515,10 +612,15 @@ def read_hm_guides(articles, cache, browser_factory=None, sleep=time.sleep, save
             log(f"  H&M size guide {art}: HTTP {status}"
                 + (f", {(hm_chart(guide) or {}).get('headline') or 'no table'}" if status == 200 else ""))
             sleep(HM_GAP_S)
-        for src in sorted({s for e in cache.values() for s in [(hm_chart(e.get("guide")) or {}).get("drawing")]
-                           if s and not drawing_path(s).exists()}):
+        for src in sorted(s for s in wanted_drawings(cache) if not drawing_path(s).exists()):
             fetch_drawing(b.page, src)
     return done
+
+
+def wanted_drawings(cache):
+    """Every drawing a chart uses: the H&M guides' own and the ones the M&S charts borrow (MS_DRAWINGS). Pure."""
+    out = {src for e in cache.values() for src in [(hm_chart(e.get("guide")) or {}).get("drawing")] if src}
+    return out | {src for src, _ in MS_DRAWINGS.values()}
 
 
 def drawing_path(src):
@@ -608,6 +710,7 @@ def build_entry(brand, gender, label, chart, offers, prior=None, now=None):
         "translations": pairs, "status": STATUS_AWAITING, "built_at": (now or datetime.now()).isoformat(
             timespec="seconds"), "file": f"{chart_key(brand, gender, label)}.jpg",
         "articles": chart.get("articles"), "drawing": chart.get("drawing"),
+        "ru_sizes": chart_ru_sizes(chart),
     }
     if prior and prior.get("status") and prior["status"] != STATUS_AWAITING:
         entry["status"] = prior["status"]
@@ -624,16 +727,36 @@ def ru_chart(brand, gender, label, chart):
     step_title = lambda s: re.sub(r",\s*см$", "", t(s) or "")   # noqa: E731  "Обхват талии, см" -> "Обхват талии"
     cell = lambda s: re.sub(r"(?<=\d)\.(?=\d)", ",", t(s) or "")   # noqa: E731  82.5 -> 82,5 (Russian decimal comma)
     src = chart.get("drawing") or ""
+    blocks = []
+    for b in chart["blocks"]:
+        rows, ru_col = with_ru_column(b, [[cell(c) for c in r] for r in b["rows"]])
+        if ru_col is not None:   # "38.5" -> "38,5" in the new column too (its heading is Russian already)
+            rows = rows[:1] + [r[:ru_col] + [re.sub(r"(?<=\d)\.(?=\d)", ",", r[ru_col])] + r[ru_col + 1:]
+                               for r in rows[1:]]
+        blocks.append({"title": t(b.get("title")), "rows": rows, "ru_col": ru_col})
     return {
         "brand": brand, "title": ru.chart_title(brand, gender, label),
-        "subtitle": ru.SUBTITLE,
+        "collection": ru.collection_line(brand),
+        # "Мерки тела в сантиметрах" only over a table with centimetres (not the M&S shoe-size table)
+        "subtitle": ru.SUBTITLE if any(re.search(r"\bcm\b", " ".join(b["rows"][0]), re.I)
+                                       for b in chart["blocks"] if b["rows"]) else None,
         "steps": [(step_title(a), t(b)) for a, b in chart["steps"]],
-        "blocks": [{"title": t(b.get("title")), "rows": [[cell(c) for c in r] for r in b["rows"]]}
-                   for b in chart["blocks"]],
+        "step_numbers": chart.get("step_numbers"),
+        "blocks": blocks,
         "notes": [t(n) for n in chart["notes"]],
         "drawing": str(drawing_path(src)) if src and drawing_path(src).exists() else None,
         "drawing_crop": 0.5 if MATERNITY_DRAWING.search(src) else None,   # only the regular figure (left half)
     }
+
+
+def chart_ru_sizes(chart):
+    """Every (source size, Russian size) the chart's tables show, without repeats, in order. Pure."""
+    out = []
+    for b in chart["blocks"]:
+        for pair in ru_sizes(b):
+            if pair[1] and list(pair) not in out:
+                out.append(list(pair))
+    return out
 
 
 def load_manifest(path=MANIFEST):
@@ -662,7 +785,8 @@ def check(manifest_path=MANIFEST, out_dir=None, app_helpers=None):
     """Health check size-charts: -> (lines, problems). Read-only: the manifest, the JPEGs and the app's helpers.
     A problem: no manifest / no chart; a chart's JPEG missing, not a JPEG or not 1200 x 1600; a chart without a
     Russian title or with a pair whose Russian is empty, has Turkish letters or no Cyrillic (sizes and numbers
-    excepted); texts the build could not translate; an unknown status; the app's helpers failing."""
+    excepted); a chart without Russian sizes, or drawn without its measuring drawing; texts the build could not
+    translate; an unknown status; the app's helpers failing."""
     import size_guide_ru as ru
     out_dir = Path(out_dir) if out_dir else Path(manifest_path).parent
     lines, problems = [], []
@@ -710,6 +834,10 @@ def check(manifest_path=MANIFEST, out_dir=None, app_helpers=None):
                 bad.append(str(tr)[:40])
         if bad:
             problems.append(f"{key}: {len(bad)} text(s) without proper Russian: {bad[:3]}")
+        if not e.get("ru_sizes"):
+            problems.append(f"{key}: no Russian sizes (owner 2026-12-18: every chart shows them)")
+        if e.get("drawing_drawn") is False:
+            problems.append(f"{key}: drawn without its measuring drawing")
     for p in data.get("problems") or []:
         problems.append(f"build: {p}")
     if data.get("untranslated"):
@@ -721,6 +849,10 @@ def check(manifest_path=MANIFEST, out_dir=None, app_helpers=None):
             summary, _extra = app_helpers["size_chart_summary"](data)
             for e in list(charts.values())[:3]:
                 app_helpers["size_chart_pairs"](e)
+            no_ru_line = [k for k, e in charts.items() if isinstance(e, dict) and e.get("ru_sizes")
+                          and "size_chart_ru_line" in app_helpers and not app_helpers["size_chart_ru_line"](e)]
+            if no_ru_line:
+                problems.append(f"the app's Size Charts tab shows no Russian sizes for {no_ru_line[:3]}")
             if charts and len(rows) != len(charts):
                 problems.append(f"the app's Size Charts tab lists {len(rows)} of {len(charts)} charts")
             lines.append(f"App: {summary}")
@@ -737,7 +869,8 @@ def app_helpers():
     spec = importlib.util.spec_from_loader("planner_ui_check", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
-    return {n: getattr(mod, n) for n in ("size_chart_rows", "size_chart_summary", "size_chart_pairs")}
+    return {n: getattr(mod, n) for n in ("size_chart_rows", "size_chart_summary", "size_chart_pairs",
+                                         "size_chart_ru_line")}
 
 
 def run_check():
@@ -840,7 +973,13 @@ def main(argv=None):
             missing.update(e.texts)
             problems.append(f"{brand} {gender} {label}: {len(e.texts)} text(s) without a Russian translation")
             continue
-        size_guide_image.render(ru_chart(brand, gender, label, c), OUT_DIR / entry["file"])
+        rc = ru_chart(brand, gender, label, c)
+        if c.get("drawing"):
+            entry["drawing_drawn"] = bool(rc["drawing"])
+            if not rc["drawing"]:
+                problems.append(f"{brand} {gender} {label}: drawing {c['drawing'].rsplit('/', 1)[-1]} not downloaded "
+                                "(run without --no-hm-read outside 00:05-05:00 to fetch it)")
+        size_guide_image.render(rc, OUT_DIR / entry["file"])
         out["charts"][key] = entry
         drawn += 1
     out["problems"] = problems

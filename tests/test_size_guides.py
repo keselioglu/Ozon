@@ -75,7 +75,10 @@ def test_ms_chart_women_trousers():
                                       ["XS", "6", "34", "61", "86"], ["S", "8", "36", "65", "90"]]
     assert c["blocks"][1]["rows"][0] == ["Paça Boyu", "İç bacak uzunluğu (cm)"]      # header_row
     assert [t for t, _ in c["steps"]] == ["Bel", "Basen", "İç bacak uzunluğu"]
-    assert c["source"] == sg.MS_URL and c["drawing"] is None
+    assert c["source"] == sg.MS_URL
+    # H&M's women's lower-body drawing, each step numbered like its marker (1 waist, 2 hips, 3 inside leg)
+    assert c["drawing"] == sg.MS_DRAWINGS["women_lower"][0] and c["step_numbers"] == [1, 2, 3]
+    assert c["blocks"][0]["ru"] == ("eu", 2) and c["blocks"][1]["ru"] is None
 
 
 def test_ms_chart_names_the_missing_table():
@@ -120,7 +123,7 @@ def test_hm_chart_keeps_the_regular_table_with_sizes_down_the_rows():
     c = sg.hm_chart(hm_guide())
     assert c["headline"] == "Üstler, bluzlar vb." and c["type"] == "upperbody"
     assert c["blocks"] == [{"title": None, "rows": [["Beden", "EUR", "Göğüs cm"], ["XS", "32", "78"],
-                                                    ["S", "34–36", "82.5"]]}]
+                                                    ["S", "34–36", "82.5"]], "ru": ("letter", 0)}]
     assert c["steps"] == [("Göğüs", "Göğsünü en geniş kısımdan ölç."), ("Bel", "Belini en dar kısmından ölç.")]
     assert c["notes"] == ["Lütfen çiplak ayakla ölç."]
     assert c["drawing"].endswith("_1.png")
@@ -224,6 +227,103 @@ def test_in_hm_quiet():
     assert not sg.in_hm_quiet(datetime(2026, 12, 18, 0, 4))
 
 
+# --- Russian sizes (owner 2026-12-18: "add russian sizes for all size charts") -------------------------------
+
+@pytest.mark.parametrize("value, rule, want", [
+    ("S", "letter", "44"), ("XS", "letter", "42"), ("XXXL", "letter", "54"), ("XXXXXL", "letter", "58"),
+    ("4XL", "letter", "56"), ("36", "letter", None), ("34", "eu", "40"), ("36–38", "eu", "42–44"),
+    ("35", "eu", None), ("8", "eu", None), ("XS", "eu", None), ("39.5", "shoe", "38.5"), ("42", "shoe", "41"),
+    ("35.5–38", "shoe", "34.5–37"), ("", "letter", None), ("40", "other", None),
+])
+def test_ru_size_value(value, rule, want):
+    assert sg.ru_size_value(value, rule) == want
+
+
+def test_ru_sizes_follow_the_listing_rules():
+    """The chart's Russian size is the one our listings set (attribute 4295), so it matches Ozon's size picker."""
+    import ozon_mapping as om
+    for letter, want in om.LETTER_TO_RU_SIZE.items():
+        assert sg.ru_size_value(letter, "letter") == want
+    for uk, want in om.UK_TO_RU_SIZE.items():       # M&S "36 (UK 8)": UK -> RU = EU + 6
+        assert sg.ru_size_value(om.UK_TO_EU_SIZE[uk], "eu") == want
+    for eu in range(32, 57, 2):                     # hm_catalog.ru_size: an EU number -> EU + 6
+        assert sg.ru_size_value(str(eu), "eu") == str(eu + 6)
+
+
+def test_with_ru_column_goes_after_the_first_column():
+    block = {"rows": [["BEDEN", "BEDEN (İNGİLTERE)", "AVRUPA BEDENİ"], ["XS", "6", "34"], ["S", "8", "?"]],
+             "ru": ("eu", 2)}
+    assert sg.ru_sizes(block) == [("XS", "40"), ("S", None)]
+    rows, col = sg.with_ru_column(block, [["Размер", "UK", "EU"], ["XS", "6", "34"], ["S", "8", "?"]])
+    assert col == 1 and rows == [["Размер", "Российский размер", "UK", "EU"], ["XS", "40", "6", "34"],
+                                 ["S", "—", "8", "?"]]
+    assert sg.with_ru_column({"rows": block["rows"]}, block["rows"]) == (block["rows"], None)        # no rule
+    assert sg.with_ru_column({**block, "ru": ("letter", 1)}, block["rows"]) == (block["rows"], None)  # no value
+    shoe = {"rows": [["UK", "EU"], ["6", "39.5"]], "ru": ("shoe", 1)}
+    assert sg.with_ru_column(shoe, shoe["rows"])[0][0][1] == "Российский размер обуви"
+
+
+def test_hm_ru_rule():
+    assert sg.hm_ru_rule([["Beden", "EUR"], ["XS", "32"]], "upperbody") == ("letter", 0)
+    assert sg.hm_ru_rule([["EUR", "Bel cm"], ["32", "62–64"]], "lowerbodyNumeric") == ("eu", 0)
+    assert sg.hm_ru_rule([["EUR", "Ayak uzunluğu cm"], ["36", "23"]], "footwear") == ("shoe", 0)
+    assert sg.hm_ru_rule([["Yaş", "Boy"]], "kids") is None and sg.hm_ru_rule([], None) is None
+
+
+def test_every_ms_chart_has_russian_sizes_and_a_drawing_where_it_fits():
+    import re as _re
+    for key, spec in sg.MS_CHARTS.items():
+        assert spec["tables"][0].get("ru"), key                        # the size table has a rule
+        rule, col = spec["tables"][0]["ru"]
+        assert rule in ("letter", "eu", "shoe") and col < len(spec["tables"][0].get("header_row")
+                                                              or spec["tables"][0]["header"]), key
+        if key.endswith("socks"):
+            assert not spec.get("drawing"), key                        # M&S gives no foot length
+            continue
+        src, markers = sg.MS_DRAWINGS[spec["drawing"]]
+        assert src.startswith(sg.HM_DRAWING_BASE) and _re.search(r"_1\.png$", src)
+        numbered = [markers.get(s) for s in spec["steps"]]
+        assert [n for n in numbered if n] and set(spec["steps"]) - set(markers) <= {"neck_m"}, key
+    assert {src for src, _ in sg.MS_DRAWINGS.values()} <= sg.wanted_drawings({})
+
+
+def test_ru_chart_for_ms_socks_has_no_cm_subtitle_and_numbers_steps():
+    tables = [[["BEDEN", "AVRUPA BEDENİ"], ["3", "35.5"], ["4", "37"]]]
+    c = sg.ru_chart("M&S", "women", "Socks", sg.ms_chart("w_socks", tables))
+    assert c["subtitle"] is None and c["step_numbers"] is None
+    assert c["blocks"][0]["rows"] == [["Размер обуви (Великобритания)", "Российский размер обуви",
+                                       "Размер обуви (Европа)"], ["3", "34,5", "35,5"], ["4", "36", "37"]]
+    assert c["collection"] == "Таблица размеров коллекции Marks & Spencer"
+
+
+def test_render_draws_the_logo_and_lays_short_two_column_tables_sideways(tmp_path, monkeypatch):
+    from PIL import Image
+    assert sgi.logo("H&M") is not None and sgi.logo("M&S") is not None      # size_guide_assets/ in git
+    chart = {"brand": "M&S", "title": "Женщины · Брюки", "collection": ru.collection_line("M&S"),
+             "subtitle": ru.SUBTITLE, "steps": [("Обхват талии", "x"), ("Обхват шеи", "y")],
+             "step_numbers": [1, None],
+             "blocks": [{"title": None, "rows": [["Размер", "Российский размер"], ["XS", "42"]], "ru_col": 1},
+                        {"title": None, "rows": [["Длина брюк", "Длина, см"], ["Короткая", "74"], ["Длинная", "84"]]}],
+             "notes": ["n"], "drawing": None}
+    widths = []
+    real = sgi._table
+    monkeypatch.setattr(sgi, "_table", lambda cv, rows, *a, **k: (widths.append(len(rows[0])), real(cv, rows, *a, **k)))
+    scale = sgi.render(chart, tmp_path / "c.jpg")
+    assert scale == sgi.MAX_SCALE
+    assert widths[-1] == 3          # the leg-length table: 2 columns x 2 rows -> 3 columns sideways
+    with Image.open(tmp_path / "c.jpg") as im:
+        assert im.size == (1200, 1600)
+        top = im.convert("RGB").getpixel((600, 3))
+        assert abs(top[1] - sgi.ACCENT["M&S"][1]) < 30 and top[0] < 60      # the brand's bar at the top edge
+    monkeypatch.setattr(sgi, "_LOGOS", {"M&S": None})                        # a missing logo: the name instead
+    assert sgi.render(chart, tmp_path / "d.jpg") > 0
+
+
+def test_size_chart_ru_line():
+    assert ui.size_chart_ru_line({"ru_sizes": [["XS", "42"], ["3", "34.5"], ["S", None], "x"]}) == "XS → 42 · 3 → 34,5"
+    assert ui.size_chart_ru_line({}) == "" and ui.size_chart_ru_line(None) == ""
+
+
 # --- Russian -------------------------------------------------------------------------------------------------
 
 def test_needs_translation_leaves_sizes_and_numbers():
@@ -239,6 +339,7 @@ def test_translate_ignores_case_and_spaces_and_reports_gaps():
     with pytest.raises(ru.Untranslated):
         ru.translate("Bilinmeyen metin")
     assert ru.chart_title("H&M", "women", "Trousers") == "Женщины · Брюки"
+    assert ru.collection_line("M&S") == "Таблица размеров коллекции Marks & Spencer"
 
 
 def test_translations_are_russian():
@@ -269,12 +370,14 @@ def test_ru_chart_and_render(tmp_path, monkeypatch):
     chart = sg.ru_chart("H&M", "women", "Top", sg.hm_chart(hm_guide(img=src)))
     assert chart["title"] == "Женщины · Топы"
     assert chart["steps"][0] == ("Обхват груди", "Измерьте обхват груди в самом широком месте.")
-    assert chart["blocks"][0]["rows"][0] == ["Размер", "EUR", "Обхват груди, см"]
-    assert chart["blocks"][0]["rows"][2] == ["S", "34–36", "82,5"]      # Russian decimal comma
+    assert chart["blocks"][0]["rows"][0] == ["Размер", "Российский размер", "EUR", "Обхват груди, см"]
+    assert chart["blocks"][0]["rows"][2] == ["S", "44", "34–36", "82,5"]      # Russian decimal comma
+    assert chart["blocks"][0]["ru_col"] == 1
+    assert chart["collection"] == "Таблица размеров коллекции H&M" and chart["subtitle"] == ru.SUBTITLE
     assert chart["drawing_crop"] == 0.5 and chart["drawing"]
     path = tmp_path / "out" / "hm_women_top.jpg"
     scale = sgi.render(chart, path)
-    assert 0.5 <= scale <= 1.0
+    assert sgi.MIN_SCALE <= scale <= sgi.MAX_SCALE
     with Image.open(path) as im:
         assert im.format == "JPEG" and im.size == (1200, 1600)
 
@@ -284,7 +387,8 @@ def _write_build(tmp_path, entry_over=None, manifest_over=None):
     entry = {"key": "ms_women_top", "brand": "M&S", "gender": "women", "category": "Top",
              "title_ru": "Женщины · Топы", "headline_tr": "KADIN ÜSTLER", "live_offers": 687,
              "translations": [["Bel", "Обхват талии, см"], ["XS", "XS"]], "status": "awaiting_go",
-             "file": "ms_women_top.jpg", **(entry_over or {})}
+             "file": "ms_women_top.jpg", "ru_sizes": [["XS", "40"], ["S", "42"]], "drawing_drawn": True,
+             **(entry_over or {})}
     Image.new("RGB", (1200, 1600), "white").save(tmp_path / "ms_women_top.jpg", "JPEG")
     data = {"version": 1, "built_at": "2026-12-18T12:40:00", "charts": {"ms_women_top": entry}, "problems": [],
             "notes": [], "untranslated": [], **(manifest_over or {})}
@@ -294,7 +398,8 @@ def _write_build(tmp_path, entry_over=None, manifest_over=None):
 
 def test_check_passes_on_a_good_build(tmp_path):
     lines, problems = sg.check(_write_build(tmp_path), app_helpers={
-        n: getattr(ui, n) for n in ("size_chart_rows", "size_chart_summary", "size_chart_pairs")})
+        n: getattr(ui, n) for n in ("size_chart_rows", "size_chart_summary", "size_chart_pairs",
+                                    "size_chart_ru_line")})
     assert problems == []
     assert lines[0].startswith("Size charts: 1 (M&S 1, H&M 0)")
     assert lines[-1].startswith("App: 1 charts (M&S 1, H&M 0) for 687 live offers")
@@ -318,9 +423,18 @@ def test_check_names_what_is_wrong(tmp_path):
     assert any("helpers failed" in p for p in sg.check(path, app_helpers=broken)[1])
 
 
+def test_check_wants_russian_sizes_and_the_drawing(tmp_path):
+    problems = sg.check(_write_build(tmp_path, {"ru_sizes": [], "drawing_drawn": False}))[1]
+    assert "ms_women_top: no Russian sizes (owner 2026-12-18: every chart shows them)" in problems
+    assert "ms_women_top: drawn without its measuring drawing" in problems
+    no_line = {"size_chart_rows": ui.size_chart_rows, "size_chart_summary": ui.size_chart_summary,
+               "size_chart_pairs": ui.size_chart_pairs, "size_chart_ru_line": lambda e: ""}
+    assert any("shows no Russian sizes" in p for p in sg.check(_write_build(tmp_path), app_helpers=no_line)[1])
+
+
 def test_check_loads_the_app_helpers():
     helpers = sg.app_helpers()
-    assert set(helpers) == {"size_chart_rows", "size_chart_summary", "size_chart_pairs"}
+    assert set(helpers) == {"size_chart_rows", "size_chart_summary", "size_chart_pairs", "size_chart_ru_line"}
 
 
 def test_size_charts_check_is_listed():
@@ -336,7 +450,8 @@ def test_size_charts_check_is_listed():
 MANIFEST = {"built_at": "2026-12-18T12:40:18", "problems": [], "untranslated": [], "charts": {
     "hm_men_t_shirt": {"brand": "H&M", "gender": "men", "category": "T-Shirt", "live_offers": 27,
                        "status": "awaiting_go", "file": "hm_men_t_shirt.jpg", "headline_tr": "Üstler",
-                       "title_ru": "Мужчины · Футболки", "translations": [["Bel cm", "Обхват талии, см"]]},
+                       "title_ru": "Мужчины · Футболки", "translations": [["Bel cm", "Обхват талии, см"]],
+                       "ru_sizes": [["XS", "42"], ["S", "44"]]},
     "ms_women_top": {"brand": "M&S", "gender": "women", "category": "Top", "live_offers": 1687,
                      "status": "awaiting_go", "file": "ms_women_top.jpg"},
     "ms_men_top": {"brand": "M&S", "gender": "men", "category": "Top", "live_offers": 155, "status": "pushed"},
@@ -427,6 +542,7 @@ def test_size_charts_tab_in_real_tk(tmp_path, monkeypatch):
         tab._show("hm_men_t_shirt")
         text = tab.text.get("1.0", "end")
         assert "Bel cm" in text and "Обхват талии, см" in text and "27 live offers" in text
+        assert "XS → 42 · S → 44" in text and "Российский размер" in text
         assert "3 charts" in tab.summary.cget("text")
     finally:
         root.destroy()

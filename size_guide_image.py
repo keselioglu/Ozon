@@ -1,15 +1,21 @@
 """
 Draws one size chart as a JPEG (size_guides.py, owner 2026-12-18): 1200 x 1600 (3:4, like Ozon's clothing
-photos), white, everything in Russian:
+photos), white, everything in Russian. It is a product photo, so it is laid out to look good (owner 2026-12-18:
+"These will be a product photo so they should look attractive, add HM and MS logos on top instead of text and
+under that write sth like Marks and spencer collection size chart"):
 
-  brand line, "ТАБЛИЦА РАЗМЕРОВ", "<Женщины|Мужчины> · <category>"
-  "КАК ИЗМЕРИТЬ": the brand's measurement drawing (H&M) on the left, the numbered steps on the right
-  the table(s): dark header row, striped rows, each with its title (e.g. "Обычная длина")
+  a thin bar in the brand's colour at the top and bottom edge
+  the brand's logo (size_guide_assets/), "Таблица размеров коллекции <brand>", a badge "Женщины · Брюки" and
+  "Мерки тела в сантиметрах"
+  "Как измерить" in a light grey panel: the measurement drawing on a white card on the left, the numbered steps
+  (filled circles in the brand's colour; a step the drawing has no marker for gets a dot) on the right
+  the table(s): header row in the brand's colour, rounded corners, light striped rows, the "Российский размер"
+  column tinted and bold
   the notes, small and grey
 
-The content is drawn at a scale that fits the page (1.0 down to MIN_SCALE); a column too narrow for its text
-wraps it. Pure apart from reading fonts / the drawing and writing the file. Fonts: Arial (Cyrillic) from
-C:\\Windows\\Fonts, else Segoe UI, else DejaVu, else Pillow's default.
+The content is drawn at the largest scale that fits (MAX_SCALE down to MIN_SCALE) and centred vertically; a column
+too narrow for its text wraps it. Pure apart from reading fonts / the logo / the drawing and writing the file.
+Fonts: Segoe UI, else Arial (both Cyrillic) from C:\\Windows\\Fonts, else DejaVu, else Pillow's default.
 """
 from pathlib import Path
 
@@ -17,20 +23,30 @@ from PIL import Image, ImageDraw, ImageFont
 
 W, H = 1200, 1600
 MARGIN = 70
+EDGE = 12                 # the brand-coloured bar at the top and bottom edge
+MAX_SCALE = 1.15
 MIN_SCALE = 0.5
 QUALITY = 92
-INK = (20, 20, 20)
-GREY = (95, 95, 95)
-LIGHT = (243, 243, 243)
-LINE = (210, 210, 210)
-HEAD_BG = (28, 28, 28)
+INK = (24, 24, 24)
+GREY = (100, 100, 100)
+PANEL = (245, 245, 245)
+LINE = (222, 222, 222)
+WHITE = (255, 255, 255)
 ACCENT = {"H&M": (204, 7, 30), "M&S": (0, 86, 63)}
-BRAND_TEXT = {"H&M": "H&M", "M&S": "MARKS & SPENCER"}
+TINT = {"H&M": (253, 236, 238), "M&S": (229, 241, 236)}      # the Russian size column
+STRIPE = (247, 247, 247)
+BRAND_TEXT = {"H&M": "H&M", "M&S": "MARKS & SPENCER"}       # only when the logo file is missing
+ASSETS = Path(__file__).resolve().parent / "size_guide_assets"
+LOGO_FILE = {"H&M": "hm_logo.png", "M&S": "ms_logo.png"}
+LOGO_H = {"H&M": 118, "M&S": 92}                             # the M&S mark is wide and thin, H&M's tall
+DRAWING_MAX_H = 380
+SIDEWAYS_MAX_ROWS = 6     # a two-column table this short (M&S leg lengths) is laid out sideways
 
 FONT_DIRS = [Path(r"C:\Windows\Fonts"), Path("/usr/share/fonts/truetype/dejavu")]
-REGULAR = ["arial.ttf", "segoeui.ttf", "DejaVuSans.ttf"]
-BOLD = ["arialbd.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf"]
+REGULAR = ["segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"]
+BOLD = ["segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
 _FONTS = {}
+_LOGOS = {}
 
 
 def font(size, bold=False):
@@ -48,6 +64,20 @@ def font(size, bold=False):
                 break
         _FONTS[key] = f or ImageFont.load_default()
     return _FONTS[key]
+
+
+def logo(brand):
+    """The brand's logo (RGBA) or None when the file is missing / unreadable."""
+    if brand not in _LOGOS:
+        im = None
+        name = LOGO_FILE.get(brand)
+        if name and (ASSETS / name).is_file():
+            try:
+                im = Image.open(ASSETS / name).convert("RGBA")
+            except OSError:
+                im = None
+        _LOGOS[brand] = im
+    return _LOGOS[brand]
 
 
 def text_w(draw, s, f):
@@ -71,42 +101,176 @@ def wrap(draw, s, f, width):
 
 
 class Canvas:
-    """Draws top-down at a scale; with draw=None only measures (the height)."""
+    """Draws top-down at a scale; with img=None only measures (the height)."""
 
-    def __init__(self, scale, img=None):
+    def __init__(self, scale, img=None, top=MARGIN):
         self.s = scale
         self.img = img
+        self.draw = img is not None
         self.d = ImageDraw.Draw(img) if img is not None else ImageDraw.Draw(Image.new("RGB", (W, 10)))
-        self.y = MARGIN
+        self.y = top
 
     def px(self, v):
         return int(round(v * self.s))
 
-    def text(self, x, s, size, bold=False, fill=INK, width=None, gap=1.25):
+    def text(self, x, s, size, bold=False, fill=INK, width=None, gap=1.3, center=False):
         f = font(self.px(size), bold)
         lines = wrap(self.d, s, f, width) if width else [s]
         lh = self.px(size * gap)
         for ln in lines:
-            if self.img is not None:
-                self.d.text((x, self.y), ln, font=f, fill=fill)
+            if self.draw:
+                lx = x + (width - text_w(self.d, ln, f)) / 2 if center and width else x
+                self.d.text((lx, self.y), ln, font=f, fill=fill)
             self.y += lh
         return len(lines)
 
 
-def _table(cv, rows, x0, width):
-    """One table; the first row is the header. Column widths follow the text, the first column a bit wider."""
+def _header(cv, chart, left, width):
+    brand = chart.get("brand")
+    accent = ACCENT.get(brand, INK)
+    im = logo(brand)
+    if im is not None:
+        lh = cv.px(LOGO_H.get(brand, 100))
+        lw = int(im.width * lh / im.height)
+        if cv.draw:
+            cv.img.paste(im.resize((lw, lh), Image.LANCZOS), (int(left + (width - lw) / 2), cv.y),
+                         im.resize((lw, lh), Image.LANCZOS))
+        cv.y += lh + cv.px(26)
+    else:
+        cv.text(left, BRAND_TEXT.get(brand, brand or ""), 44, bold=True, fill=accent, width=width, center=True)
+        cv.y += cv.px(10)
+    line, size = chart.get("collection") or "", 40
+    while size > 26 and text_w(cv.d, line, font(cv.px(size), True)) > width:   # always one line
+        size -= 1
+    cv.text(left, line, size, bold=True, width=width, center=True, gap=1.25)
+    cv.y += cv.px(16)
+    title = chart.get("title") or ""
+    if title:   # the badge: "Женщины · Брюки" in white on the brand's colour
+        f = font(cv.px(29), True)
+        tw = text_w(cv.d, title, f)
+        padx, h = cv.px(30), cv.px(29 * 1.75)
+        bw = min(width, tw + 2 * padx)
+        x0 = left + (width - bw) / 2
+        if cv.draw:
+            cv.d.rounded_rectangle([x0, cv.y, x0 + bw, cv.y + h], radius=h // 2, fill=accent)
+            bbox = cv.d.textbbox((0, 0), title, font=f)
+            cv.d.text((x0 + (bw - tw) / 2, cv.y + (h - (bbox[3] + bbox[1])) / 2), title, font=f, fill=WHITE)
+        cv.y += h + cv.px(16)
+    if chart.get("subtitle"):
+        cv.text(left, chart["subtitle"], 24, fill=GREY, width=width, center=True)
+    cv.y += cv.px(28)
+
+
+def _drawing(chart):
+    path = chart.get("drawing")
+    if not path or not Path(path).exists():
+        return None
+    try:
+        im = Image.open(path).convert("RGBA")
+    except OSError:
+        return None
+    crop = chart.get("drawing_crop")
+    if crop and 0 < crop < 1:   # H&M's maternity drawings: the regular figure is the left half
+        im = im.crop((0, 0, max(1, int(im.width * crop)), im.height))
+    bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+    bg.alpha_composite(im)
+    return bg.convert("RGB")
+
+
+def _steps_body(cv, chart, left, width, steps, numbers):
+    """The panel's content from cv.y: heading, drawing card, steps. -> the bottom y."""
+    accent = ACCENT.get(chart.get("brand"), INK)
+    pad = cv.px(30)
+    x0, inner = left + pad, width - 2 * pad
+    cv.y += pad
+    cv.text(x0, "КАК ИЗМЕРИТЬ", 28, bold=True, fill=accent)
+    cv.y += cv.px(10)
+    top = cv.y
+    tx, tw, card_h = x0, inner, 0
+    im = _drawing(chart)
+    if im is not None and im.width > 1.25 * im.height:   # a wide drawing (H&M's feet) goes above the steps
+        cpad = cv.px(14)
+        dw = min(inner - 2 * cpad, cv.px(640))
+        dh = int(im.height * dw / im.width)
+        if dh > cv.px(330):
+            dh = cv.px(330)
+            dw = int(im.width * dh / im.height)
+        cx = x0 + (inner - dw - 2 * cpad) / 2
+        if cv.draw:
+            cv.d.rounded_rectangle([cx, top, cx + dw + 2 * cpad, top + dh + 2 * cpad], radius=cv.px(16), fill=WHITE)
+            cv.img.paste(im.resize((dw, dh), Image.LANCZOS), (int(cx + cpad), top + cpad))
+        cv.y = top + dh + 2 * cpad + cv.px(22)
+        im = None
+    if im is not None:
+        dw = cv.px(260)
+        dh = int(im.height * dw / im.width)
+        if dh > cv.px(DRAWING_MAX_H):
+            dh = cv.px(DRAWING_MAX_H)
+            dw = int(im.width * dh / im.height)
+        cpad = cv.px(14)
+        card_h = dh + 2 * cpad
+        if cv.draw:
+            cv.d.rounded_rectangle([x0, top, x0 + dw + 2 * cpad, top + card_h], radius=cv.px(16), fill=WHITE)
+            cv.img.paste(im.resize((dw, dh), Image.LANCZOS), (x0 + cpad, top + cpad))
+        tx = x0 + dw + 2 * cpad + cv.px(34)
+        tw = inner - (tx - x0)
+    for i, (title, desc) in enumerate(steps):
+        n = numbers[i] if numbers and i < len(numbers) else (i + 1 if not numbers else None)
+        r = cv.px(19)
+        if cv.draw:
+            cy = cv.y + cv.px(19)
+            if n is None:   # a step the drawing has no marker for
+                rr = cv.px(7)
+                cv.d.ellipse([tx + r - rr, cy - rr, tx + r + rr, cy + rr], fill=accent)
+            else:
+                cv.d.ellipse([tx, cy - r, tx + 2 * r, cy + r], fill=accent)
+                f = font(cv.px(22), True)
+                bbox = cv.d.textbbox((0, 0), str(n), font=f)
+                cv.d.text((tx + r - (bbox[2] + bbox[0]) / 2, cy - (bbox[3] + bbox[1]) / 2), str(n), font=f,
+                          fill=WHITE)
+        x = tx + 2 * r + cv.px(18)
+        if title:
+            cv.text(x, title, 27, bold=True, width=tw - (x - tx), gap=1.25)
+        if desc:
+            cv.text(x, desc, 24, fill=(60, 60, 60), width=tw - (x - tx), gap=1.3)
+        cv.y += cv.px(12)
+    return max(cv.y, top + card_h) + pad
+
+
+def _steps(cv, chart, left, width):
+    steps = [(a, b) for a, b in chart.get("steps") or [] if a or b]
+    if not steps and not chart.get("drawing"):
+        return
+    numbers = chart.get("step_numbers")
+    y0 = cv.y
+    probe = Canvas(cv.s, None, top=y0)
+    bottom = _steps_body(probe, chart, left, width, steps, numbers)
+    if cv.draw:
+        cv.d.rounded_rectangle([left, y0, left + width, bottom], radius=cv.px(24), fill=PANEL)
+    cv.y = y0
+    _steps_body(cv, chart, left, width, steps, numbers)
+    cv.y = bottom + cv.px(30)
+
+
+def _table(cv, rows, x0, width, brand, ru_col=None):
+    """One table; the first row is the header. Column widths follow the text; the Russian size column is tinted."""
     if not rows:
         return
+    accent = ACCENT.get(brand, INK)
+    tint = TINT.get(brand, STRIPE)
     ncol = max(len(r) for r in rows)
     rows = [list(r) + [""] * (ncol - len(r)) for r in rows]
-    fs = 26 if ncol <= 6 else (23 if ncol <= 8 else 20)
+    fs = 27 if ncol <= 5 else (24 if ncol <= 7 else 21)
     fb, fr = font(cv.px(fs), True), font(cv.px(fs), False)
-    pad = cv.px(14)
-    need = [max(text_w(cv.d, r[c], fb if (i == 0 or c == 0) else fr) for i, r in enumerate(rows)) + 2 * pad
-            for c in range(ncol)]
+    hf = font(cv.px(fs - 3), True)
+    pad = cv.px(12)
+
+    def cell_font(i, c):
+        return hf if i == 0 else (fb if c in (0, ru_col) else fr)
+
+    need = [max(text_w(cv.d, r[c], cell_font(i, c)) for i, r in enumerate(rows)) + 2 * pad for c in range(ncol)]
     # a header wider than its column wraps; give each column at least its widest value, then share the rest
-    vals = [max([text_w(cv.d, r[c], fb if c == 0 else fr) for r in rows[1:]] or [0]) + 2 * pad
-            for c in range(ncol)]
+    vals = [max([text_w(cv.d, r[c], cell_font(1, c)) for r in rows[1:]] or [0]) + 2 * pad for c in range(ncol)]
     base = sum(vals)
     if base >= width:
         widths = [width * v / base for v in vals]
@@ -117,109 +281,84 @@ def _table(cv, rows, x0, width):
         widths = [v + (extra * w / tw if tw else extra / ncol) for v, w in zip(vals, want)]
         if tw and tw < extra:
             widths = [v + w + (extra - tw) / ncol for v, w in zip(vals, want)]
-    lh = cv.px(fs * 1.25)
+    radius = cv.px(14)
+    top = cv.y
+    n = len(rows)
     for i, r in enumerate(rows):
-        f_row = [fb if (i == 0 or c == 0) else fr for c in range(ncol)]
-        cells = [wrap(cv.d, r[c], f_row[c], max(10, widths[c] - 2 * pad)) for c in range(ncol)]
-        h = max(len(c) for c in cells) * lh + 2 * cv.px(12)
-        if cv.img is not None:
-            bg = HEAD_BG if i == 0 else (LIGHT if i % 2 == 0 else (255, 255, 255))
-            cv.d.rectangle([x0, cv.y, x0 + width, cv.y + h], fill=bg)
+        fonts = [cell_font(i, c) for c in range(ncol)]
+        lh = cv.px((fs - 3 if i == 0 else fs) * 1.28)
+        cells = [wrap(cv.d, r[c], fonts[c], max(10, widths[c] - 2 * pad)) for c in range(ncol)]
+        h = max(len(c) for c in cells) * lh + 2 * cv.px(13 if i == 0 else 10)
+        if cv.draw:
+            y0, y1 = cv.y, cv.y + h
+            if i == 0:
+                cv.d.rounded_rectangle([x0, y0, x0 + width, y1], radius=radius, fill=accent,
+                                       corners=(True, True, False, False))
+            else:
+                bg = STRIPE if i % 2 == 0 else WHITE
+                last = i == n - 1
+                if last:
+                    cv.d.rounded_rectangle([x0, y0, x0 + width, y1], radius=radius, fill=bg,
+                                           corners=(False, False, True, True))
+                else:
+                    cv.d.rectangle([x0, y0, x0 + width, y1], fill=bg)
+                if ru_col is not None:
+                    cx = x0 + sum(widths[:ru_col])
+                    cv.d.rectangle([cx, y0, cx + widths[ru_col], y1], fill=tint)
             x = x0
             for c in range(ncol):
                 lines = cells[c]
                 ty = cv.y + (h - len(lines) * lh) / 2
+                color = WHITE if i == 0 else (accent if c == ru_col else INK)
                 for ln in lines:
-                    tw_ = text_w(cv.d, ln, f_row[c])
-                    cv.d.text((x + (widths[c] - tw_) / 2, ty), ln, font=f_row[c],
-                              fill=(255, 255, 255) if i == 0 else INK)
+                    cv.d.text((x + (widths[c] - text_w(cv.d, ln, fonts[c])) / 2, ty), ln, font=fonts[c], fill=color)
                     ty += lh
                 x += widths[c]
-            cv.d.line([x0, cv.y + h, x0 + width, cv.y + h], fill=LINE, width=1)
         cv.y += h
+    if cv.draw:   # a thin frame round the body
+        cv.d.rounded_rectangle([x0, top, x0 + width, cv.y], radius=radius, outline=LINE, width=max(1, cv.px(2)))
 
 
 def _layout(chart, cv):
     left, width = MARGIN, W - 2 * MARGIN
-    brand = chart.get("brand")
-    cv.text(left, BRAND_TEXT.get(brand, brand or ""), 34, bold=True, fill=ACCENT.get(brand, INK))
-    cv.y += cv.px(6)
-    cv.text(left, "ТАБЛИЦА РАЗМЕРОВ", 62, bold=True)
-    cv.text(left, chart.get("title") or "", 38, fill=GREY, width=width)
-    if chart.get("subtitle"):
-        cv.text(left, chart["subtitle"], 26, fill=GREY, width=width)
-    cv.y += cv.px(18)
-    if cv.img is not None:
-        cv.d.line([left, cv.y, left + width, cv.y], fill=INK, width=max(1, cv.px(3)))
-    cv.y += cv.px(30)
-
-    steps = [(a, b) for a, b in chart.get("steps") or [] if a or b]
-    drawing = chart.get("drawing")
-    if steps or drawing:
-        cv.text(left, "КАК ИЗМЕРИТЬ", 32, bold=True)
-        cv.y += cv.px(10)
-        top = cv.y
-        tx, tw = left, width
-        dh = 0
-        if drawing and Path(drawing).exists():
-            try:
-                im = Image.open(drawing).convert("RGBA")
-                crop = chart.get("drawing_crop")
-                if crop and 0 < crop < 1:   # H&M's maternity drawings: the regular figure is the left half
-                    im = im.crop((0, 0, max(1, int(im.width * crop)), im.height))
-                dw = cv.px(300)
-                dh = int(im.height * dw / im.width)
-                if dh > cv.px(460):
-                    dh = cv.px(460)
-                    dw = int(im.width * dh / im.height)
-                if cv.img is not None:
-                    bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
-                    bg.alpha_composite(im)
-                    cv.img.paste(bg.convert("RGB").resize((dw, dh), Image.LANCZOS), (left, top))
-                tx, tw = left + dw + cv.px(40), width - dw - cv.px(40)
-            except OSError:
-                dh = 0
-        for n, (title, desc) in enumerate(steps, 1):
-            r = cv.px(19)
-            if cv.img is not None:
-                cy = cv.y + r
-                cv.d.ellipse([tx, cy - r, tx + 2 * r, cy + r], outline=INK, width=max(1, cv.px(2)))
-                f = font(cv.px(22), True)
-                cv.d.text((tx + r - text_w(cv.d, str(n), f) / 2, cy - cv.px(13)), str(n), font=f, fill=INK)
-            x = tx + 2 * r + cv.px(18)
-            if title:
-                cv.text(x, title, 27, bold=True, width=tw - (x - tx))
-            if desc:
-                cv.text(x, desc, 25, width=tw - (x - tx))
-            cv.y += cv.px(12)
-        cv.y = max(cv.y, top + dh) + cv.px(26)
-
+    _header(cv, chart, left, width)
+    _steps(cv, chart, left, width)
     for b in chart.get("blocks") or []:
         if b.get("title"):
-            cv.text(left, b["title"], 30, bold=True, width=width)
+            cv.text(left, b["title"], 29, bold=True, width=width)
             cv.y += cv.px(6)
-        _table(cv, b["rows"], left, width)
-        cv.y += cv.px(30)
+        rows = b["rows"]
+        if b.get("ru_col") is None and rows and all(len(r) == 2 for r in rows) and \
+                2 <= len(rows) - 1 <= SIDEWAYS_MAX_ROWS:
+            rows = [list(c) for c in zip(*rows)]
+        _table(cv, rows, left, width, chart.get("brand"), b.get("ru_col"))
+        cv.y += cv.px(28)
     for n in chart.get("notes") or []:
-        cv.text(left, n, 22, fill=GREY, width=width)
+        cv.text(left, n, 21, fill=GREY, width=width, gap=1.3)
         cv.y += cv.px(6)
     return cv.y + MARGIN // 2
 
 
 def fit_scale(chart):
-    """The largest scale (1.0 down to MIN_SCALE, steps of 0.05) at which the chart fits the page height."""
-    s = 1.0
-    while s > MIN_SCALE and _layout(chart, Canvas(s)) > H:
+    """The largest scale (MAX_SCALE down to MIN_SCALE, steps of 0.05) at which the chart fits the page height."""
+    s = MAX_SCALE
+    while s > MIN_SCALE and _layout(chart, Canvas(s)) > H - EDGE:
         s = round(s - 0.05, 2)
     return s
 
 
 def render(chart, path):
-    """chart = {brand, title, subtitle, steps [(title, text)], blocks [{title, rows}], notes, drawing} in
-    Russian -> JPEG at `path` (W x H). -> the scale used."""
+    """chart = {brand, title, collection, subtitle, steps [(title, text)], step_numbers, blocks [{title, rows,
+    ru_col}], notes, drawing, drawing_crop} in Russian -> JPEG at `path` (W x H). -> the scale used."""
     s = fit_scale(chart)
-    img = Image.new("RGB", (W, H), (255, 255, 255))
-    _layout(chart, Canvas(s, img))
+    height = _layout(chart, Canvas(s)) - MARGIN   # content from MARGIN on
+    top = max(MARGIN, (H - height) // 2)          # centred when there is room
+    img = Image.new("RGB", (W, H), WHITE)
+    accent = ACCENT.get(chart.get("brand"), INK)
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, W, EDGE], fill=accent)
+    d.rectangle([0, H - EDGE, W, H], fill=accent)
+    _layout(chart, Canvas(s, img, top=top))
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     img.save(path, "JPEG", quality=QUALITY, optimize=True)
