@@ -16,7 +16,7 @@ Each run:
      removed), different source article (M&S T-code / H&M 7-digit product), different colour (else distinct
      10097). Never: mixed offer_id families (MS-/SML-/MAR-/...), old (< 2026-08-01) with new M&S listings, any
      offer with an ERROR-level error (SPU duplicate included), a non-unique aspect tuple on the merged page.
-  2. Photo check (Claude vision, ANTHROPIC_API_KEY, model LOOKALIKE_MODEL default claude-sonnet-5-5): the main
+  2. Photo check (Claude vision, ANTHROPIC_API_KEY, model LOOKALIKE_MODEL default claude-haiku-5-5, effort low): the main
      image + 1 more of both pages; merge only on same_design true with confidence "high". Every verdict is
      cached in lookalike_verdicts.json (pair -> verdict, reason, model, date): a pair is judged once.
   3. Merge (--apply): the smaller page's offers get the bigger page's 8292, nothing else
@@ -56,7 +56,8 @@ MAX_PAGES = 30
 UPDATE_SHARE = 0.20
 MAX_JUDGE = 80                       # new photo verdicts a run (Claude calls)
 OLD_MS_BEFORE = "2026-08-01"
-DEFAULT_MODEL = "claude-sonnet-5-5"
+DEFAULT_MODEL = "claude-haiku-5-5"   # owner 2026-12-18: Haiku for cost (Sonnet was $2.75/day)
+EFFORT = "low"                       # thinking counts against max_tokens; low keeps the short JSON answer whole
 ERROR_LEVEL = "ERROR_LEVEL_ERROR"
 
 HERE = Path(__file__).resolve().parent
@@ -395,7 +396,8 @@ def judge(images_a, images_b, *, client=None, model=None, fetch=None):
     content = [{"type": "text", "text": "Listing A:"}] + [_image_block(u, fetch) for u in images_a[:2]]
     content += [{"type": "text", "text": "Listing B:"}] + [_image_block(u, fetch) for u in images_b[:2]]
     content.append({"type": "text", "text": PROMPT})
-    resp = client.messages.create(model=model, max_tokens=300, messages=[{"role": "user", "content": content}])
+    resp = client.messages.create(model=model, max_tokens=1000, output_config={"effort": EFFORT},
+                                  messages=[{"role": "user", "content": content}])
     import ai_usage
     ai_usage.record(resp, "lookalike")
     text = "".join(getattr(b, "text", "") for b in resp.content)

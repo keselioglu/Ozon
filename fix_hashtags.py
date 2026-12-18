@@ -43,7 +43,8 @@ if sys.platform == "win32":
 
 from ozon_translations import PRODUCT_TRANSLATIONS
 
-MODEL = "claude-opus-5"
+MODEL = "claude-haiku-5-5"   # owner 2026-12-18: Haiku low for single-time uses
+EFFORT = "low"
 
 SYSTEM_PROMPT = """You generate Russian-language search hashtags for Ozon marketplace listings (women's \
 underwear and loungewear).
@@ -103,9 +104,9 @@ def generate_hashtags(article_code, entry, client):
     try:
         response = client.messages.create(
             model=MODEL,
-            max_tokens=256,
+            max_tokens=1000,
             system=SYSTEM_PROMPT,
-            output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
+            output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}, "effort": EFFORT},
             messages=[{"role": "user", "content": user_prompt}],
         )
         import ai_usage

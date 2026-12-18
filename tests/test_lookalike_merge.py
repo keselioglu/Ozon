@@ -173,7 +173,8 @@ def test_judge_sends_two_images_each():
                 text='{"same_design": true, "confidence": "high", "reason": "x"}')])
     v = lm.judge(["a1", "a2", "a3"], ["b1", "b2"], client=SimpleNamespace(messages=Msgs()))
     imgs = [c for c in seen["messages"][0]["content"] if c["type"] == "image"]
-    assert len(imgs) == 4 and v["verdict"] == "yes" and seen["model"] == "claude-sonnet-5-5"
+    assert len(imgs) == 4 and v["verdict"] == "yes" and seen["model"] == "claude-haiku-5-5"
+    assert seen["output_config"] == {"effort": "low"}
 
 
 def test_refused_merge_is_reverted_next_day():

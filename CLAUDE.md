@@ -855,7 +855,13 @@ log of daily/weekly spent in the ozon sales ui".
   1,200-token answer -> empty text); Haiku 5.5 effort **low** 30/30 (302-460 characters) at **$0.0015** a product,
   content 8/8 descriptions + 8/8 labels at $0.0009 a group. Before: about $17-24 a day ($14-21 new products,
   ~$1.50 content, ~$1 lookalike). Thinking counts against `max_tokens`: keep effort low, or answers get cut off.
-  `lookalike_merge.py` stays on Sonnet 5.5 (photos), `fix_hashtags.py` (manual) keeps its own model.
+  Owner 2026-12-18 "daily photo matching do it on Haiku. and for single time uses use haiku": **every** Claude
+  call in this repo runs on `claude-haiku-5-5` effort low: `lookalike_merge.py` (`DEFAULT_MODEL`, `EFFORT`,
+  max_tokens 1000; was Sonnet 5.5 = $2.75/day, 80 calls x ~16.7K photo tokens), `fix_hashtags.py`, and **any
+  one-off / scratch script** (no Sonnet/Opus for single-time jobs: the 12-17 review-merge photo check ran 587
+  Sonnet calls = $12.27 in one evening). One-off scripts also call `ai_usage.record(r, job)` and print the
+  expected cost before a big run. Test 12-18: Haiku low vs the 12-17 Sonnet verdicts on 20 photo pairs, 17/20
+  agree (2 Sonnet-yes -> Haiku-no, 1 Sonnet-no -> Haiku-yes), $0.0011 a pair (Sonnet ~$0.035).
 - **Spend log** `ai_usage.py`: every call site runs `ai_usage.record(response, job)` right after
   `messages.create` (jobs `new_products`, `content`, `lookalike`, `hashtags`) -> gitignored `ai_usage.jsonl`
   `{at, date, job, model, in, out, cache_read, cache_write, cost_usd}` (list prices in `PRICES`, cache read 0.1x,
