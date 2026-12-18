@@ -100,7 +100,9 @@ report. Shape:
    "sales": {window_from, window_to, revenue_usd, orders, units, skus,
              avg_ms_cost_pct, warehouse_pct {small, regular, unknown},
              brand_pct {M&S, H&M, Other}, top_category {label, units} | null,
-             non_usd_skipped} | null,
+             non_usd_skipped, window_hours (48),
+             max_cost_pct {pct, offer_id, brand} | null,
+             campaign_units_pct | null} | null,
    "lowest_margin": {live_prices_built, ratio_count {M&S: n, H&M: n},
                      brands {M&S, H&M: <margin entry> | null}} | null}
   <margin entry> = {offer_id, ratio_pct (cost / price %, 0.1), cost_usd,
@@ -116,8 +118,9 @@ stay M&S-only, unchanged); the top-level lowest_margin covers the whole live
 catalog with Ozon's price.price from catalog_live_prices.json (a local file
 that catalog_status.py writes earlier in the same Overview refresh, so no new
 Ozon call). A missing/corrupt price file gives lowest_margin null.
-The sales window is "34h": local midnight of yesterday until the run time (~10:00), sent to the
-posting APIs in UTC (sales_window_34h()). summarize_sales() applies the same
+The sales window is 48 h (task #427): now - 48h until now, sent to the posting
+APIs in UTC (sales_window_48h(); sales_window_34h / get_sales_34h are aliases
+kept for old callers). summarize_sales() applies the same
 rules as get_sales_window() (cancelled postings and non-USD items excluded,
 avg_ms_cost_pct M&S-only and quantity-weighted). orders = non-cancelled
 postings with at least one counted USD item; skus = distinct offer_ids sold.
@@ -126,7 +129,13 @@ delivery_method.warehouse_id when it is the small/regular warehouse, else
 warehouse_assignments.json, else unknown; brand via
 daily_plan.brand_for_offer_id(); category via products.csv article code ->
 daily_plan label ("Unknown" if unresolved, only picked as top when nothing
-else sold). Unknown values are null; splits are 0% when nothing sold. The
+else sold). Unknown values are null; splits are 0% when nothing sold.
+max_cost_pct (task #427) = the HIGHEST cost / sale price % among the sold
+units with a cost (M&S cost from price_history, H&M from hm_price_history,
+same USD/TRY rate), with its offer_id and brand; null when none has a cost.
+campaign_units_pct = % of counted units whose offer_id is enrolled in an
+active campaign at refresh time (get_campaign_metrics()'s
+.enrolled_offer_ids, never written to the JSON); null when unknown. The
 24h snapshot, markdown, Telegram text and daily_report_history.jsonl are
 unchanged.
 `python daily_report.py --overview-metrics-only` (task #231, run by
@@ -343,7 +352,9 @@ def get_campaign_metrics(usd_try_rate, ms_prices, hm_costs=None):
     lowest_margin}. live_skus = distinct enrolled product ids across every
     active campaign; the ratios cover enrolled entries whose offer has an M&S
     cost. lowest_margin = {M&S, H&M: margin entry | None}, cost / the enrolled
-    entry's action_price (M&S cost from ms_prices, H&M cost from hm_costs)."""
+    entry's action_price (M&S cost from ms_prices, H&M cost from hm_costs).
+    The result is a CampaignMetrics dict whose .enrolled_offer_ids (task #427)
+    is the set of enrolled offer_ids (not part of the dict, never written)."""
     campaigns = list_active_campaigns()
     enrolled_ids = set()
     all_enrolled = []
@@ -355,6 +366,7 @@ def get_campaign_metrics(usd_try_rate, ms_prices, hm_costs=None):
 
     ratios = []
     margin_entries = {b: [] for b in MARGIN_BRANDS}
+    enrolled_offer_ids = set()
     if enrolled_ids:
         product_ids = list(enrolled_ids)
         offer_by_pid = {}
@@ -363,6 +375,7 @@ def get_campaign_metrics(usd_try_rate, ms_prices, hm_costs=None):
             info = call("/v3/product/info/list", {"product_id": batch})
             for item in info.get("items", []):
                 offer_by_pid[item["id"]] = item.get("offer_id")
+        enrolled_offer_ids = {o for o in offer_by_pid.values() if isinstance(o, str) and o}
 
         for p in all_enrolled:
             offer_id = offer_by_pid.get(p["id"])
@@ -380,14 +393,22 @@ def get_campaign_metrics(usd_try_rate, ms_prices, hm_costs=None):
             if ratio is not None:
                 ratios.append(ratio)
 
-    return {
+    result = CampaignMetrics({
         "live_skus": len(enrolled_ids),
         "ratio_count": len(ratios),
         "avg_ratio_pct": round(sum(ratios) / len(ratios), 1) if ratios else None,
         "min_ratio_pct": round(min(ratios), 1) if ratios else None,
         "max_ratio_pct": round(max(ratios), 1) if ratios else None,
         "lowest_margin": {b: pick_lowest_margin(margin_entries[b]) for b in MARGIN_BRANDS},
-    }
+    })
+    result.enrolled_offer_ids = enrolled_offer_ids
+    return result
+
+
+class CampaignMetrics(dict):
+    """get_campaign_metrics()'s plain JSON dict, plus the enrolled offer_ids as
+    .enrolled_offer_ids (a set, not written to overview_metrics.json)."""
+    enrolled_offer_ids = None
 
 
 class CampaignStats(tuple):
@@ -561,14 +582,18 @@ def get_sales_window(date_from, date_to):
     }
 
 
-def sales_window_34h(now=None):
-    """(window_from, window_to) as aware LOCAL datetimes: local midnight of
-    yesterday until now. Convert with .astimezone(timezone.utc) for the API."""
+SALES_WINDOW_HOURS = 48
+
+
+def sales_window_48h(now=None):
+    """(window_from, window_to) as aware LOCAL datetimes: now - 48h until now
+    (task #427). Convert with .astimezone(timezone.utc) for the API."""
     now = (now or datetime.now()).astimezone()
-    yesterday = (now - timedelta(days=1)).date()
-    window_from = datetime(yesterday.year, yesterday.month, yesterday.day,
-                           tzinfo=now.tzinfo)
-    return window_from, now
+    return now - timedelta(hours=SALES_WINDOW_HOURS), now
+
+
+# Old name, kept for older callers: the Overview window is now 48 h.
+sales_window_34h = sales_window_48h
 
 
 def _pct_split(counts, keys):
@@ -603,14 +628,40 @@ def _iso(dt):
     return dt.isoformat() if isinstance(dt, datetime) else dt
 
 
+def _cost_pct(offer_id, brand, price, usd_try_rate, ms_prices, hm_costs):
+    """cost / sale price % for one sold item (M&S cost from ms_prices, H&M from
+    hm_costs), else None. Never raises."""
+    try:
+        source = _cost_source(brand, ms_prices, hm_costs)
+        if source is None or not offer_id:
+            return None
+        cost = _cost_try(source.get(offer_id))
+        if not all(_real_number(v) and v > 0 for v in (cost, price, usd_try_rate)):
+            return None
+        ratio = compute_ratio_pct(cost, price, usd_try_rate)
+        return ratio if _real_number(ratio) else None
+    except Exception:
+        return None
+
+
 def summarize_sales(postings, ms_prices, usd_try_rate, assignments, article_labels,
-                    window_from=None, window_to=None):
-    """Pure 34h sales summary for overview_metrics.json (see module docstring).
-    Same counting rules as get_sales_window(). Never raises on empty input."""
+                    window_from=None, window_to=None, hm_costs=None,
+                    enrolled_offer_ids=None):
+    """Pure 48h sales summary for overview_metrics.json (see module docstring).
+    Same counting rules as get_sales_window(). Never raises on empty input.
+    hm_costs adds H&M to max_cost_pct; enrolled_offer_ids (a set, None =
+    unknown) gives campaign_units_pct."""
     import daily_plan
     from ozon_mapping import extract_article_code_from_offer_id
 
     ms_prices = ms_prices or {}
+    hm_costs = hm_costs if isinstance(hm_costs, dict) else {}
+    try:
+        enrolled = set(enrolled_offer_ids) if enrolled_offer_ids is not None else None
+    except TypeError:
+        enrolled = None
+    campaign_units = 0
+    max_cost = None   # (ratio, offer_id, brand)
     assignments = assignments or {}
     article_labels = article_labels or {}
 
@@ -648,7 +699,14 @@ def summarize_sales(postings, ms_prices, usd_try_rate, assignments, article_labe
 
             wh = posting_wh or _warehouse_key(assignments.get(offer_id)) or "unknown"
             wh_units[wh] += quantity
-            brand_units[daily_plan.brand_for_offer_id(offer_id)] += quantity
+            brand = daily_plan.brand_for_offer_id(offer_id)
+            brand_units[brand] += quantity
+            if enrolled is not None and offer_id in enrolled:
+                campaign_units += quantity
+            cost_pct = _cost_pct(offer_id, brand, price, usd_try_rate, ms_prices, hm_costs)
+            if cost_pct is not None and (max_cost is None or (-cost_pct, offer_id)
+                                         < (-max_cost[0], max_cost[1])):
+                max_cost = (cost_pct, offer_id, brand)
             code = extract_article_code_from_offer_id(offer_id) if offer_id else None
             label = article_labels.get(code) if code else None
             cat_units[label or "Unknown"] += quantity
@@ -682,19 +740,29 @@ def summarize_sales(postings, ms_prices, usd_try_rate, assignments, article_labe
         "brand_pct": _pct_split(brand_units, ("M&S", "H&M", "Other")),
         "top_category": top_category,
         "non_usd_skipped": non_usd_skipped,
+        "window_hours": SALES_WINDOW_HOURS,
+        "max_cost_pct": ({"pct": round(max_cost[0], 1), "offer_id": max_cost[1],
+                          "brand": max_cost[2]} if max_cost else None),
+        "campaign_units_pct": (None if enrolled is None
+                               else round(campaign_units * 100 / units, 1) if units else 0.0),
     }
 
 
-def get_sales_34h(ms_prices, usd_try_rate, now=None):
-    """Fetches the 34h window's postings (read-only) and summarizes them."""
+def get_sales_48h(ms_prices, usd_try_rate, now=None, hm_costs=None, enrolled_offer_ids=None):
+    """Fetches the 48h window's postings (read-only) and summarizes them."""
     import daily_plan
-    window_from, window_to = sales_window_34h(now)
+    window_from, window_to = sales_window_48h(now)
     utc_from = window_from.astimezone(timezone.utc)
     utc_to = window_to.astimezone(timezone.utc)
     postings = fetch_fbs_postings(utc_from, utc_to) + fetch_fbo_postings(utc_from, utc_to)
     labels = daily_plan._article_labels(daily_plan.PRODUCTS_CSV) if postings else {}
     return summarize_sales(postings, ms_prices, usd_try_rate, load_warehouse_assignments(),
-                           labels, window_from, window_to)
+                           labels, window_from, window_to, hm_costs=hm_costs,
+                           enrolled_offer_ids=enrolled_offer_ids)
+
+
+# Old name, kept for older callers/tests: the Overview window is now 48 h.
+get_sales_34h = get_sales_48h
 
 
 def _state_path(name):
@@ -959,29 +1027,31 @@ def read_catalog_lowest_margin(ms_prices, hm_costs, usd_try_rate):
 
 
 def write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate, hm_costs=None):
-    """Fetches the 34h sales, reads the catalog-wide lowest margin from the
+    """Fetches the 48h sales, reads the catalog-wide lowest margin from the
     local catalog_live_prices.json and writes overview_metrics.json. Shared by
     gather_report() and refresh_overview_metrics() so the two can't drift.
-    A 34h sales failure still writes the campaigns with sales=None, and a
+    A 48h sales failure still writes the campaigns with sales=None, and a
     missing/corrupt price file gives lowest_margin=None; a write failure
     raises (gather_report() logs it and carries on)."""
-    sales_34h = None
+    sales_48h = None
     try:
-        sales_34h = get_sales_34h(ms_prices, usd_try_rate)
+        enrolled = getattr(campaign_metrics, "enrolled_offer_ids", None)
+        sales_48h = get_sales_48h(ms_prices, usd_try_rate, hm_costs=hm_costs or {},
+                                  enrolled_offer_ids=enrolled)
     except Exception as e:
-        print(f"  34h sales failed: {type(e).__name__}: {e}")
+        print(f"  48h sales failed: {type(e).__name__}: {e}")
     lowest_margin = None
     try:
         lowest_margin = read_catalog_lowest_margin(ms_prices, hm_costs or {}, usd_try_rate)
     except Exception as e:
         print(f"  lowest margin failed: {type(e).__name__}: {e}")
-    return write_overview_metrics(campaign_metrics, sales_34h, path=overview_metrics_path(),
+    return write_overview_metrics(campaign_metrics, sales_48h, path=overview_metrics_path(),
                                   lowest_margin=lowest_margin)
 
 
 def refresh_overview_metrics():
     """`--overview-metrics-only` (task #231, used by overview_refresh.py):
-    read-only campaign + 34h sales reads, then overview_metrics.json. Nothing
+    read-only campaign + 48h sales reads, then overview_metrics.json. Nothing
     else: no GitHub post, no Telegram, no daily_report_history.jsonl line.
     Raises if the campaigns can't be read or the file can't be written, so
     the old file stays and the caller sees a failure."""
@@ -992,7 +1062,7 @@ def refresh_overview_metrics():
     print("Campaign stats...")
     campaign_metrics = campaign_metrics_from_stats(
         get_campaign_stats(usd_try_rate, ms_prices, hm_costs=hm_costs))
-    print("Overview metrics (campaigns + 34h sales + lowest margin)...")
+    print("Overview metrics (campaigns + 48h sales + lowest margin)...")
     data = write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate,
                                              hm_costs=hm_costs)
     print(f"Wrote {overview_metrics_path()}")
@@ -1005,7 +1075,7 @@ def cli(argv=None):
         description="Daily business report (GitHub issue + Telegram). With "
                     "--overview-metrics-only it only rebuilds overview_metrics.json.")
     ap.add_argument("--overview-metrics-only", action="store_true",
-                    help="only write overview_metrics.json (campaigns + 34h sales + "
+                    help="only write overview_metrics.json (campaigns + 48h sales + "
                          "lowest margin); "
                          "no GitHub post, no Telegram, no report history")
     args = ap.parse_args(argv)
@@ -1069,7 +1139,7 @@ def gather_report():
     print("Sales (last 24h, via posting lists)...")
     sales_today = get_sales_window(now - timedelta(hours=24), now)
 
-    print("Overview metrics (campaigns + 34h sales + lowest margin)...")
+    print("Overview metrics (campaigns + 48h sales + lowest margin)...")
     try:
         write_overview_metrics_with_sales(campaign_metrics, ms_prices, usd_try_rate,
                                           hm_costs=hm_costs)

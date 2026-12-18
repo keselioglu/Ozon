@@ -9,16 +9,21 @@ Tabs, in order:
     avg / min / max live price in USD), a 'Lowest margin (cost / live price)'
     card under Warehouses (catalog_margin_card: per brand, M&S and H&M, the
     live offer with the highest cost / live Ozon price %, '$cost / $price' and
-    its Offer ID), a Campaigns card (plus 'Lowest margin (cost / campaign
-    price)' rows) and a 'Sales last 34 hours' card (all three from
-    overview_metrics, warning colour when metrics_built_at is older than 26h).
+    its Offer ID), a 'Sales last 48 hours' card (from overview_metrics,
+    warning colour when metrics_built_at is older than 26h: revenue, orders,
+    SKUs, avg cost/sale, warehouse small / regular and brand sale % as whole
+    numbers, the max cost/sale % sold with its offer, the % of units sold
+    from campaigns) and an 'AI spend (Anthropic API)' card (last day and the
+    7-day average from ai_usage.jsonl). The Brands table's For sale cells add
+    the brand's for-sale % ('12,345 (85%)'). The Campaigns card was removed
+    from the tab (task #427; campaign_card() stays for the health check).
     One click on an Offer ID copies it ('copied <id>' for 2 s; a Label with a
     click binding, so Refresh stays the tab's only button). 'data as of' is
     12pt bold, green when built_at is at most 24h old and no input is old,
     red otherwise (also when built_at is missing); then any source that
     isn't ok and the 'Old inputs (over 26h)' line (stale_inputs()).
     Under the KPI cards two column stacks: Brands, Warehouses, Lowest margin
-    | Sales, Campaigns (so it fits the default 1180x780 window, also with two
+    | Sales, AI spend (so it fits the default 1180x780 window, also with two
     warning lines); when the window is shorter the body scrolls, with a
     scrollbar only then. daily_run.py and the 10am report, which used to
     rebuild all of this, are retired.
@@ -1497,7 +1502,7 @@ KPI_SPEC = (("offers", "Total SKUs"), ("for_sale", "For sale"),
             ("stock_up_to_date", "Stock up to date (72h)"),
             ("price_up_to_date", "Price up to date (24h)"))
 CAMPAIGNS_TITLE = "Campaigns"
-SALES_TITLE = "Sales last 34 hours"
+SALES_TITLE = "Sales last 48 hours"
 # Lowest margin = the offer with the HIGHEST cost / sale price % per brand (task #237 data).
 MARGIN_TITLE = "Lowest margin (cost / live price)"
 CAMPAIGN_MARGIN_TITLE = "Lowest margin (cost / campaign price)"
@@ -1723,6 +1728,14 @@ def fmt_pct(v):
     return f"{v:.1f}%" if _is_number(v) else "—"
 
 
+def fmt_pct0(v):
+    """An already-computed percentage rounded to a whole number: 41.6 -> '42%'; '—' when unknown."""
+    try:
+        return f"{int(round(v))}%" if _is_number(v) else "—"
+    except Exception:
+        return "—"
+
+
 def share_pct(part, whole):
     """part / whole as '12.3%'; '—' when either is unknown or whole is 0."""
     if not _is_count(part) or not _is_count(whole) or whole <= 0:
@@ -1760,15 +1773,30 @@ def kpi_cards(snap):
     return cards
 
 
-BRAND_TABLE_COLUMNS = (("brand", "Brand", 90), ("skus", "SKUs", 90), ("for_sale", "For sale", 90))
+BRAND_TABLE_COLUMNS = (("brand", "Brand", 90), ("skus", "SKUs", 90), ("for_sale", "For sale", 110))
+
+
+def for_sale_text(for_sale, skus):
+    """'12,345 (85%)': for-sale count plus its whole-number share of the brand's SKUs (task #427);
+    '(—)' when the SKUs are 0 or unknown, '—' when the count is unknown. Pure, never raises."""
+    try:
+        if not _is_count(for_sale) or for_sale < 0:
+            return "—"
+        pct = (fmt_pct0(for_sale / skus * 100) if _is_count(skus) and skus > 0 else "—")
+        return f"{for_sale:,} ({pct})"
+    except Exception:
+        return "—"
 
 
 def brand_rows(snap):
+    """One row per brand plus Total: {brand, skus, for_sale, for_sale_text}. Never raises."""
     rows = []
     for name, d in [(b, _brand(snap, b)) for b in OVERVIEW_BRANDS] + [("Total", _total(snap))]:
         skus, for_sale = d.get("offers"), d.get("for_sale")
-        rows.append({"brand": name, "skus": skus if _is_count(skus) else None,
-                     "for_sale": for_sale if _is_count(for_sale) else None})
+        skus = skus if _is_count(skus) else None
+        for_sale = for_sale if _is_count(for_sale) else None
+        rows.append({"brand": name, "skus": skus, "for_sale": for_sale,
+                     "for_sale_text": for_sale_text(for_sale, skus)})
     return rows
 
 
@@ -1954,9 +1982,20 @@ def catalog_margin_card(snap, now=None):
         return _empty_card(MARGIN_TITLE, message=NO_MARGIN_DATA_TEXT)
 
 
+def _max_cost_text(entry):
+    """{pct, offer_id, brand} -> '58% (MS-...)', just the % without an offer_id, '—' when unknown."""
+    e = _dict(entry)
+    pct = fmt_pct0(e.get("pct"))
+    offer = e.get("offer_id")
+    if pct != "—" and isinstance(offer, str) and offer.strip():
+        return f"{pct} ({offer.strip()})"
+    return pct
+
+
 def sales_card(snap, now=None):
-    """'Sales last 34 hours' card: revenue, orders, SKUs (units), avg
-    cost/sale, small / regular %, brand sale %, top sold category."""
+    """'Sales last 48 hours' card: revenue, orders, SKUs (units), avg
+    cost/sale, warehouse small / regular %, brand sale % (whole numbers),
+    max cost/sale of what sold, % of units sold from campaigns, top sold category."""
     try:
         card, s = _metrics_card(SALES_TITLE, snap, now, "sales", NO_SALES_DATA_TEXT)
         win = s if isinstance(s, dict) else {}
@@ -1969,12 +2008,12 @@ def sales_card(snap, now=None):
         units = s.get("units")
         skus_text = fmt_num(s.get("skus")) + (f" ({units:,} units)" if _is_count(units) else "")
         wh = _dict(s.get("warehouse_pct"))
-        wh_text = f"{fmt_pct(wh.get('small'))} / {fmt_pct(wh.get('regular'))}"
+        wh_text = f"{fmt_pct0(wh.get('small'))} / {fmt_pct0(wh.get('regular'))}"
         unknown = wh.get("unknown")
         if _is_number(unknown) and unknown > 0:
-            wh_text += f" (unknown {fmt_pct(unknown)})"
+            wh_text += f" (unknown {fmt_pct0(unknown)})"
         bp = _dict(s.get("brand_pct"))
-        brand_text = " · ".join(f"{b} {fmt_pct(bp.get(b))}" for b in OVERVIEW_BRANDS)
+        brand_text = " · ".join(f"{b} {fmt_pct0(bp.get(b))}" for b in OVERVIEW_BRANDS)
         top = s.get("top_category")
         top_text = "—"
         if isinstance(top, dict) and isinstance(top.get("label"), str) and top["label"]:
@@ -1985,12 +2024,39 @@ def sales_card(snap, now=None):
                          ("Orders", fmt_num(s.get("orders"))),
                          ("SKUs", skus_text),
                          ("Avg cost/sale", fmt_pct(s.get("avg_ms_cost_pct"))),
-                         ("Small / regular", wh_text),
+                         ("Warehouse small / regular", wh_text),
                          ("Brand sale %", brand_text),
+                         ("Max cost/sale (sold)", _max_cost_text(s.get("max_cost_pct"))),
+                         ("Sold from campaigns", fmt_pct0(s.get("campaign_units_pct"))),
                          ("Top sold category", top_text)]
         return card
     except Exception:
         return _empty_card(SALES_TITLE, SALES_CAPTION_PREFIX + "— → —")
+
+
+OVERVIEW_AI_SPEND_EMPTY = "nothing logged yet: the first job run writes ai_usage.jsonl"
+
+
+def overview_ai_spend_card(summary):
+    """The Overview's 'AI spend (Anthropic API)' card (task #427) from ai_usage.spend_summary():
+    exactly two lines, 'Last day' (yesterday's $ and calls) and '7-day average' (last_7 usd / 7 per
+    day). A missing / empty summary gives no lines and the 'nothing logged yet' message. Pure, never raises."""
+    card = _empty_card(AI_SPEND_TITLE, "Claude calls of the daily jobs (ai_usage.jsonl)",
+                       OVERVIEW_AI_SPEND_EMPTY)
+    try:
+        s = _as_dict(summary)
+        if not s or not s.get("first_date"):
+            return card
+        y = _as_dict(s.get("yesterday"))
+        calls = y.get("calls")
+        last_day = _usd(y.get("usd")) + (f" · {calls:,} calls" if _is_count(calls) else "")
+        usd7 = _as_dict(s.get("last_7")).get("usd")
+        avg = f"{_usd(usd7 / 7)} / day" if _is_number(usd7) else "—"
+        card["lines"] = [("Last day", last_day), ("7-day average", avg)]
+        card["message"] = None
+        return card
+    except Exception:
+        return card
 
 
 def sources_warnings(snap):
@@ -2593,8 +2659,12 @@ class OverviewTab(_WidgetHelpers):
 
     # ---------- data ----------
     def load_local(self):
-        """Re-reads the local snapshot and redraws."""
+        """Re-reads the local snapshot and the AI spend log (small local reads) and redraws."""
         self.snap, self.state = load_snapshot(HERE / ACCOUNT_SNAPSHOT_FILE)
+        try:
+            self.ai_spend, _err = collect_ai_spend(HERE)
+        except Exception:
+            self.ai_spend = None
         self.render()
 
     # ---------- drawing ----------
@@ -2648,8 +2718,8 @@ class OverviewTab(_WidgetHelpers):
         self._render_cards(grid)
         # Two independent column stacks under the KPI cards (task #238), so neither column
         # waits on the other's row heights: left Brands, Warehouses, Lowest margin; right
-        # Sales, Campaigns (both lowest-margin grids side by side at the bottom). The last
-        # card of each column stretches, so the bottoms line up.
+        # Sales, AI spend (task #427: the Campaigns card is gone). The last card of each
+        # column stretches, so the bottoms line up.
         left, right = self.tk.Frame(grid, bg=BG), self.tk.Frame(grid, bg=BG)
         left.grid(row=2, column=0, sticky="nsew")
         right.grid(row=2, column=1, sticky="nsew", padx=(6, 0))
@@ -2660,7 +2730,7 @@ class OverviewTab(_WidgetHelpers):
         self._render_warehouses(left, 1)
         self._render_margin_card(left, catalog_margin_card(self.snap, now), 2)
         self._render_metrics_card(right, sales_card(self.snap, now), 0)
-        self._render_metrics_card(right, campaign_card(self.snap, now), 1)
+        self._render_metrics_card(right, overview_ai_spend_card(getattr(self, "ai_spend", None)), 1)
 
     def _render_cards(self, grid):
         cards = self.tk.Frame(grid, bg=BG)
@@ -2680,7 +2750,7 @@ class OverviewTab(_WidgetHelpers):
         f = self._section(column, "Brands", at_row, 0)
         tree = self._tree(f, BRAND_TABLE_COLUMNS, 4)
         for row in brand_rows(self.snap):
-            tree.insert("", "end", values=[row["brand"], fmt_num(row["skus"]), fmt_num(row["for_sale"])],
+            tree.insert("", "end", values=[row["brand"], fmt_num(row["skus"]), row["for_sale_text"]],
                         tags=("total",) if row["brand"] == "Total" else ())
 
     def _render_warehouses(self, column, row):

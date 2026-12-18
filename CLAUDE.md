@@ -919,7 +919,7 @@ log of daily/weekly spent in the ozon sales ui".
   data `collect_ai_spend` (local file only): Today / Yesterday / Last 7 days / Last
   30 days / This week (Mon-Sun) / Last week ($ and calls), a "last 7 days" table Day | New products | Content |
   Lookalike | Other | Total (`_render_table`), note "spend logged since <first day>". The log starts 2026-12-16
-  (no history before). Check `ai-spend`. Tests `tests/test_ai_usage.py`.
+  (no history before). The Overview tab also shows it (task #427: "Last day" and "7-day average" only, `overview_ai_spend_card`). Check `ai-spend`. Tests `tests/test_ai_usage.py`.
 
 ## Health checks
 
@@ -1246,9 +1246,19 @@ vs. plan, content, stock/campaigns/sales); it needs `TELEGRAM_BOT_TOKEN` /
 `TELEGRAM_CHAT_ID` in `.env`, otherwise it logs "Telegram not sent: not
 configured". Since task #90 it also writes `overview_metrics.json`
 (gitignored, atomic, `"version": 1`: `built_at`, `campaigns` = live SKUs in
-campaigns + avg/min/max M&S cost ÷ action price %, `sales` = the last 34h,
-local midnight yesterday → run time: revenue, orders, units, SKUs, avg M&S
-cost %, small/regular warehouse %, brand %, top category). A failure there
+campaigns + avg/min/max M&S cost ÷ action price %, `sales` = the last 48 h
+(task #427, `sales_window_48h()`: now - 48h → now; it was local midnight
+yesterday → run time, "34h"; `sales_window_34h` / `get_sales_34h` stay as
+aliases): revenue, orders, units, SKUs, avg M&S cost %, small/regular
+warehouse %, brand %, top category, plus the additive keys `window_hours` (48),
+`max_cost_pct` = `{pct, offer_id, brand}` (the HIGHEST cost ÷ sale price %
+among the sold units with a cost: M&S cost from price_history, H&M from
+hm_price_history, same USD/TRY rate; null when none has a cost) and
+`campaign_units_pct` (% of counted units whose offer_id is enrolled in an
+active campaign at refresh time, from `get_campaign_metrics()`'s
+`.enrolled_offer_ids`, which is never written to the JSON; null when unknown;
+an approximation, since Ozon's posting list doesn't say which sale came through
+a campaign). A failure there
 never stops the report; the GitHub/Telegram content is unchanged (24h).
 **Lowest margin** (task #237): `lowest_margin` (top level) = per brand
 (M&S, H&M; Other has no cost) the live offer with the HIGHEST cost ÷ sale
@@ -1281,7 +1291,19 @@ tkinter window with five tabs (the fifth, **Price Management**, is described bel
   KPI cards
   (Total SKUs, For sale, Stock up to date (72h) / Price up to date (24h), each split
   M&S / H&M / Other with its % of total SKUs), Brands (SKUs / for sale), Warehouses (live SKUs, avg/min/max
-  live price in USD), a Campaigns card and a "Sales last 34 hours" card
+  live price in USD), a "Sales last 48 hours" card and an "AI spend
+  (Anthropic API)" card (task #427; the Campaigns card was removed from the tab,
+  `campaign_card()` stays for the disabled `overview` check). The sales card
+  lines: Revenue, Orders, SKUs, Avg cost/sale, "Warehouse small / regular" and
+  "Brand sale %" as whole numbers (`fmt_pct0`), "Max cost/sale (sold)" ("58%
+  (MS-...)", from `sales.max_cost_pct`), "Sold from campaigns" (whole %, from
+  `sales.campaign_units_pct`), Top sold category. The AI spend card
+  (`overview_ai_spend_card(ai_usage.spend_summary())`, pure, read by
+  `collect_ai_spend()` in `load_local()`, local file only) shows exactly "Last
+  day" (yesterday's $ and calls) and "7-day average" (last 7 days ÷ 7, $ per
+  day), or "nothing logged yet". The Brands table's For sale cells read
+  "12,345 (85%)" (`for_sale_text`: for sale ÷ that brand's SKUs, whole number,
+  "—" when SKUs are 0 or unknown; the Total row the same). The sales card is
   (from `overview_metrics.json`, copied in as
   `campaigns` / `sales` / `metrics_built_at`; caption "updated on Refresh ·
   <window>", warning colour past 26h, and "No sales/campaign data yet:
@@ -1309,10 +1331,10 @@ tkinter window with five tabs (the fifth, **Price Management**, is described bel
   age line only when stale), "No margin data
   in the last refresh: click Refresh" when it's missing. **Layout**: under
   the KPI cards two independent column stacks, left Brands, Warehouses,
-  Lowest margin and right Sales, Campaigns (the last card of each stretches),
+  Lowest margin and right Sales, AI spend (the last card of each stretches),
   so the tab fits the default 1180x780 window, also with two warning lines.
   The body scrolls (Canvas, mouse wheel) when the window is shorter, e.g. at
-  the 980x640 minimum, with a scrollbar only then. The Campaigns card
+  the 980x640 minimum, with a scrollbar only then. The (no longer drawn) Campaigns card
   adds "Lowest margin (cost / campaign price)" rows (`campaign_card`'s
   `lowest`, from `campaigns.lowest_margin`) under its three unchanged lines.
   One click on either card's Offer ID copies the full offer_id (the shared
@@ -1333,7 +1355,7 @@ tkinter window with five tabs (the fifth, **Price Management**, is described bel
   failed), which rebuilds every input and then the snapshot:
   `catalog_status.py` (live ids, stock, prices → `catalog_status.json`,
   `catalog_live_offer_ids.json`, `catalog_live_prices.json`) →
-  `daily_report.py --overview-metrics-only` (campaign + 34h sales reads →
+  `daily_report.py --overview-metrics-only` (campaign + 48h sales reads →
   only `overview_metrics.json`: no GitHub post, Telegram or report
   history) → `account_snapshot.py` (offline), each step in its own
   subprocess (timeouts 15/15/5 min, a failed step doesn't stop the next).

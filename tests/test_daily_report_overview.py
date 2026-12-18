@@ -118,16 +118,17 @@ def test_summarize_sales_empty():
         assert s["window_from"] is None and s["window_to"] is None
 
 
-def test_sales_window_34h():
+def test_sales_window_48h():
     now = datetime(2026, 11, 25, 10, 0, tzinfo=TR)
-    frm, to = daily_report.sales_window_34h(now)
-    assert frm == datetime(2026, 11, 24, 0, 0, tzinfo=TR)
-    assert frm.astimezone(timezone.utc) == datetime(2026, 11, 23, 21, 0, tzinfo=timezone.utc)
+    frm, to = daily_report.sales_window_48h(now)
+    assert frm == datetime(2026, 11, 23, 10, 0, tzinfo=TR)
+    assert frm.astimezone(timezone.utc) == datetime(2026, 11, 23, 7, 0, tzinfo=timezone.utc)
     assert to == now
-    assert (to - frm) == timedelta(hours=34)
+    assert (to - frm) == timedelta(hours=48)
+    assert daily_report.sales_window_34h is daily_report.sales_window_48h  # old name kept
 
 
-def test_get_sales_34h_queries_utc_window(monkeypatch):
+def test_get_sales_48h_queries_utc_window(monkeypatch):
     seen = []
 
     def fake_fbs(a, b):
@@ -139,13 +140,67 @@ def test_get_sales_34h_queries_utc_window(monkeypatch):
     monkeypatch.setattr(daily_report, "load_warehouse_assignments", lambda: {})
     monkeypatch.setattr(daily_plan, "_article_labels", lambda path: LABELS)
     now = datetime(2026, 11, 25, 10, 0, tzinfo=TR)
-    s = daily_report.get_sales_34h({}, RATE, now=now)
+    s = daily_report.get_sales_48h({}, RATE, now=now, enrolled_offer_ids={MS_A})
     a, b = seen[0]
     assert a.utcoffset() == timedelta(0)
-    assert a.strftime("%Y-%m-%dT%H:%M:%SZ") == "2026-11-23T21:00:00Z"
+    assert a.strftime("%Y-%m-%dT%H:%M:%SZ") == "2026-11-23T07:00:00Z"
     assert b.strftime("%Y-%m-%dT%H:%M:%SZ") == "2026-11-25T07:00:00Z"
-    assert s["window_from"] == "2026-11-24T00:00:00+03:00"
+    assert s["window_from"] == "2026-11-23T10:00:00+03:00"
+    assert s["window_hours"] == 48
     assert s["top_category"] == {"label": "Pajama", "units": 1}
+    assert s["campaign_units_pct"] == 100.0
+    assert daily_report.get_sales_34h is daily_report.get_sales_48h
+
+
+def test_summarize_sales_max_cost_and_campaign_units():
+    ms_prices = {MS_A: (368.0, "u"), MS_B: (200.0, "u")}   # A 46%, B 50%
+    hm_costs = {HM_1: (960.0, "u")}                         # 24$ / 30 = 80%: the highest
+    s = daily_report.summarize_sales(_sample(), ms_prices, RATE, {}, LABELS,
+                                     hm_costs=hm_costs, enrolled_offer_ids={MS_A, "MS-NOT-SOLD"})
+    assert s["window_hours"] == 48
+    assert s["max_cost_pct"] == {"pct": 80.0, "offer_id": HM_1, "brand": "H&M"}
+    # MS_A: 3 of 6 counted units (the cancelled posting doesn't count)
+    assert s["campaign_units_pct"] == 50.0
+    # avg_ms_cost_pct is unchanged (M&S only)
+    assert s["avg_ms_cost_pct"] == pytest.approx(47.0)
+
+    s = daily_report.summarize_sales(_sample(), ms_prices, RATE, {}, LABELS)
+    assert s["max_cost_pct"] == {"pct": 50.0, "offer_id": MS_B, "brand": "M&S"}
+    assert s["campaign_units_pct"] is None            # enrolled set unknown
+    s = daily_report.summarize_sales(_sample(), {}, RATE, {}, LABELS, enrolled_offer_ids=set())
+    assert s["max_cost_pct"] is None and s["campaign_units_pct"] == 0.0
+    s = daily_report.summarize_sales([], {}, RATE, {}, {}, hm_costs="x", enrolled_offer_ids=5)
+    assert s["max_cost_pct"] is None and s["campaign_units_pct"] is None
+
+
+def test_campaign_metrics_enrolled_offer_ids_not_in_json(monkeypatch, tmp_path):
+    monkeypatch.setattr(daily_report, "list_active_campaigns", lambda: [{"id": 1}])
+    monkeypatch.setattr(daily_report, "list_enrolled_products",
+                        lambda cid: [{"id": 11, "action_price": 50.0}, {"id": 12, "action_price": 9.0}])
+    monkeypatch.setattr(daily_report, "call", lambda path, params: {
+        "items": [{"id": 11, "offer_id": MS_A}, {"id": 12, "offer_id": HM_1}]})
+    m = daily_report.get_campaign_metrics(RATE, {})
+    assert m.enrolled_offer_ids == {MS_A, HM_1}
+    assert "enrolled_offer_ids" not in m
+    assert daily_report.get_campaign_metrics.__module__ == "daily_report"
+    assert daily_report.campaign_metrics_from_stats(
+        daily_report.get_campaign_stats(RATE, {})).enrolled_offer_ids == {MS_A, HM_1}
+
+    seen = {}
+
+    def fake_sales(ms_prices, rate, now=None, hm_costs=None, enrolled_offer_ids=None):
+        seen.update(hm_costs=hm_costs, enrolled=enrolled_offer_ids)
+        return daily_report.summarize_sales([_posting([_item(MS_A, 1, 20.0)])], ms_prices, rate,
+                                            {}, {}, hm_costs=hm_costs,
+                                            enrolled_offer_ids=enrolled_offer_ids)
+
+    monkeypatch.setattr(daily_report, "get_sales_48h", fake_sales)
+    monkeypatch.setattr(daily_report, "HISTORY_FILE", str(tmp_path / "history.jsonl"))
+    data = daily_report.write_overview_metrics_with_sales(m, {}, RATE, hm_costs={HM_1: (1.0, "u")})
+    assert seen == {"hm_costs": {HM_1: (1.0, "u")}, "enrolled": {MS_A, HM_1}}
+    saved = json.loads((tmp_path / "overview_metrics.json").read_text(encoding="utf-8"))
+    assert "enrolled_offer_ids" not in saved["campaigns"]
+    assert saved["sales"]["campaign_units_pct"] == 100.0 == data["sales"]["campaign_units_pct"]
 
 
 def test_campaign_metrics(monkeypatch):
@@ -372,7 +427,8 @@ def test_write_overview_metrics_atomic(tmp_path, monkeypatch):
     assert data["campaigns"]["lowest_margin"] == {"M&S": None, "H&M": None}
     assert set(data["sales"]) == {"window_from", "window_to", "revenue_usd", "orders", "units",
                                   "skus", "avg_ms_cost_pct", "warehouse_pct", "brand_pct",
-                                  "top_category", "non_usd_skipped"}
+                                  "top_category", "non_usd_skipped", "window_hours",
+                                  "max_cost_pct", "campaign_units_pct"}
     assert data["lowest_margin"] is None
     assert list(tmp_path.iterdir()) == [path]
 

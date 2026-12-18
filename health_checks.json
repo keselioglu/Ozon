@@ -180,8 +180,8 @@
   },
   {
    "id": "ai-spend",
-   "name": "AI spend log readable (Daily tasks: AI spend card)",
-   "why": "Owner 2026-12-16: the jobs' Claude calls (new products and content on Claude Haiku 5.5, effort low; lookalike on Sonnet) are logged with their real cost in ai_usage.jsonl and shown per day / week in the Daily tasks tab. Fails when the log can't be read or the summary breaks.",
+   "name": "AI spend log readable (Overview tab: AI spend card)",
+   "why": "Owner 2026-12-16: the jobs' Claude calls (new products and content on Claude Haiku 5.5, effort low; lookalike on Sonnet) are logged with their real cost in ai_usage.jsonl and shown on the Overview tab's AI spend card (last day and 7-day average; task #427) and per day / week in the Daily tasks tab. Fails when the log can't be read or the summary breaks.",
    "run": "python ai_usage.py --check",
    "timeout_s": 60
   },

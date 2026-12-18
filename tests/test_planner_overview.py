@@ -57,7 +57,10 @@ METRICS = {"version": 1, "built_at": "2026-11-24T10:00:05+03:00",
                      "avg_ms_cost_pct": 41.3,
                      "warehouse_pct": {"small": 66.7, "regular": 33.3, "unknown": 0.0},
                      "brand_pct": {"M&S": 90.5, "H&M": 9.5, "Other": 0.0},
-                     "top_category": {"label": "Pajama", "units": 6}, "non_usd_skipped": 0}}
+                     "top_category": {"label": "Pajama", "units": 6}, "non_usd_skipped": 0,
+                     "window_hours": 48,
+                     "max_cost_pct": {"pct": 58.4, "offer_id": "MS-T611234-Black-M", "brand": "M&S"},
+                     "campaign_units_pct": 61.9}}
 
 STOCK_HISTORY = [{"finished_at": "2026-11-24T05:10:00", "products_pushed_ok": 12000}]
 PRICE_HISTORY = [{"finished_at": "2026-11-24T06:00:00", "pushed_ok": 6419}]
@@ -144,15 +147,56 @@ def test_share_pct_and_formatters():
 def test_brand_rows_only_brand_skus_for_sale():
     rows = ui.brand_rows(_snapshot())
     assert [r["brand"] for r in rows] == ["M&S", "H&M", "Other", "Total"]
-    assert all(set(r) == {"brand", "skus", "for_sale"} for r in rows)
-    assert rows[0] == {"brand": "M&S", "skus": 12838, "for_sale": 6243}
-    assert rows[-1] == {"brand": "Total", "skus": 14111, "for_sale": 6553}
-    assert ui.brand_rows(NULL_SNAP)[1] == {"brand": "H&M", "skus": None, "for_sale": None}
+    assert all(set(r) == {"brand", "skus", "for_sale", "for_sale_text"} for r in rows)
+    assert rows[0] == {"brand": "M&S", "skus": 12838, "for_sale": 6243, "for_sale_text": "6,243 (49%)"}
+    assert rows[-1] == {"brand": "Total", "skus": 14111, "for_sale": 6553, "for_sale_text": "6,553 (46%)"}
+    assert ui.brand_rows(NULL_SNAP)[1] == {"brand": "H&M", "skus": None, "for_sale": None,
+                                           "for_sale_text": "—"}
     assert [k for k, _, _ in ui.BRAND_TABLE_COLUMNS] == ["brand", "skus", "for_sale"]
     assert len(ui.brand_rows(None)) == 4
 
 
 # --- warehouses -----------------------------------------------------------------
+
+def test_fmt_pct0_and_for_sale_text():
+    assert ui.fmt_pct0(41.6) == "42%" and ui.fmt_pct0(0) == "0%" and ui.fmt_pct0(99.5) == "100%"
+    for bad in (None, "x", True, float("nan"), [], {}):
+        assert ui.fmt_pct0(bad) == "—"
+    assert ui.for_sale_text(12345, 14524) == "12,345 (85%)"
+    assert ui.for_sale_text(0, 0) == "0 (—)" and ui.for_sale_text(5, None) == "5 (—)"
+    for bad in (None, "x", -1, True):
+        assert ui.for_sale_text(bad, 10) == "—"
+    assert ui.for_sale_text(5, "garbage") == "5 (—)"
+
+
+def test_overview_ai_spend_card():
+    import ai_usage
+    today = datetime(2026, 12, 18).date()
+    lines = [{"date": "2026-12-17", "job": "content", "cost_usd": 0.5},
+             {"date": "2026-12-17", "job": "new_products", "cost_usd": 1.0},
+             {"date": "2026-12-14", "job": "new_products", "cost_usd": 5.5},
+             {"date": "2026-12-18", "job": "content", "cost_usd": 0.0}]
+    card = ui.overview_ai_spend_card(ai_usage.spend_summary(lines, today))
+    assert card["title"] == "AI spend (Anthropic API)" and card["message"] is None
+    assert card["lines"] == [("Last day", "$1.50 · 2 calls"), ("7-day average", "$1.00 / day")]
+    empty = ui.overview_ai_spend_card(ai_usage.spend_summary([], today))
+    assert empty["lines"] == [] and "nothing logged yet" in empty["message"]
+    for bad in (None, "x", 5, [], {}, {"first_date": "2026-12-01", "yesterday": "x", "last_7": None}):
+        c = ui.overview_ai_spend_card(bad)
+        assert isinstance(c, dict) and c["title"] == ui.AI_SPEND_TITLE
+        assert all(isinstance(v, str) for _, v in c["lines"])
+        assert c["lines"] == [] or [n for n, _ in c["lines"]] == ["Last day", "7-day average"]
+
+
+def test_sales_card_max_cost_without_offer_and_unknowns():
+    m = json.loads(json.dumps(METRICS))
+    m["sales"]["max_cost_pct"] = {"pct": 71.26, "offer_id": None, "brand": "H&M"}
+    m["sales"]["campaign_units_pct"] = None
+    lines = dict(ui.sales_card(_snapshot(m), NOW)["lines"])
+    assert lines["Max cost/sale (sold)"] == "71%" and lines["Sold from campaigns"] == "—"
+    del m["sales"]["max_cost_pct"]
+    assert dict(ui.sales_card(_snapshot(m), NOW)["lines"])["Max cost/sale (sold)"] == "—"
+
 
 def test_warehouse_rows_prices_formatted():
     columns, rows = ui.warehouse_rows(_snapshot())
@@ -192,7 +236,7 @@ def test_campaign_card_values():
 
 def test_sales_card_values():
     card = ui.sales_card(_snapshot(), NOW)
-    assert card["title"] == "Sales last 34 hours" and card["message"] is None
+    assert card["title"] == "Sales last 48 hours" and card["message"] is None
     assert card["caption"].startswith("updated on Refresh · ") and " → " in card["caption"]
     assert "10:00" not in card["caption"].split(" · ")[0]
     lines = dict(card["lines"])
@@ -200,8 +244,11 @@ def test_sales_card_values():
     assert lines["Orders"] == "17"
     assert lines["SKUs"] == "19 (21 units)"
     assert lines["Avg cost/sale"] == "41.3%"
-    assert lines["Small / regular"] == "66.7% / 33.3%"
-    assert lines["Brand sale %"] == "M&S 90.5% · H&M 9.5% · Other 0.0%"
+    assert lines["Warehouse small / regular"] == "67% / 33%"
+    assert lines["Brand sale %"] == "M&S 90% · H&M 10% · Other 0%"
+    assert lines["Max cost/sale (sold)"] == "58% (MS-T611234-Black-M)"
+    assert lines["Sold from campaigns"] == "62%"
+    assert "Small / regular" not in lines
     assert lines["Top sold category"] == "Pajama (6 units)"
     assert card["status"] is None  # fresh: the caption already dates the window
 
@@ -211,7 +258,7 @@ def test_sales_card_unknown_warehouse_share_shown():
     m["sales"]["warehouse_pct"] = {"small": 50.0, "regular": 25.0, "unknown": 25.0}
     m["sales"]["top_category"] = None
     lines = dict(ui.sales_card(_snapshot(m), NOW)["lines"])
-    assert lines["Small / regular"] == "50.0% / 25.0% (unknown 25.0%)"
+    assert lines["Warehouse small / regular"] == "50% / 25% (unknown 25%)"
     assert lines["Top sold category"] == "—"
 
 
@@ -247,6 +294,7 @@ def test_metrics_cards_never_raise_on_garbage():
     lines = dict(card["lines"])
     assert lines["Revenue"] == "—" and lines["SKUs"] == "—" and lines["Top sold category"] == "—"
     assert lines["Avg cost/sale"] == "—"
+    assert lines["Max cost/sale (sold)"] == "—" and lines["Sold from campaigns"] == "—"
     assert dict(ui.campaign_card(GARBAGE[-1], NOW)["lines"])["Live SKUs in campaigns"] == "—"
     msg = ui.campaign_card({"metrics_built_at": "2026-11-24T10:00:00", "campaigns": None}, NOW)["message"]
     assert msg and "campaign" in msg
@@ -586,8 +634,9 @@ def test_overview_renders_in_real_tk(tmp_path, monkeypatch):
             (tmp_path / ui.ACCOUNT_SNAPSHOT_FILE).write_text(json.dumps(snap), encoding="utf-8")
             tab.load_local()
             texts = [w.cget("text") for w in walk(frame) if isinstance(w, tkinter.Label)]
-            for title in ("Total SKUs", "Brands", "Campaigns", "Sales last 34 hours"):
+            for title in ("Total SKUs", "Brands", "Sales last 48 hours", "AI spend (Anthropic API)"):
                 assert title in texts
+            assert "Campaigns" not in texts  # task #427: the Campaigns card is gone
             assert not any("Sizes" in t or "Catalog freshness" in t for t in texts)
         assert ui.NO_METRICS_TEXT in texts
         buttons = [w for w in walk(frame) if isinstance(w, tkinter.Button)]
@@ -1072,14 +1121,15 @@ def test_overview_margin_cards_and_click_to_copy_in_real_tk(tmp_path, monkeypatc
         labels = [w for w in walk(frame) if isinstance(w, tkinter.Label)]
         texts = [w.cget("text") for w in labels]
         assert "Lowest margin (cost / live price)" in texts
-        assert "Lowest margin (cost / campaign price)" in texts
-        assert texts.count(ui.STOCK_EXAMPLES_COPY_HINT) == 2  # one per rows grid
+        # task #427: the Campaigns card (and its campaign-price rows) is gone
+        assert "Lowest margin (cost / campaign price)" not in texts
+        assert texts.count(ui.STOCK_EXAMPLES_COPY_HINT) == 1  # the catalog rows grid
         for head in ui.MARGIN_COLUMNS:
             assert head in texts
         assert "$25.56 / $53.27" in texts and "48.0%" in texts and "92.3%" in texts
 
         # layout: two column stacks under the KPI cards, so the tab fits the default window:
-        # left Brands, Warehouses, Lowest margin (under Warehouses); right Sales, Campaigns
+        # left Brands, Warehouses, Lowest margin (under Warehouses); right Sales, AI spend
         def section_of(title):
             return next(w for w in labels if w.cget("text") == title).master
 
@@ -1089,17 +1139,14 @@ def test_overview_margin_cards_and_click_to_copy_in_real_tk(tmp_path, monkeypatc
 
         assert [place(t) for t in ("Brands", "Warehouses (prices in USD)", ui.MARGIN_TITLE)] == [
             (0, 0), (0, 1), (0, 2)]
-        assert [place(t) for t in (ui.SALES_TITLE, ui.CAMPAIGNS_TITLE)] == [(1, 0), (1, 1)]
+        assert [place(t) for t in (ui.SALES_TITLE, ui.AI_SPEND_TITLE)] == [(1, 0), (1, 1)]
+        assert ui.CAMPAIGNS_TITLE not in texts
         assert section_of(ui.MARGIN_TITLE).master is section_of("Brands").master
 
         offers = {w.cget("text"): w for w in labels if str(w.cget("cursor")) == "hand2"}
-        assert set(offers) == {"MS-T611234-Black-M", "HM-1234567001-S", "MS-T619999-Red-XL"}
+        assert set(offers) == {"MS-T611234-Black-M", "HM-1234567001-S"}
         for o in offers.values():
             assert o.bind("<Button-1>")
-        # the campaign H&M row has no offer: a plain dash, not clickable
-        camp_box = offers["MS-T619999-Red-XL"].master
-        dashes = [w for w in labels if w.master is camp_box and w.cget("text") == "—"]
-        assert dashes and not any(d.bind("<Button-1>") for d in dashes)
         buttons = [w for w in walk(frame) if isinstance(w, tkinter.Button)]
         assert [b.cget("text") for b in buttons] == ["Refresh"]
 
@@ -1121,12 +1168,11 @@ def test_overview_margin_cards_and_click_to_copy_in_real_tk(tmp_path, monkeypatc
         run_pending_restore()
         assert hint.cget("text") == ui.STOCK_EXAMPLES_COPY_HINT and tab._copy_after_id is None
 
-        camp = offers["MS-T619999-Red-XL"]
+        camp = offers["HM-1234567001-S"]
         camp_hint = hint_of(camp)
-        assert camp_hint is not hint
         _click(camp)
-        assert calls[-1] == (root, "MS-T619999-Red-XL")
-        assert camp_hint.cget("text") == "copied MS-T619999-Red-XL"
+        assert calls[-1] == (root, "HM-1234567001-S")
+        assert camp_hint.cget("text") == "copied HM-1234567001-S"
         tab.load_local()  # a reload destroys the cards before the restore runs: ignored
         assert not camp_hint.winfo_exists()
         run_pending_restore()

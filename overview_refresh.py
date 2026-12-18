@@ -9,7 +9,7 @@ Steps, one after another, each in its own subprocess with this same Python
                          catalog_status.json, catalog_live_offer_ids.json,
                          catalog_live_prices.json)             timeout 15 min
   2. overview_metrics    daily_report.py --overview-metrics-only (campaigns +
-                         34h sales -> overview_metrics.json; no report is
+                         48h sales -> overview_metrics.json; no report is
                          posted or sent)                       timeout 15 min
   3. account_snapshot    account_snapshot.py (offline -> account_snapshot.json)
                                                                timeout  5 min
