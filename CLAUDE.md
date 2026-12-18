@@ -898,8 +898,9 @@ log of daily/weekly spent in the ozon sales ui".
   never raises and skips a response without usage (test fakes); conftest points `LOG_FILE` at a tmp file.
   `spend_summary(lines, today)`: today, yesterday, last 7 / 30 days, the last 7 days by job, the last 4 Mon-Sun
   weeks. `python ai_usage.py` prints it.
-- **App**: the first card of the Daily tasks tab, "AI spend (Anthropic API)" (`planner_ui.ai_spend_section`,
-  collected on the worker thread by `collect_ai_spend`, local file only): Today / Yesterday / Last 7 days / Last
+- **App**: the "AI spend (Anthropic API)" card moves to the Overview (owner 2026-12-18; task #428 took it off the
+  Daily tasks tab, whose `collect_daily_status` no longer reads the log). Builder `planner_ui.ai_spend_section`,
+  data `collect_ai_spend` (local file only): Today / Yesterday / Last 7 days / Last
   30 days / This week (Mon-Sun) / Last week ($ and calls), a "last 7 days" table Day | New products | Content |
   Lookalike | Other | Total (`_render_table`), note "spend logged since <first day>". The log starts 2026-12-16
   (no history before). Check `ai-spend`. Tests `tests/test_ai_usage.py`.
@@ -1558,6 +1559,16 @@ table) or a yellow stale banner; step failures/timeouts reach the owner
 through the daily report, Telegram and TASKS.md. The pure helpers
 (`stale_banner`, `build_run_summary`, `build_step_rows`, `step_level`, ...)
 still exist but the tab doesn't use them.
+
+**Task #428 (owner 2026-12-18)**: no AI spend card (it moves to the Overview). The cards of
+`OzonSales_DailyLookalikeMerge`, `OzonSales_DailyContent` and `OzonSales_DailyFixProductErrors` are hidden
+"for now", whatever their state (`planner_ui.HIDDEN_TASKS`, lower-case names, checked in `_hidden_row` next to
+`HIDDEN_WHEN_DISABLED`; remove a name from the tuple to show its card again). The jobs and their health checks
+are unchanged. The "MS stock update" and "H&M stock (every 30 min)" cards sit side by side in one row:
+`build_task_sections` gives each section a `row_group` (`ROW_GROUPS`: `ms_stock` / `hm_rolling` -> "stock",
+else None; section order unchanged), and `_render_sections` grids a group of 2+ cards in one row of equal
+columns (`uniform`), at the first card's place, with each card's examples panel under its metrics
+(`_render_card(..., stacked=True)`); a group with one card shown, and every other card, is full width as before.
 
 **Per-task sections** (task #99). `collect_status()` also returns
 `task_metrics` (`load_task_metrics()`, from the last valid line of each

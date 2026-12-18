@@ -1106,9 +1106,20 @@ def collect_ai_spend(repo=HERE):
 # 2026-12-16: only the 30 min H&M card should remain). Re-enabling the task shows its card again.
 HIDDEN_WHEN_DISABLED = ("ozonsales_dailyhmstockupdate",)
 
+# Cards hidden from the Daily tasks tab "for now" (owner 2026-12-18, task #428), whatever their state;
+# the jobs themselves keep running and their health checks still report them. To show a card again,
+# remove its task name from this tuple (lower case).
+HIDDEN_TASKS = ("ozonsales_dailylookalikemerge", "ozonsales_dailycontent", "ozonsales_dailyfixproducterrors")
+
+# Cards drawn side by side in one row (owner 2026-12-18, task #428): task_metrics key -> row group.
+# A group with only one card shown is drawn full width.
+ROW_GROUPS = {"ms_stock": "stock", "hm_rolling": "stock"}
+
 
 def _hidden_row(row):
     short = _fold(row.get("task_name")).replace("/", "\\").split("\\")[-1]
+    if short in HIDDEN_TASKS:
+        return True
     return short in HIDDEN_WHEN_DISABLED and "(disabled)" in _text(row.get("result"))
 
 
@@ -1205,16 +1216,16 @@ def build_task_sections(status, now=None):
     other card six (the new-products card new_products_metrics(), the 'Fix
     product errors' card fix_errors_metrics()); only the stock cards get
     `examples` (build_stock_examples) and an examples_title, every other card
-    [] / "".
+    [] / "". `row_group` (ROW_GROUPS, task #428): cards with the same group are
+    drawn side by side in one row (the MS stock and H&M rolling stock cards),
+    None for every other card. HIDDEN_TASKS / HIDDEN_WHEN_DISABLED cards are left
+    out; there is no AI spend card any more (task #428).
     Pure, never raises."""
     try:
         st = _as_dict(status)
         all_metrics = _as_dict(st.get("task_metrics"))
         today = _text(st.get("today"))[:10]
         sections = []
-        spend = ai_spend_section(st.get("ai_spend")) if "ai_spend" in st else None   # owner 2026-12-16
-        if spend:
-            sections.append(spend)
         for row in build_task_rows(st, now):
             if _hidden_row(row):
                 continue
@@ -1266,6 +1277,7 @@ def build_task_sections(status, now=None):
                 "examples_title": (STOCK_EXAMPLES_TITLE + (f" ({_metric_date(key, entry)})"
                                                            if entry and _metric_date(key, entry) else "")
                                    if key in STOCK_EXAMPLE_KEYS else ""),
+                "row_group": ROW_GROUPS.get(key) if isinstance(key, str) else None,
             })
         return sections
     except Exception:
@@ -1442,9 +1454,6 @@ def collect_daily_status():
         if isinstance(result, dict):
             if sale_error:
                 result.setdefault("errors", []).append(sale_error)
-            result["ai_spend"], spend_error = collect_ai_spend()   # owner 2026-12-16: daily / weekly AI spend
-            if spend_error:
-                result.setdefault("errors", []).append(spend_error)
             try:
                 result["new_products"] = collect_new_products_panel()
             except Exception as e:
@@ -2262,30 +2271,57 @@ class DailyTasksTab(_WidgetHelpers):
     def _render_sections(self, status):
         for w in self.sections.winfo_children():
             w.destroy()
-        for sec in build_task_sections(status):
-            card = self.tk.Frame(self.sections, bg=CARD, padx=10, pady=8)
-            card.pack(fill="x", pady=(0, 8))
-            self.label(card, sec["title"], 11, level_color(sec["level"]), True).pack(anchor="w")
-            subtitle = sec.get("subtitle") or (f"next run {sec['next_run']} · last run {sec['last_run']} · "
-                                               f"result {sec['result']}")
-            self.label(card, subtitle, 9, MUTED).pack(anchor="w", pady=(2, 0))
-            body = self.tk.Frame(card, bg=CARD)
-            body.pack(fill="x", pady=(4, 0))
-            grid = self.tk.Frame(body, bg=CARD)
-            grid.pack(side="left", anchor="nw")
-            if sec.get("examples_title"):
-                self._render_examples(body, sec)
-            if sec.get("table"):   # owner 2026-12-16: the AI spend card's per-day table
-                self._render_table(body, sec["table"])
-            for i, (lbl, value, level) in enumerate(sec["metrics"]):
-                r, c = divmod(i, 3)
-                self.label(grid, lbl, 8, MUTED).grid(row=r * 2, column=c, sticky="w", padx=(0, 24))
-                self.label(grid, value, 10, level_color(level), True).grid(
-                    row=r * 2 + 1, column=c, sticky="w", padx=(0, 24))
-            if sec.get("note"):
-                self.label(card, sec["note"], 9, level_color(sec.get("note_level") or "warning")
-                           ).pack(anchor="w", pady=(4, 0))
+        sections = build_task_sections(status)
+        counts = {}
+        for sec in sections:
+            if sec.get("row_group"):
+                counts[sec["row_group"]] = counts.get(sec["row_group"], 0) + 1
+        rows = {}   # row_group -> [row frame, next column]  (task #428: cards side by side)
+        for sec in sections:
+            group = sec.get("row_group")
+            if group and counts.get(group, 0) >= 2:
+                if group not in rows:
+                    frame = self.tk.Frame(self.sections, bg=BG)
+                    frame.pack(fill="x", pady=(0, 8))
+                    for c in range(counts[group]):
+                        frame.grid_columnconfigure(c, weight=1, uniform=f"row_{group}")
+                    rows[group] = [frame, 0]
+                frame, col = rows[group]
+                card = self._render_card(frame, sec, stacked=True)
+                card.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 4, 4 if col == 0 else 0))
+                rows[group][1] = col + 1
+            else:
+                card = self._render_card(self.sections, sec)
+                card.pack(fill="x", pady=(0, 8))
         self.sections_canvas.yview_moveto(0)
+
+    def _render_card(self, parent, sec, stacked=False):
+        """One task card (UI thread only). stacked: the examples panel goes under the metrics instead of to the
+        right (side-by-side cards, task #428). The caller places the returned frame."""
+        card = self.tk.Frame(parent, bg=CARD, padx=10, pady=8)
+        wrap = {"wraplength": self.px(540)} if stacked else {}
+        self.label(card, sec["title"], 11, level_color(sec["level"]), True).pack(anchor="w")
+        subtitle = sec.get("subtitle") or (f"next run {sec['next_run']} · last run {sec['last_run']} · "
+                                           f"result {sec['result']}")
+        self.label(card, subtitle, 9, MUTED, **wrap).pack(
+            anchor="w", pady=(2, 0))
+        body = self.tk.Frame(card, bg=CARD)
+        body.pack(fill="x", pady=(4, 0))
+        grid = self.tk.Frame(body, bg=CARD)
+        grid.pack(side="top" if stacked else "left", anchor="nw")
+        if sec.get("examples_title"):
+            self._render_examples(body, sec, stacked=stacked)
+        if sec.get("table"):   # a card's small table on the right (the AI spend card had one)
+            self._render_table(body, sec["table"])
+        for i, (lbl, value, level) in enumerate(sec["metrics"]):
+            r, c = divmod(i, 3)
+            self.label(grid, lbl, 8, MUTED).grid(row=r * 2, column=c, sticky="w", padx=(0, 24))
+            self.label(grid, value, 10, level_color(level), True).grid(
+                row=r * 2 + 1, column=c, sticky="w", padx=(0, 24))
+        if sec.get("note"):
+            self.label(card, sec["note"], 9, level_color(sec.get("note_level") or "warning"),
+                       **wrap).pack(anchor="w", pady=(4, 0))
+        return card
 
     def _render_table(self, parent, table):
         """A small read-only table on the right of a card: {"title", "headers", "rows"} (UI thread only)."""
@@ -2301,10 +2337,14 @@ class DailyTasksTab(_WidgetHelpers):
                 self.label(box, cell, 9, FG, c == len(row) - 1).grid(row=r, column=c, sticky="e" if c else "w",
                                                                     padx=(0, 12))
 
-    def _render_examples(self, parent, sec):
-        """Stock cards' side panel: up to 3 example rows (UI thread only, no network)."""
+    def _render_examples(self, parent, sec, stacked=False):
+        """Stock cards' examples: up to 3 rows (UI thread only, no network), on the right of the
+        metrics, or under them when stacked (side-by-side cards, task #428)."""
         box = self.tk.Frame(parent, bg=CARD)
-        box.pack(side="right", anchor="ne", padx=(16, 0))
+        if stacked:
+            box.pack(side="top", anchor="nw", pady=(8, 0))
+        else:
+            box.pack(side="right", anchor="ne", padx=(16, 0))
         self.label(box, sec["examples_title"], 8, MUTED).grid(
             row=0, column=0, columnspan=len(STOCK_EXAMPLE_COLUMNS), sticky="w")
         rows = sec.get("examples") or []

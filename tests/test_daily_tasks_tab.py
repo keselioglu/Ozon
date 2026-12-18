@@ -926,6 +926,13 @@ def test_offer_id_click_to_copy_in_real_tk(monkeypatch):
 
 # --- 'Fix product errors' card (task #241) ---------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _show_fix_errors_card(request, monkeypatch):
+    """Task #428 hides the 'Fix product errors' card for now (HIDDEN_TASKS); its card builder stays for
+    the undo, so the fix-errors tests below run with it shown again."""
+    if request.node.name.startswith("test_fix_errors"):
+        monkeypatch.setattr(ui, "HIDDEN_TASKS", ())
+
 FIX_LABELS = ["Products with errors", "Not for sale", "Archived: older than 3 months",
               "Archived: other rules", "Fixed (re-imported)", "Left for the owner"]
 FIX_ENTRY = {"source": "product_error_fixes_history.jsonl", "date": "2026-11-25",
@@ -1084,3 +1091,93 @@ def test_hm_rolling_card_and_the_disabled_02_00_card():
     assert ui.TASK_METRIC_APPLIES["hm_rolling"] == ui.TASK_SECTION_FIELDS["hm_rolling"] == (
         "urls_checked", "sku_stock_checked", "sku_stock_updated")
     assert "hm_rolling" in ui.STOCK_EXAMPLE_KEYS
+
+
+# --- task #428: no AI spend card, merge / content / fix cards hidden, stock cards side by side ------------------
+
+def _t428_status(**extra):
+    st = {"today": "2026-11-24", "collected_at": NOW.isoformat(), "errors": [],
+          "task_metrics": {"ms_stock": _blank(date="2026-11-24", urls_checked=10)},
+          "ai_spend": {"today": {"usd": 0.5, "calls": 3}, "days": []},
+          "tasks": [_task("OzonSales_DailyStockUpdate", next_run="11/25/2026 1:00:00 AM"),
+                    _task("OzonSales_HMRollingStock", next_run="11/24/2026 11:35:00 AM"),
+                    _task("OzonSales_DailyPriceUpdate", next_run="11/25/2026 5:00:00 AM"),
+                    _task("OzonSales_DailyLookalikeMerge", next_run="11/25/2026 5:45:00 AM"),
+                    _task("OzonSales_DailyContent", next_run="11/25/2026 7:30:00 AM"),
+                    _task("OzonSales_DailyFixProductErrors", next_run="11/25/2026 6:30:00 AM")]}
+    st.update(extra)
+    return st
+
+
+def test_t428_no_ai_spend_and_hidden_cards():
+    st = _t428_status()
+    secs = ui.build_task_sections(st, NOW)
+    names = [s["task_name"] for s in secs]
+    assert not any(s["title"] == ui.AI_SPEND_TITLE for s in secs)
+    assert names == [r["task_name"] for r in ui.build_task_rows(st, NOW) if not ui._hidden_row(r)]
+    assert set(names) == {"OzonSales_DailyStockUpdate", "OzonSales_HMRollingStock", "OzonSales_DailyPriceUpdate"}
+    assert ui.HIDDEN_TASKS == ("ozonsales_dailylookalikemerge", "ozonsales_dailycontent",
+                               "ozonsales_dailyfixproducterrors")
+    # hidden whatever their state, and the full scheduler path too
+    st["tasks"][3]["name"] = r"\OzonSales_DailyLookalikeMerge"
+    assert "OzonSales_DailyLookalikeMerge" not in str([s["task_name"] for s in ui.build_task_sections(st, NOW)])
+
+
+def test_t428_stock_cards_share_a_row_group():
+    secs = {s["task_name"]: s for s in ui.build_task_sections(_t428_status(), NOW)}
+    assert secs["OzonSales_DailyStockUpdate"]["row_group"] == secs["OzonSales_HMRollingStock"]["row_group"] == "stock"
+    assert secs["OzonSales_DailyPriceUpdate"]["row_group"] is None
+    # the H&M card keeps its stock-age row
+    assert len(secs["OzonSales_HMRollingStock"]["metrics"]) == 8
+
+
+def test_t428_collect_daily_status_has_no_ai_spend(monkeypatch):
+    monkeypatch.setattr(ui.task_status, "collect_status", lambda: {"tasks": [], "errors": []})
+    monkeypatch.setattr(ui, "collect_new_products_panel", lambda: None)
+    called = []
+    monkeypatch.setattr(ui, "collect_ai_spend", lambda *a, **k: called.append(1) or (None, None))
+    assert "ai_spend" not in ui.collect_daily_status() and called == []
+
+
+def test_t428_stock_cards_render_side_by_side_in_real_tk():
+    tkinter = pytest.importorskip("tkinter")
+    from tkinter import ttk
+    try:
+        root = tkinter.Tk()
+    except tkinter.TclError:
+        pytest.skip("no display")
+    try:
+        root.withdraw()
+
+        class App:
+            def __init__(self):
+                self.root, self.tk, self.ttk, self.dpi = root, tkinter, ttk, 1.0
+
+            def post(self, fn, *args):
+                pass
+
+        frame = tkinter.Frame(root, bg=ui.BG)
+        tab = ui.DailyTasksTab(App(), frame)
+        tab._apply(_t428_status())
+        children = tab.sections.winfo_children()
+        assert len(children) == 2   # the stock row + the price card
+        row = children[0]
+        cards = row.winfo_children()
+        assert [c.winfo_manager() for c in cards] == ["grid", "grid"]
+        assert [int(c.grid_info()["column"]) for c in cards] == [0, 1]
+        assert [c.winfo_children()[0].cget("text") for c in cards] == ["H&M stock (every 30 min)", "MS stock update"]   # build order (next run)
+        for col in (0, 1):
+            assert int(row.grid_columnconfigure(col)["weight"]) == 1
+            assert row.grid_columnconfigure(col)["uniform"] == "row_stock"
+        assert children[1].winfo_manager() == "pack"
+        # only one of the two: full width (packed, no row frame)
+        st = _t428_status()
+        st["tasks"] = [t for t in st["tasks"] if t["name"] != "OzonSales_HMRollingStock"]
+        tab._apply(st)
+        children = tab.sections.winfo_children()
+        assert len(children) == 2 and all(c.winfo_manager() == "pack" for c in children)
+        assert children[0].winfo_children()[0].cget("text") == "MS stock update"
+        tab._apply({"tasks": None, "task_metrics": "x"})   # missing data never raises
+        tab._cancel_timer()
+    finally:
+        root.destroy()

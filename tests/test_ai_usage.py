@@ -89,17 +89,12 @@ def test_load_skips_bad_lines(tmp_path):
     assert ai_usage.load(str(tmp_path / "missing.jsonl")) == []
 
 
-def test_spend_card_is_the_first_card():
-    s = ai_usage.spend_summary([_line("2026-12-16", "new_products", 0.44), _line("2026-12-16", "hashtags", 0.01)],
-                               TODAY)
-    sec = app.build_task_sections({"today": "2026-12-16", "tasks": [], "task_metrics": {}, "ai_spend": s})[0]
-    assert sec["title"] == "AI spend (Anthropic API)"
-    assert [m[0] for m in sec["metrics"]] == ["Today", "Yesterday", "Last 7 days", "Last 30 days",
-                                              "This week (Mon-Sun)", "Last week"]
-    assert sec["metrics"][0][1] == "$0.45 · 2 calls"
-    assert sec["table"]["headers"] == ["Day", "New products", "Content", "Lookalike", "Other", "Total"]
-    assert sec["table"]["rows"][0] == ["12-16", "$0.44", "$0.00", "$0.00", "$0.01", "$0.45"]
-    assert len(sec["table"]["rows"]) == 7 and sec["note"] == "spend logged since 2026-12-16"
+def test_no_spend_card_on_daily_tasks_even_with_data():
+    """Task #428: the AI spend card left the Daily tasks tab (it moves to the Overview)."""
+    s = ai_usage.spend_summary([_line("2026-12-16", "new_products", 0.44)], TODAY)
+    assert app.build_task_sections({"today": "2026-12-16", "tasks": [], "task_metrics": {}, "ai_spend": s}) == []
+    sec = app.ai_spend_section(s)   # the builder stays for the Overview card
+    assert sec["title"] == "AI spend (Anthropic API)" and sec["metrics"][0][1] == "$0.44 · 1 calls"
 
 
 def test_no_spend_card_without_data_key():
