@@ -1066,9 +1066,11 @@ def read_hm(products):
     args, kwargs = hidden_chrome.launch_args([CHROME, f"--remote-debugging-port={PORT}",
                                               f"--user-data-dir={PROFILE}", "--no-first-run",
                                               "--no-default-browser-check"])
-    proc = subprocess.Popen(args, **kwargs)
+    # Task #425: on a private, never-shown desktop (fallback: Popen + the hide-watcher, one log line)
+    proc, desktop = hidden_chrome.start_hidden(args, kwargs, popen=subprocess.Popen)
     pid = getattr(proc, "pid", None)
-    watcher = hidden_chrome.HiddenWatcher(lambda: {pid} if isinstance(pid, int) else set()).start()
+    watcher = hidden_chrome.HiddenWatcher(lambda: {pid} if isinstance(pid, int) else set(),
+                                          desktop=desktop.handle if desktop is not None else None).start()
     out = {}
     try:
         # Wait until Chrome's debug port answers (a fixed 4 s sleep failed once on 2026-11-24
@@ -1091,6 +1093,8 @@ def read_hm(products):
         if line:
             print(line)
         proc.terminate()
+        if desktop is not None:
+            desktop.close()
         hm_chrome_lock.release()
     return out
 

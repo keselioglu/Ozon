@@ -377,6 +377,22 @@ Rules shared by the jobs (2026-11-30):
       windows_hidden, visible_seen, visible_at_close, foreground_taken}` (None in the other modes). It logs
       `H&M Chrome: hidden (N window(s) hidden, foreground taken: no)`, plus `, visible at close: K` (windows still
       shown after the last hide pass) or `YES` when a Chrome window was the foreground at a scan.
+    - **Private desktop** (task #425, health check `hm-rolling-stock` (d) 2026-12-18: every run since #422 logged
+      `foreground taken: YES`; Chrome activated its first window at startup, before the first 0.25 s scan). In
+      window "hidden", `hidden_chrome.start_hidden()` starts Chrome on a private, never-shown Win32 desktop
+      `WinSta0\OzonSalesHMChrome` (`CreateDesktopW`, an existing one is opened, never `SwitchDesktop`;
+      `spawn()` = ctypes `CreateProcessW` with `STARTUPINFOW.lpDesktop`, the same command line and show flags, a
+      Popen-like `DesktopProcess` with pid / poll / wait / terminate / kill / returncode). Its windows can never
+      show on the owner's screen or take the focus. If the desktop or the process can't be made: one line `H&M
+      Chrome: private desktop not available (<error>) - hiding windows instead` and today's Popen + watcher. The
+      watcher still hides shared-desktop windows (e.g. an existing H&M Chrome that took the launch over) and only
+      counts the private desktop's (`EnumDesktopWindows`; messages don't cross desktops). Stats add `desktop`
+      ("private" | "shared"), `desktop_windows` and `foreground_detail` ({at_s, class, visible} of the first scan
+      that saw a Chrome foreground, else None; kept in the history's `chrome_window`); the log line reads `H&M
+      Chrome: hidden (N window(s) hidden, foreground taken: no, desktop: private)`. The desktop handle is closed
+      after Chrome ends. Live check: the next rolling runs show `desktop: private`, `foreground taken: no`, the
+      category pages still give hits / ours, and `python health_hm_rolling_check.py` ends `H&M rolling stock OK`.
+      If pages read nothing on the private desktop, the quick undo is `chrome_window` "offscreen" (rolling job).
     - **Every H&M Chrome start uses it**: the rolling job, the 00:10 new-products slow read (`open_hm_browser`; report
       `hm_slow.chrome_foreground_taken`, additive, when a browser reported stats) and its view-all fallback scan,
       `site_products.py`, `hm_inventory.py`, `improve_content_hm.py`'s browser path, and `refresh_hm_stock.read_hm`

@@ -128,7 +128,8 @@ def test_no_op_without_win32(monkeypatch):
     w = hc.HiddenWatcher(lambda: {1}).start()
     assert w._thread is None
     assert w.stop() == {"mode": "hidden", "watched": False, "scans": 0, "windows_hidden": 0, "visible_seen": 0,
-                        "visible_at_close": 0, "foreground_taken": False}
+                        "visible_at_close": 0, "foreground_taken": False, "desktop": "shared",
+                        "desktop_windows": 0, "foreground_detail": None}
     # off Windows the real get_api gives None too
     monkeypatch.setattr(hc.sys, "platform", "linux")
     assert hc._real_get_api() is None
@@ -160,3 +161,129 @@ def test_module_imports_nothing_from_the_repo():
 def test_real_win32_class_loads_without_touching_windows():
     api = hc.Win32()                       # only loads user32 and sets signatures: no enumeration, no hide
     assert callable(api.windows) and callable(api.hide)
+
+
+# --- task #425: Chrome on a private, never-shown desktop ---------------------------------------------------
+
+class DeskApi(FakeApi):
+    """FakeApi + the private desktop: create_desktop / create_process / process handles."""
+
+    def __init__(self, wins, desk_wins=None, fg=0, fail=None):
+        super().__init__(wins, fg=fg)
+        self.desk_wins = desk_wins or {}
+        self.fail = fail
+        self.created = []
+        self.closed = []
+        self.terminated = []
+        self.handles_closed = []
+        self.exited = False
+
+    def create_desktop(self, name):
+        self.calls.append("create_desktop")
+        if self.fail == "desktop":
+            raise OSError(5, "CreateDesktopW failed (Win32 error 5)")
+        return 77
+
+    def close_desktop(self, h):
+        self.closed.append(h)
+
+    def create_process(self, cmdline, desktop, show):
+        if self.fail == "process":
+            raise OSError("CreateProcessW failed (Win32 error 2)")
+        self.created.append((cmdline, desktop, show))
+        return 555, 100
+
+    def desktop_windows(self, h):
+        assert h == 77
+        return list(self.desk_wins)
+
+    def class_name(self, h):
+        return (self.wins.get(h) or self.desk_wins[h])["cls"]
+
+    def owner(self, h):
+        return (self.wins.get(h) or self.desk_wins[h]).get("owner", 0)
+
+    def pid(self, h):
+        return (self.wins.get(h) or self.desk_wins[h])["pid"]
+
+    def visible(self, h):
+        return (self.wins.get(h) or self.desk_wins[h])["visible"]
+
+    def wait(self, h, ms):
+        return hc.WAIT_OBJECT_0 if self.exited else hc.WAIT_TIMEOUT
+
+    def exit_code(self, h):
+        return 1
+
+    def terminate(self, h, code):
+        self.terminated.append(h)
+        self.exited = True
+
+    def close_handle(self, h):
+        self.handles_closed.append(h)
+
+
+def test_start_hidden_spawns_on_the_private_desktop_with_lpdesktop():
+    api = DeskApi({})
+    popen_calls = []
+    lines = []
+    args = ["C:/Program Files/chrome.exe", "--remote-debugging-port=9333", "about:blank"]
+    proc, desk = hc.start_hidden(args, {"startupinfo": object()}, popen=lambda *a, **k: popen_calls.append(a),
+                                 api=api, log=lines.append)
+    assert popen_calls == [] and lines == []
+    assert desk.handle == 77 and desk.path == "WinSta0\\OzonSalesHMChrome"
+    (cmdline, desktop, show), = api.created
+    assert desktop == "WinSta0\\OzonSalesHMChrome" and show == hc.SW_SHOWMINNOACTIVE == 7
+    assert cmdline == subprocess.list2cmdline(args) and cmdline.startswith('"C:/Program Files/chrome.exe"')
+    # Popen-like: pid, poll, wait, terminate, kill
+    assert proc.pid == 100 and proc.poll() is None and proc.returncode is None
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.wait(timeout=0.01)
+    proc.terminate()
+    assert api.terminated == [555] and proc.wait(timeout=1) == 1 and proc.poll() == 1
+    assert api.handles_closed == [555]
+    proc.kill()                                                         # already ended: nothing more
+    assert api.terminated == [555]
+    desk.close()
+    desk.close()
+    assert api.closed == [77]
+
+
+@pytest.mark.parametrize("fail, closed", [("desktop", []), ("process", [77])])
+def test_start_hidden_falls_back_to_popen_with_one_line(fail, closed):
+    api = DeskApi({}, fail=fail)
+    lines = []
+    popen_calls = []
+
+    def popen(args, **kwargs):
+        popen_calls.append((args, kwargs))
+        return "proc"
+    got = hc.start_hidden(["chrome.exe"], {"startupinfo": 1}, popen=popen, api=api, log=lines.append)
+    assert got == ("proc", None) and popen_calls == [(["chrome.exe"], {"startupinfo": 1})]
+    assert len(lines) == 1 and lines[0].startswith("H&M Chrome: private desktop not available (OSError: ")
+    assert lines[0].endswith(") - hiding windows instead") and api.closed == closed
+
+
+def test_start_hidden_without_win32_uses_popen_silently():
+    lines = []
+    got = hc.start_hidden(["chrome.exe"], {}, popen=lambda a, **k: "proc", log=lines.append)
+    assert got == ("proc", None) and lines == []
+
+
+def test_watcher_counts_private_desktop_windows_and_records_the_foreground_detail():
+    shared = {20: {"pid": 200, "cls": "Chrome_WidgetWin_1", "visible": True}}            # the owner's Chrome
+    private = {40: {"pid": 100, "cls": "Chrome_WidgetWin_1", "visible": True},
+               41: {"pid": 100, "cls": "Chrome_WidgetWin_1", "visible": True, "owner": 40}}
+    api = DeskApi(shared, desk_wins=private)
+    st = hc.HiddenWatcher(lambda: {100}, api=api, desktop=77).start().stop()
+    assert st["desktop"] == "private" and st["desktop_windows"] == 1
+    assert st["windows_hidden"] == 0 and st["visible_at_close"] == 0 and api.hidden == []   # never hides there
+    assert st["foreground_taken"] is False and st["foreground_detail"] is None
+    assert hc.stats_line(st) == "H&M Chrome: hidden (0 window(s) hidden, foreground taken: no, desktop: private)"
+
+    api = FakeApi(wins(), fg=10)                                        # shared desktop, Chrome took the focus
+    st = hc.HiddenWatcher(lambda: {100}, api=api).start().stop()
+    assert st["desktop"] == "shared" and st["foreground_taken"] is True
+    d = st["foreground_detail"]
+    assert d["class"] == "Chrome_WidgetWin_1" and d["visible"] is True and d["at_s"] >= 0
+    assert hc.stats_line(st) == "H&M Chrome: hidden (1 window(s) hidden, foreground taken: YES, desktop: shared)"

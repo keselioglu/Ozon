@@ -136,6 +136,8 @@ def check_window(records):
     left = left if isinstance(left, int) and not isinstance(left, bool) else 0
     line = (f"H&M Chrome window: {w.get('mode') or '?'} in the {at} run ({w.get('windows_hidden', '?')} window(s) "
             f"hidden, foreground taken: {'YES' if fg else 'no'}, visible at close: {left})")
+    if w.get("desktop"):
+        line = line[:-1] + f", desktop: {w['desktop']})"   # task #425: private / shared desktop
     if w.get("watched") is False:
         line += " - not watched (no Win32)"
     problems = []

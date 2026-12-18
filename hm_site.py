@@ -66,8 +66,10 @@ start until __exit__: no window, no taskbar button, no focus. The browser proces
 SystemInfo.getProcessInfo is added after the connect (an existing H&M Chrome that took the launch over).
 minimize_window() is NOT called in this mode (a CDP minimize shows the window again). __exit__ keeps the
 watcher's stats as `window_stats` ({mode, watched, scans, windows_hidden, visible_seen, visible_at_close,
-foreground_taken}; None in the other modes) and logs "H&M Chrome: hidden (N window(s) hidden, foreground
-taken: no)". Headless Chrome is not used: H&M (Akamai) blocks readily, a headless fingerprint is a risk.
+foreground_taken, desktop, desktop_windows, foreground_detail}; None in the other modes) and logs "H&M Chrome: hidden (N window(s) hidden, foreground
+taken: no, desktop: private)"). Task #425: Chrome now starts on a private, never-shown Win32 desktop
+(hidden_chrome.start_hidden; it still activated its window at startup before the first hide), falling back to
+Popen + the watcher with one log line. Headless Chrome is not used: H&M (Akamai) blocks readily, a headless fingerprint is a risk.
 "minimized" / "offscreen" and hidden=False keep their exact command lines.
 """
 import json
@@ -221,6 +223,7 @@ class HMBrowser:
         self.fresh_start = bool(fresh_start)   # task #401: a new H&M session before the warm-up
         self._proc = self._pw = self._browser = self.page = None
         self._watcher = None             # task #422: hidden_chrome.HiddenWatcher in window "hidden"
+        self._desktop = None             # task #425: hidden_chrome.HiddenDesktop Chrome runs on (or None)
         self._pids = set()               # the Chrome processes whose windows it hides
         self.window_stats = None         # the watcher's stats after __exit__ (None in the other modes)
         self.home_state = None   # open_home()'s / fresh_session()'s / renew_session()'s last home-page state
@@ -272,12 +275,17 @@ class HMBrowser:
         """Starts the H&M Chrome (chrome_launch(): hidden=False keeps the jobs' exact command line). In window
         "hidden" (task #422) the HiddenWatcher starts on its pid right away."""
         args, kwargs = chrome_launch(self.hidden, self.window)
-        self._proc = (popen or subprocess.Popen)(args, **kwargs)
-        if self._hiding():
-            pid = getattr(self._proc, "pid", None)
-            if isinstance(pid, int) and not isinstance(pid, bool):
-                self._pids.add(pid)
-            self._watcher = hidden_chrome.HiddenWatcher(lambda: set(self._pids)).start()
+        if not self._hiding():
+            self._proc = (popen or subprocess.Popen)(args, **kwargs)
+            return self._proc
+        # task #425: on a private, never-shown desktop (fallback: Popen + the hide-watcher, one log line)
+        self._proc, self._desktop = hidden_chrome.start_hidden(args, kwargs, popen=popen or subprocess.Popen,
+                                                               log=self.log)
+        pid = getattr(self._proc, "pid", None)
+        if isinstance(pid, int) and not isinstance(pid, bool):
+            self._pids.add(pid)
+        desk = self._desktop.handle if self._desktop is not None else None
+        self._watcher = hidden_chrome.HiddenWatcher(lambda: set(self._pids), desktop=desk).start()
         return self._proc
 
     def _add_browser_pid(self):
@@ -313,6 +321,9 @@ class HMBrowser:
                 self.log(line)
         if self._proc:
             self._proc.terminate()
+        if self._desktop is not None:
+            desk, self._desktop = self._desktop, None
+            desk.close()
         if getattr(self, "_locked", False):
             import hm_chrome_lock
             hm_chrome_lock.release()

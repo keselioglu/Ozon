@@ -304,31 +304,65 @@ def test_listing_product_and_open_home_untouched():
 # --- task #422: window "hidden" with a fake Win32 api ------------------------------------------------------
 
 class FakeApi:
-    """Win32 stand-in: {hwnd: {pid, cls, owner, visible}}; hide() records and hides; foreground hwnd."""
+    """Win32 stand-in: {hwnd: {pid, cls, owner, visible}}; hide() records and hides; foreground hwnd.
+    Task #425: desktop=False -> CreateDesktopW fails (the hide-watcher fallback); True -> Chrome is spawned on the
+    private desktop (handle 77), whose windows are desk_wins."""
 
-    def __init__(self, wins, fg=0):
+    def __init__(self, wins, fg=0, desktop=False, desk_wins=None):
         self.wins = wins
         self.fg = fg
         self.hidden = []
+        self.desktop = desktop
+        self.desk_wins = desk_wins or {}
+        self.created = []
+        self.desktops_closed = []
+        self.terminated = []
+
+    def create_desktop(self, name):
+        if not self.desktop:
+            raise OSError(5, "CreateDesktopW failed (Win32 error 5)")
+        return 77
+
+    def close_desktop(self, h):
+        self.desktops_closed.append(h)
+
+    def create_process(self, cmdline, desktop, show):
+        self.created.append((cmdline, desktop, show))
+        return 555, 4242
+
+    def desktop_windows(self, h):
+        return list(self.desk_wins)
+
+    def terminate(self, h, code):
+        self.terminated.append(h)
+
+    def wait(self, h, ms):
+        return 0x102
+
+    def close_handle(self, h):
+        pass
 
     def windows(self):
         return list(self.wins)
 
+    def _w(self, h):
+        return self.wins.get(h) or self.desk_wins[h]
+
     def class_name(self, h):
-        return self.wins[h]["cls"]
+        return self._w(h)["cls"]
 
     def owner(self, h):
-        return self.wins[h].get("owner", 0)
+        return self._w(h).get("owner", 0)
 
     def pid(self, h):
-        return self.wins[h]["pid"]
+        return self._w(h)["pid"]
 
     def visible(self, h):
-        return self.wins[h]["visible"]
+        return self._w(h)["visible"]
 
     def hide(self, h):
         self.hidden.append(h)
-        self.wins[h]["visible"] = False
+        self._w(h)["visible"] = False
 
     def foreground(self):
         return self.fg
@@ -407,7 +441,8 @@ def test_hidden_browser_hides_its_windows_and_never_minimizes(monkeypatch, tmp_p
     st = hm.window_stats
     assert st["mode"] == "hidden" and st["watched"] is True and st["windows_hidden"] == 2
     assert st["foreground_taken"] is False and st["visible_at_close"] == 0
-    assert lines == ["H&M Chrome: hidden (2 window(s) hidden, foreground taken: no)"]
+    assert lines == ["H&M Chrome: private desktop not available (OSError: [Errno 5] CreateDesktopW failed (Win32 error 5)) - hiding windows instead",
+                     "H&M Chrome: hidden (2 window(s) hidden, foreground taken: no, desktop: shared)"]
     assert rec["detached"] and rec["released"] == 1
 
 
@@ -419,8 +454,10 @@ def test_hidden_browser_notes_a_taken_foreground_and_a_failed_pid_read(monkeypat
     with hm_site.HMBrowser(hidden=True, log=lines.append) as hm:
         pass
     assert hm.window_stats["foreground_taken"] is True and 5 not in api.hidden
-    assert lines[0] == "  H&M: could not read the Chrome browser pid: RuntimeError: SystemInfo"
-    assert lines[-1] == "H&M Chrome: hidden (1 window(s) hidden, foreground taken: YES)"
+    assert lines[0] == "H&M Chrome: private desktop not available (OSError: [Errno 5] CreateDesktopW failed (Win32 error 5)) - hiding windows instead"
+    assert lines[1] == "  H&M: could not read the Chrome browser pid: RuntimeError: SystemInfo"
+    assert lines[-1] == "H&M Chrome: hidden (1 window(s) hidden, foreground taken: YES, desktop: shared)"
+    assert hm.window_stats["foreground_detail"]["class"] == "Chrome_WidgetWin_1"
 
 
 def test_hidden_browser_without_win32_is_a_no_op(monkeypatch, tmp_path):
@@ -431,7 +468,31 @@ def test_hidden_browser_without_win32_is_a_no_op(monkeypatch, tmp_path):
     with hm_site.HMBrowser(hidden=True, log=lines.append) as hm:
         pass
     assert hm.window_stats["watched"] is False and hm.window_stats["windows_hidden"] == 0
-    assert lines == ["H&M Chrome: hidden (0 window(s) hidden, foreground taken: no, not watched: no Win32)"]
+    assert lines == ["H&M Chrome: hidden (0 window(s) hidden, foreground taken: no, desktop: shared, "
+                     "not watched: no Win32)"]
+    assert rec["released"] == 1
+
+
+def test_hidden_browser_starts_chrome_on_the_private_desktop(monkeypatch, tmp_path):
+    """Task #425: window "hidden" spawns Chrome on the private desktop (lpDesktop WinSta0\\OzonSalesHMChrome),
+    never through Popen; the watcher counts its windows there and the desktop is closed after Chrome ends."""
+    page = Page()
+    api = FakeApi({3: {"pid": 9999, "cls": "Chrome_WidgetWin_1", "visible": True}}, fg=3, desktop=True,
+                  desk_wins={1: {"pid": 4242, "cls": "Chrome_WidgetWin_1", "visible": True}})
+    rec = _hidden_env(monkeypatch, tmp_path, page, api, browser_pid=4242)
+    lines = []
+    with hm_site.HMBrowser(hidden=True, lock_wait_s=60, fresh_start=True, log=lines.append) as hm:
+        pass
+    assert rec["popen"] == []
+    (cmdline, desktop, show), = api.created
+    assert desktop == "WinSta0\\OzonSalesHMChrome" and show == hm_site.SW_SHOWMINNOACTIVE
+    assert cmdline == subprocess.list2cmdline(HIDDEN_ARGS[:2] + [f"--user-data-dir={hm_site.PROFILE}"]
+                                              + HIDDEN_ARGS[3:])                # the same command line
+    assert api.terminated == [555] and api.desktops_closed == [77] and api.hidden == []
+    st = hm.window_stats
+    assert st["desktop"] == "private" and st["desktop_windows"] == 1 and st["foreground_taken"] is False
+    assert st["foreground_detail"] is None and st["visible_at_close"] == 0
+    assert lines == ["H&M Chrome: hidden (0 window(s) hidden, foreground taken: no, desktop: private)"]
     assert rec["released"] == 1
 
 
@@ -446,4 +507,5 @@ def test_every_h_and_m_chrome_start_is_hidden():
     src = (repo / "hm_rolling_stock.py").read_text(encoding="utf-8")
     assert "HMBrowser(hidden=True, window=settings[\"window\"]" in src
     rh_src = (repo / "refresh_hm_stock.py").read_text(encoding="utf-8")
+    assert "hidden_chrome.start_hidden(" in rh_src                    # task #425: the private desktop
     assert "hidden_chrome.launch_args(" in rh_src and "--window-position=40,40\", \"about:blank\"])" not in rh_src

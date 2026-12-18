@@ -582,7 +582,14 @@ def window_stats(browser):
         stats = getattr(browser, "window_stats", None)
         if not isinstance(stats, dict):
             return None
-        return {k: v for k, v in stats.items() if isinstance(v, (str, int, float, bool)) or v is None}
+        scalar = (str, int, float, bool)
+        out = {k: v for k, v in stats.items() if isinstance(v, scalar) or v is None}
+        # task #425: foreground_detail {at_s, class, visible} (a dict of scalars) is kept too
+        detail = stats.get("foreground_detail")
+        if isinstance(detail, dict):
+            out["foreground_detail"] = {str(k): v for k, v in detail.items()
+                                        if isinstance(v, scalar) or v is None}
+        return out
     except Exception:
         return None
 
