@@ -124,6 +124,58 @@ def build_sku(article_code, color, ru_size):
     return f"MS-{article_code}-{color_token}-{ru_size}"
 
 
+def map_row_size(row):
+    """-> (size_id, ru_size, size_warning, eu_size, eu_size_warning) of one crawled M&S row: the RU size
+    attribute and the offer_id size token, by the row's type. Shared by build_ozon_item and row_mappable
+    (task #424), so the M&S read's estimate and the build can't drift apart.
+    Socks (added 2026-09-05) use a different size-mapping path -- M&S
+    gives shoe-size RANGES ("35.5-38 (UK 3-5)"), not one exact size, so
+    the RU attribute always resolves to "universal" and the offer_id
+    token preserves the raw range instead of a single EU number. See
+    ozon_mapping.map_sock_size_to_ozon/map_sock_size_to_offer_id_token."""
+    bra = None
+    if resolve_category_and_type(row.get("name"), False)[1] == TYPE_ID_BRA:
+        bra = map_bra_size_to_ozon(row.get("size_label"))   # 2026-12-15: '75 (UK 34B)' -> RU size and token "75B"
+    if is_socks(row.get("name")):
+        size_id, ru_size, size_warning = map_sock_size_to_ozon(row.get("size_label"))
+        eu_size, eu_size_warning = map_sock_size_to_offer_id_token(row.get("size_label"))
+    elif bra and bra[0]:
+        size_id, ru_size, size_warning = bra
+        eu_size, eu_size_warning = ru_size, None
+    else:
+        size_id, ru_size, size_warning = map_size_to_ozon(row.get("size_label"))
+        eu_size, eu_size_warning = map_size_to_eu(row.get("size_label"))
+    return size_id, ru_size, size_warning, eu_size, eu_size_warning
+
+
+def row_mappable(row):
+    """Task #424: True when build_ozon_item would get past its mapping checks for this crawled M&S row: an
+    article code, stock > 0, the RU size, the offer_id size token and the colour mapped (map_row_size,
+    map_color_to_ozon: the same calls), and an Ozon type for the name. The translation, price and photos are
+    not looked at (the new-products job translates after picking). Writes no mapping log; never raises
+    (an error -> False)."""
+    try:
+        article_code = row.get("ms_article_code")
+        if pd.isna(article_code) or not article_code:
+            return False
+        stock_count = row.get("stock_count")
+        if stock_count is None or pd.isna(stock_count) or int(stock_count) <= 0:
+            return False
+        size_id, _ru, _w, eu_size, _ew = map_row_size(row)
+        if not size_id or not eu_size:
+            return False
+        if not map_color_to_ozon(row.get("color"))[0]:
+            return False
+        return bool(resolve_category_and_type(row.get("name"), is_multi_pack(row.get("name")))[0])
+    except Exception:
+        return False
+
+
+def mappable_offer_count(rows):
+    """Task #424: how many of a product's crawled rows (one per size) build_ozon_item could map. Never raises."""
+    return sum(1 for r in rows or () if hasattr(r, "get") and row_mappable(r))
+
+
 def build_ozon_item(row, offer_id_suffix=""):
     """Transforms one crawled variant row into an Ozon /v3/product/import item.
     Returns (item_dict, warnings_list) — item_dict is None if the row should not be uploaded
@@ -137,23 +189,7 @@ def build_ozon_item(row, offer_id_suffix=""):
     if pd.isna(stock_count) or int(stock_count) <= 0:
         return None, ["Zero/unknown stock — not pushed to Ozon."]
 
-    # Socks (added 2026-09-05) use a different size-mapping path -- M&S
-    # gives shoe-size RANGES ("35.5-38 (UK 3-5)"), not one exact size, so
-    # the RU attribute always resolves to "universal" and the offer_id
-    # token preserves the raw range instead of a single EU number. See
-    # ozon_mapping.map_sock_size_to_ozon/map_sock_size_to_offer_id_token.
-    bra = None
-    if resolve_category_and_type(row.get("name"), False)[1] == TYPE_ID_BRA:
-        bra = map_bra_size_to_ozon(row.get("size_label"))   # 2026-12-15: '75 (UK 34B)' -> RU size and token "75B"
-    if is_socks(row.get("name")):
-        size_id, ru_size, size_warning = map_sock_size_to_ozon(row.get("size_label"))
-        eu_size, eu_size_warning = map_sock_size_to_offer_id_token(row.get("size_label"))
-    elif bra and bra[0]:
-        size_id, ru_size, size_warning = bra
-        eu_size, eu_size_warning = ru_size, None
-    else:
-        size_id, ru_size, size_warning = map_size_to_ozon(row.get("size_label"))
-        eu_size, eu_size_warning = map_size_to_eu(row.get("size_label"))
+    size_id, ru_size, size_warning, eu_size, eu_size_warning = map_row_size(row)
 
     if size_warning:
         warnings.append(f"size: {size_warning}")

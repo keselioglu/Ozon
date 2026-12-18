@@ -416,6 +416,30 @@ def ms_sections(label):
                                        float(s.get("priority") or 9999)))
 
 
+def _in_stock_count(rows):
+    return sum(1 for r in rows if (r.get("stock_count") or 0) > 0)
+
+
+def ms_offer_counter():
+    """Task #424 (2026-12-18: 190 M&S products dropped at build with "no size/colour could be mapped", and the
+    read had stopped early because it counted their sizes): -> rows -> the offers build_ozon_item can map
+    (upload_to_ozon.mappable_offer_count). If that can't be loaded, or fails on a product, the in-stock size
+    count as before, so the night never breaks."""
+    try:
+        import upload_to_ozon as u
+        fn = u.mappable_offer_count
+    except Exception as e:
+        log(f"  ! M&S: mappable-size count not available ({type(e).__name__}: {e}) - counting in-stock sizes")
+        return _in_stock_count
+
+    def count(rows):
+        try:
+            return fn(rows)
+        except Exception:
+            return _in_stock_count(rows)
+    return count
+
+
 def ms_candidates(labels, want, remaining, report, deadline=None, clock=time.monotonic):
     """-> {label: [ {url, name, rows} ... ]} freshly crawled, not on Ozon, in site order.
     Since 2026-12-14 the products are the plan's candidates (remaining["cached"]): the M&S all-products
@@ -423,7 +447,9 @@ def ms_candidates(labels, want, remaining, report, deadline=None, clock=time.mon
     now (today's price and stock) until the category's share + reserve x MS_OVERSHOOT is covered, at most
     MAX_MS_PAGES_PER_LABEL pages a category. Categories in priority order (urgent first). No product page
     is read once clock() reaches `deadline` (the run's MS_READ_UNTIL_S mark; None = none); report
-    ms_stopped says which categories were cut short. The section walk (ms_sections) is no longer used."""
+    ms_stopped says which categories were cut short. The section walk (ms_sections) is no longer used.
+    Task #424: only offers the build can map count towards the goal (ms_offer_counter); a product in stock
+    with none is skipped and counted in report["ms_unmappable"] {label: products}."""
     import category_priority as cp
     import crawler
     if not labels:
@@ -431,11 +457,12 @@ def ms_candidates(labels, want, remaining, report, deadline=None, clock=time.mon
     labels = sorted(labels, key=lambda lbl: -_weight(remaining, "M&S", lbl))   # stable: urgent first
     log(f"M&S: categories {labels}; reading live M&S offers on Ozon...")
     live = cp.fetch_live_ms_identifiers()
+    count = ms_offer_counter()
     out = {}
     cut = []
     for label in labels:
         goal = needed("M&S", label, want, remaining) * MS_OVERSHOOT
-        got, fetched, picked = 0, 0, []
+        got, fetched, picked, unmappable = 0, 0, [], 0
         for c in (remaining.get("cached") or {}).get(("M&S", label), []):
             if got >= goal or fetched >= MAX_MS_PAGES_PER_LABEL:
                 break
@@ -450,12 +477,18 @@ def ms_candidates(labels, want, remaining, report, deadline=None, clock=time.mon
                 continue
             if not rows or cp.product_already_live(rows[0].get("ms_article_code"), rows[0].get("parent_sku"), live):
                 continue
-            n = sum(1 for r in rows if (r.get("stock_count") or 0) > 0)
+            n = count(rows)
+            if not n and any((r.get("stock_count") or 0) > 0 for r in rows):
+                unmappable += 1      # in stock, but no size the build can map (task #424)
+                continue
             if n and price_ok(rows[0].get("price"), remaining):
                 picked.append({"url": c["url"], "name": rows[0].get("name") or c["name"], "rows": rows})
                 got += n
-        log(f"  M&S {label}: {len(picked)} product(s) found (~{got} offer(s)), {fetched} page(s) checked")
+        skipped = f", {unmappable} product(s) skipped: no size could be mapped" if unmappable else ""
+        log(f"  M&S {label}: {len(picked)} product(s) found (~{got} offer(s)), {fetched} page(s) checked{skipped}")
         report["ms_found"][label] = {"products": len(picked), "offers_est": got}
+        if unmappable:
+            report.setdefault("ms_unmappable", {})[label] = unmappable
         out[label] = picked
     if cut:
         log(f"  M&S: product reads stopped at the {hm_limit_text(MS_READ_UNTIL_S)} mark; short: {cut}")

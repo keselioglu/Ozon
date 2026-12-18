@@ -96,6 +96,7 @@ How this works: add new tasks under **Todo**. When we start one, it moves to **I
 
 ## Done
 
+- ~~Task #424: new products filled 1,590 of 2,000 on 2026-12-18 (190 M&S products dropped at build): T-shirt bras now map to Bra, the M&S read counts only mappable offers (`ms_unmappable`). Live check after the next 00:10 run: `new-products-day-filled` passes, 'no size/colour could be mapped' far below 190~~ — 2026-12-18
 - ~~Build M&S product crawler (single URL + category discovery)~~ — 2026-08-24
 - ~~Map products onto Ozon category/attribute dictionaries (size, color, gender, brand)~~ — 2026-08-24
 - ~~Build Ozon upload pipeline with quota awareness and resume support~~ — 2026-08-24

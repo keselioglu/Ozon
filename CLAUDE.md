@@ -551,6 +551,18 @@ Rules shared by the jobs (2026-11-30):
     not shares. The `new-products-day-filled` summary line adds `reserve built B of P, used U for short categories`.
     Verify after the next run: `Reserve (+100%): planned 2000`, built well above 300, the M&S read still done before
     05:10 and the build before 06:50.
+  - **Bras and mappable sizes** (task #424; 12-18 made 1,590 of 2,000: 190 M&S products dropped at build with "no
+    size/colour could be mapped"). (1) A bra word (`ozon_mapping.BRA_KEYWORDS`: sütyen, bralet, büstiyer, plus
+    "bra" as a whole word) in the last-noun-wins cascade sends "T-Shirt Sütyeni" to the Bra type (93065, label Bra,
+    default never) instead of T-Shirt; a lingerie-accessory name (`BRA_ACCESSORY_RE`) is left to the product list's
+    rules. Over the 12,674 products.csv / site_products.json names only 12 changed type, all bras. (2)
+    `ms_candidates` counts only offers the build can map (`upload_to_ozon.mappable_offer_count` / `row_mappable`,
+    which share `map_row_size()` and the colour / type calls with `build_ozon_item`; no translation looked at), so
+    a category whose products have leg-length sizes ("SHT" / "LNG") or no number reads on to more products. A
+    product in stock with no mappable size is skipped: per-label log "..., K product(s) skipped: no size could be
+    mapped", report/history key `ms_unmappable` {label: products} (additive). If the helper can't load or fails,
+    the in-stock size count as before. `ms_top_up`'s room still uses the listing's offer counts (the cards carry
+    no size labels). Tests: `tests/test_new_products_mappable.py`.
   - **H&M stock job quiet hours** are 00:05-05:00 (were 02:30-06:00); the 177 groups planned in 00:05-02:30
     were re-planned once on 2026-12-16.
   - A translation answer cut off mid-text or empty is asked for once more with `RETRY_MAX_TOKENS` (3000);

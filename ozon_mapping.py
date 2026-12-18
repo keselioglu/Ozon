@@ -514,6 +514,14 @@ UNDERWEAR_KEYWORDS = ("kulot", "külot", "tanga", "boxer", "trunk", "brief", "sl
 TANK_TOP_KEYWORDS = ("atlet",)
 PAJAMA_KEYWORDS = ("pijama", "pyjama")
 TSHIRT_KEYWORDS = ("t-shirt", "tshirt", "tişört", "tisort")
+# Task #424 (2026-12-18): M&S "T-Shirt Sütyeni" (a T-shirt bra, 54 of the 89 T-Shirt candidates that night) held
+# "t-shirt" and no bra word, so it was planned as a T-Shirt and its cup sizes never mapped. A bra word in the
+# last-noun-wins cascade sends it to Bra (EXTRA_TYPES["Bra"]). The same words as site_categories' Bra rule; the
+# English "bra" only as a whole word (BRA_WORD_RE: never inside "bralet", "brace", ...). Names of a lingerie
+# accessory (BRA_ACCESSORY_RE, site_categories' rule before the Bra one) are left to the product list's rules.
+BRA_KEYWORDS = ("sütyen", "sutyen", "bralet", "büstiyer", "bustiyer")
+BRA_WORD_RE = re.compile(r"(?<![a-zçğıöşü])bra(?![a-zçğıöşü])")
+BRA_ACCESSORY_RE = re.compile(r"meme protezi|sütyen desteği|sutyen destegi|göğüs|bel bandı|vücut bandı|bukle")
 SOCKS_KEYWORDS = ("çorap", "corap", "çorab", "corab")  # added 2026-09-05 -- see TYPE_ID_SOCKS.
 # "çorab"/"corab" added 2026-09-10: Turkish possessive suffixing softens the final
 # consonant (çorap -> çorabı, "Pantolon Çorabı" = tights/pantyhose 3-pack), so the bare
@@ -659,6 +667,11 @@ def resolve_category_and_type(name, is_set_hint):
         pos = max((lower.rfind(kw) for kw in keywords), default=-1)
         if pos > best_pos:
             best, best_pos = result, pos
+    if not BRA_ACCESSORY_RE.search(lower):   # task #424: "T-Shirt Sütyeni" is a bra (the noun comes last)
+        words = list(BRA_WORD_RE.finditer(lower))
+        pos = max([lower.rfind(kw) for kw in BRA_KEYWORDS] + [words[-1].start() if words else -1])
+        if pos > best_pos:
+            best, best_pos = EXTRA_TYPES["Bra"], pos
     top = list(re.finditer(r"(?<![a-zçğıöşü])(üst|ust)(ü|u)?(?![a-zçğıöşü])", lower))
     if top and top[-1].start() > best_pos:
         best = (CATEGORY_ID_CLOTHING, TYPE_ID_TOP)

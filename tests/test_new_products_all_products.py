@@ -301,6 +301,9 @@ def test_ms_candidates_reads_the_listing_products_urgent_first_and_stops_at_the_
     monkeypatch.setattr(cp, "iter_new_products_in_category",
                         lambda *a: pytest.fail("the section walk is not used any more"))
     monkeypatch.setattr(rnp, "log", lambda msg="": None)
+    # these fake rows carry no size / colour: count every in-stock size (task #424's mappable count has its own tests)
+    import upload_to_ozon as up
+    monkeypatch.setattr(up, "mappable_offer_count", lambda rows: sum(1 for r in rows if r["stock_count"] > 0))
     cached = {("M&S", "Dress"): [{"url": f"dress{i}", "name": "d"} for i in range(5)],
               ("M&S", "Pajama"): [{"url": f"paj{i}", "name": "p"} for i in range(5)]}
     rules = dict(pr.default_rules(), min_sale_usd=0, max_cost_try=0, priorities={"M&S/Pajama": "urgent"})
