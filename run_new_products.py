@@ -33,8 +33,9 @@ Steps (each logged; any failure stops before the upload and is reported):
      still 403 right after a new session stop the H&M part too (report hm_blocked, task #372).
      report hm_reads = {product_reads, failed, failed_403, session_resets} (task #370)
   4. pick whole products per category until the plan is covered; build a separate reserve of
-     +15% (daily_plan.reserve_for) from products past their category's allocation -- used only
-     to complete the day's total (short categories now, failed imports after step 8)
+     +100% (daily_plan.reserve_for, owner 2026-12-18; was 15%) from products past their category's
+     allocation -- used only to complete the day's total (short categories now, failed imports after
+     step 8). Every category's share is built before any spare product.
   5. translate only the picked products that have no translation yet (auto_translate; task #398: the
      description is 300-480 characters from the source page's facts, M&S specs_json / H&M
      hm_catalog.specs_for_translation; report new_descriptions = {generated, min_chars, max_chars}).
@@ -352,15 +353,15 @@ def labels_for(brand, want, open_brands):
 
 
 def needed(brand, label, want, remaining):
-    """Offers to look for in one category: its allocation (or the day's total) plus the 15%
-    reserve share, so spare products exist to complete the target."""
+    """Offers to look for in one category: its allocation (or the day's total) plus the reserve
+    share (daily_plan.reserve_for, 100% since 2026-12-18), so spare products exist to complete the target."""
     n = want.get((brand, label)) or remaining["total"]
     return n + daily_plan.reserve_for(n)
 
 
 def hm_goal(label, want, remaining):
     """Offers to look for in one H&M category: its share x HM_OVERSHOOT. No reserve on top (needed() adds
-    15%): every H&M page is read slowly, and M&S builds the day's reserve."""
+    the reserve): every H&M page is read slowly, and M&S builds the day's reserve."""
     return (want.get(("H&M", label)) or remaining["total"]) * HM_OVERSHOOT
 
 
@@ -1339,9 +1340,11 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
                    clock=time.monotonic):
     """Whole products, category by category, in priority order, until each category's
     allocation (and the day's total) is covered. Products past a category's allocation are
-    built as the reserve (daily_plan.reserve_for, 15% of the day) -- kept separate and used
-    only to complete the day's total: first for categories that came up short, later
-    (run()) for offers Ozon did not import.
+    built as the reserve (daily_plan.reserve_for, 100% of the day since 2026-12-18) -- kept separate
+    and used only to complete the day's total: first for categories that came up short, later
+    (run()) for offers Ozon did not import. A category whose share is full leaves its other products
+    for after every category's share (owner 2026-12-18: with a reserve as big as the day, building
+    spares inline could use up the build time before the later categories got their share).
     deadline (a clock() value; None = remaining["build_deadline"], the run's BUILD_UNTIL_S mark, or none): no
     further product is built (translated) once it is reached, so the upload starts in time;
     report["build_stopped"] says so.
@@ -1433,7 +1436,8 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
                 if cap is None and brand not in open_brands:
                     break
                 main_open = total_left > 0 and (cap is None or cap > 0)
-                if not main_open and reserve_left <= 0:
+                if not main_open:
+                    # share full: the rest waits until every category's share is built (spares come then)
                     later.extend((brand, label, q) for q in products[i:])
                     break
                 translations.prefetch(flat, flat_at[qi] + i)
@@ -1713,7 +1717,7 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
                                     "price_usd": its[0]["price"], "name": its[0]["name"]} for b, l, its, s in chosen]
     rs = report["reserve"]
     log(f"Selected {len(items)} offer(s) from {len(chosen)} product(s): {dict(sel)}")
-    log(f"Reserve (+15%): planned {rs['planned']}, built {rs['built']}, used for short categories "
+    log(f"Reserve (+{daily_plan.RESERVE_TEXT}): planned {rs['planned']}, built {rs['built']}, used for short categories "
         f"{rs['used_for_shortfall']}, {sum(len(e[2]) for e in spares)} spare offer(s) kept for failed imports")
     if dry_run:
         report["state"] = "dry_run_ok"
@@ -2198,7 +2202,7 @@ def main(argv=None):
                 text += f"\nNO STOCK pushed (no Ozon price yet): {len(report['stock_not_pushed'])}"
             rs = report.get("reserve") or {}
             if rs:
-                text += (f"\nreserve +15%: {rs.get('built', 0)}/{rs.get('planned', 0)} built, used "
+                text += (f"\nreserve +{daily_plan.RESERVE_TEXT}: {rs.get('built', 0)}/{rs.get('planned', 0)} built, used "
                          f"{rs.get('used_for_shortfall', 0)} for short categories, "
                          f"{rs.get('used_for_failed_imports', 0)} for failed imports")
             if report.get("error"):

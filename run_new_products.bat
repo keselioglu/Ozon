@@ -6,6 +6,8 @@ REM   2. reads the planned H&M products slowly (15 product pages a group, a grou
 REM   3. reads the planned M&S products; M&S also makes up what H&M did not deliver
 REM   4. translates, builds, and uploads after 03:00 (Ozon's day and its 2,000-offer limit start then),
 REM      waits for Ozon's import result, then sets stock for the new offers only.
+REM      Reserve 100% (owner 2026-12-18): a 2,000 day prepares 2,000 + 2,000 spare offers; spares only
+REM      complete the 2,000 (short categories, offers Ozon did not import), never more.
 REM Numbers and priorities: new_product_rules.json (Ozon Sales app, New Product Adding). Plan 0 -> does nothing.
 REM Writes new_products_daily_YYYY-MM-DD.log, new_products_status.json, new_products_history.jsonl.
 cd /d "%~dp0"

@@ -98,6 +98,10 @@ def check(rec, day, min_share=MIN_SHARE):
     if top:
         line += (f"; H&M {_int(top.get('hm_short'))} short of its share, M&S added "
                  f"{sum(_int(n) for n in (top.get('added') or {}).values())}")
+    rs = rec.get("reserve") if isinstance(rec.get("reserve"), dict) else {}
+    if rs:   # owner 2026-12-18: the reserve is 100% of the day (2,000 + 2,000 spare)
+        line += (f"; reserve built {_int(rs.get('built')):,} of {_int(rs.get('planned')):,}, used "
+                 f"{_int(rs.get('used_for_shortfall')):,} for short categories")
     problems = []
     if total and created < min_share * total:
         why = []

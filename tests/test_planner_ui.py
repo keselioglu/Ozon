@@ -568,13 +568,13 @@ def test_next_new_products_day():
 def test_new_products_metrics_shows_plan_reserve_quota_last_run():
     panel = {"next_day": "2026-11-27",
              "next_plan": {"total": 100, "allocations": {"M&S": {"Dress": 60}, "H&M": {"Top": 40}}},
-             "reserve": 15, "quota": {"limit": 2000, "usage": 93},
+             "reserve": 100, "quota": {"limit": 2000, "usage": 93},
              "last": {"date": "2026-11-26", "state": "completed", "plan": {"total": 100},
                       "created": {"M&S/Dress": 50, "H&M/Top": 43}, "failed": {}}}
     metrics, note, level = ui.new_products_metrics(panel)
     values = {lbl: v for lbl, v, _ in metrics}
     assert values["Next run plan (2026-11-27)"] == "100 offers"
-    assert values["Reserve +15% (separate)"] == "15 offers"
+    assert values["Reserve +100% (separate)"] == "100 offers"   # owner 2026-12-18: 100% (was 15%)
     assert values["Today's Ozon quota left"] == "1907 / 2000"
     assert "created 93 / 100" in values["Last run (2026-11-26)"]
     assert "M&S Dress 60" in note and "H&M Top 40" in note
@@ -627,7 +627,7 @@ def test_last_planned_day_and_summary():
     assert key == "2026-11-26" and day["allocations"] == {"M&S": {"Dress": 100}}
     assert ui.last_planned_day(plan, "2026-11-26") == (None, None)
     s = ui.quick_plan_summary({("M&S", "Dress"): 100}, {"limit": 2000, "usage": 93})
-    assert "Total 100" in s and "+15 reserve" in s and "1,907 / 2,000" in s
+    assert "Total 100" in s and "+100 reserve (100%" in s and "1,907 / 2,000" in s
 
 
 # --- app icon (task #145): Ozon's favicon from assets/ -------------------------

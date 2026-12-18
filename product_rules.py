@@ -1,7 +1,8 @@
 """
 New-product rules: what the 03:00 new-products job adds, and the live plan the app shows.
 Owner design 2026-11-26:
-  * one daily number of offers to add (the 15% reserve is extra and hidden -- daily_plan.reserve_for)
+  * one daily number of offers to add (the reserve is extra and hidden -- daily_plan.reserve_for;
+    15% until 2026-12-18, now 100%: a 2,000 day prepares 2,000 + 2,000 spare)
   * one min sale price (USD, Ozon price) and one max cost price (TL, M&S / H&M site price) for
     everything; 0 = no limit
   * a priority per brand x category: urgent / medium (default) / never -- only these three since

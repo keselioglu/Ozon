@@ -1,4 +1,4 @@
-"""run_new_products.pick_and_build: the 15% reserve (owner instruction 2026-11-26)."""
+"""run_new_products.pick_and_build: the reserve (owner instruction 2026-11-26: 15%; 2026-12-18: 100%)."""
 import pytest
 
 import daily_plan
@@ -8,10 +8,14 @@ import upload_to_ozon
 
 
 def test_reserve_for():
-    assert daily_plan.reserve_for(100) == 15
-    assert daily_plan.reserve_for(10) == 2      # ceil
+    # owner 2026-12-18: "if the limit is 2000 plan for 2000+2000 spare"
+    assert daily_plan.RESERVE_PCT == 1.0 and daily_plan.RESERVE_TEXT == "100%"
+    assert daily_plan.reserve_for(2000) == 2000
+    assert daily_plan.reserve_for(100) == 100
+    assert daily_plan.reserve_for(10) == 10
     assert daily_plan.reserve_for(0) == 0
     assert daily_plan.reserve_for(None) == 0
+    assert daily_plan.reserve_for("x") == 0
 
 
 def _product(article, n_sizes):
@@ -38,8 +42,17 @@ def test_spares_built_past_allocation_and_kept_separate(fake_build):
     report = {}
     chosen, spares = rnp.pick_and_build({}, hm_found, {("H&M", "Dress"): 20}, set(), _remaining(20), False, report)
     assert sum(len(e[2]) for e in chosen) == 20          # target, never more
-    assert sum(len(e[2]) for e in spares) == 4           # reserve ceil(20*15%)=3 -> one whole product
-    assert report["reserve"] == {"planned": 3, "built": 4, "used_for_shortfall": 0, "used_for_failed_imports": 0}
+    assert sum(len(e[2]) for e in spares) == 20          # reserve 100% of 20 -> the other 5 products
+    assert report["reserve"] == {"planned": 20, "built": 20, "used_for_shortfall": 0, "used_for_failed_imports": 0}
+
+
+def test_reserve_stops_at_its_size(fake_build):
+    hm_found = {"Dress": [_product(str(i), 4) for i in range(20)]}
+    report = {}
+    chosen, spares = rnp.pick_and_build({}, hm_found, {("H&M", "Dress"): 8}, set(), _remaining(8), False, report)
+    assert sum(len(e[2]) for e in chosen) == 8
+    assert sum(len(e[2]) for e in spares) == 8           # 8 + 8 spare, the other 12 products are not built
+    assert report["reserve"]["planned"] == 8
 
 
 def test_spares_complete_a_short_category(fake_build):
@@ -49,10 +62,43 @@ def test_spares_complete_a_short_category(fake_build):
     report = {}
     chosen, spares = rnp.pick_and_build({}, hm_found, want, set(), _remaining(20), False, report)
     total = sum(len(e[2]) for e in chosen)
-    # 10 Dress + 4 Top + 2 reserve Dress products (4) + 1 more found Dress product (2) = the day's 20
+    # 10 Dress + 4 Top + 3 more Dress products (6) = the day's 20; the last 2 Dress products are spares
     assert total == 20
     assert report["reserve"]["used_for_shortfall"] == 6
-    assert sum(len(e[2]) for e in spares) <= 4   # reserve kept for failed imports, never above the target
+    assert sum(len(e[2]) for e in spares) == 4   # reserve kept for failed imports, never above the target
+
+
+def test_every_share_is_built_before_any_spare(fake_build, monkeypatch):
+    # owner 2026-12-18: with a reserve as big as the day, a category whose share is full must not build its
+    # spares before the next category gets its share (the build can stop at its deadline)
+    order = []
+    real = hm_catalog.build_items
+    monkeypatch.setattr(hm_catalog, "build_items",
+                        lambda rec, det, tr, rate, dims: order.append(rec["article"]) or real(rec, det, tr, rate, dims))
+    hm_found = {"Dress": [_product(f"d{i}", 2) for i in range(5)], "Top": [_product(f"t{i}", 2) for i in range(5)]}
+    want = {("H&M", "Dress"): 4, ("H&M", "Top"): 4}
+    report = {}
+    chosen, spares = rnp.pick_and_build({}, hm_found, want, set(), _remaining(8), False, report)
+    assert order[:4] == ["d0", "d1", "t0", "t1"]          # both shares first
+    assert order[4:] == ["d2", "d3", "d4", "t2"]          # then the 8 spare offers (reserve 100% of 8)
+    assert [e[3] for e in chosen] == ["d0", "d1", "t0", "t1"]
+    assert sum(len(e[2]) for e in spares) == 8
+
+
+def test_build_deadline_keeps_the_shares_not_the_spares(fake_build, monkeypatch):
+    # the clock is the number of products built; the deadline comes after 4: both shares, no spare
+    built = []
+    real = hm_catalog.build_items
+    monkeypatch.setattr(hm_catalog, "build_items",
+                        lambda rec, det, tr, rate, dims: built.append(1) or real(rec, det, tr, rate, dims))
+    hm_found = {"Dress": [_product(f"d{i}", 2) for i in range(5)], "Top": [_product(f"t{i}", 2) for i in range(5)]}
+    want = {("H&M", "Dress"): 4, ("H&M", "Top"): 4}
+    report = {}
+    chosen, spares = rnp.pick_and_build({}, hm_found, want, set(), _remaining(8), False, report,
+                                        deadline=4, clock=lambda: len(built))
+    assert sorted(e[3] for e in chosen) == ["d0", "d1", "t0", "t1"]
+    assert spares == []
+    assert "build_stopped" in report
 
 
 def test_same_offer_ids_from_two_pages_are_built_once(fake_build):

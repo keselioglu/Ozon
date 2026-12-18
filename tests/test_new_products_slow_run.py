@@ -588,6 +588,15 @@ def test_fill_check_passes_a_filled_day_and_names_what_it_read():
     assert fill.check(_line(created={"M&S/Top": 1530}), "2026-12-17")[1] == []        # exactly 85% passes
 
 
+def test_fill_check_names_the_reserve():
+    # owner 2026-12-18: the reserve is 100% of the day; the summary line says what it built and used
+    rs = {"planned": 1800, "built": 1650, "used_for_shortfall": 70, "used_for_failed_imports": 0}
+    lines, problems = fill.check(_line(reserve=rs), "2026-12-17")
+    assert problems == []
+    assert lines[0].endswith("; reserve built 1,650 of 1,800, used 70 for short categories")
+    assert "reserve" not in fill.check(_line(), "2026-12-17")[0][0]                  # older lines: nothing added
+
+
 def test_fill_check_fails_a_short_day_and_a_blocked_hm():
     short = _line(created={"M&S/Top": 1051, "H&M/Top": 272},
                   skipped_at_build={"no size/colour could be mapped": 46, "translation: x": 14, "other": 1},

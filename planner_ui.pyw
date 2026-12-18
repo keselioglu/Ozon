@@ -540,7 +540,7 @@ def quick_plan_summary(values, quota):
     n = sum(v for v in values.values() if isinstance(v, int))
     parts = [f"Total {n:,} offers"]
     if n:
-        parts.append(f"+{daily_plan.reserve_for(n):,} reserve (15%, only used to reach the total)")
+        parts.append(f"+{daily_plan.reserve_for(n):,} reserve ({daily_plan.RESERVE_TEXT}, only used to reach the total)")
     if quota:
         left = quota["limit"] - quota["usage"]
         parts.append(f"Ozon quota now {left:,} / {quota['limit']:,} (resets before the run)")
@@ -919,7 +919,7 @@ def new_products_metrics(panel):
     metrics = [
         (f"Next run plan ({nd})", f"{total} offers" if total else "0 -- nothing planned",
          "good" if total else "warning"),
-        ("Reserve +15% (separate)", f"{p.get('reserve') or 0} offers" if total else DASH,
+        (f"Reserve +{daily_plan.RESERVE_TEXT} (separate)", f"{p.get('reserve') or 0} offers" if total else DASH,
          "good" if total else "muted"),
         ("Today's Ozon quota left",
          f"{q['limit'] - q['usage']} / {q['limit']}" if q else "quota read failed",
@@ -3457,7 +3457,7 @@ class PrioritizationTab(_WidgetHelpers):
         total = self.day["total"]
         reserve = daily_plan.reserve_for(total)
         self.sum_label.configure(text=f"Allocated {s:,} / {total:,}"
-                                      + (f"  ·  +{reserve:,} reserve (15%, only to complete the target)"
+                                      + (f"  ·  +{reserve:,} reserve ({daily_plan.RESERVE_TEXT}, only to complete the target)"
                                          if reserve else ""),
                                  fg=STATUS["critical"] if s > total else FG)
         errors = plan_errors(set_day(self.plan, self.day_key, self.day))

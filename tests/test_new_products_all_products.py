@@ -307,7 +307,7 @@ def test_ms_candidates_reads_the_listing_products_urgent_first_and_stops_at_the_
     remaining = {"total": 4, "rules": rules, "cached": cached}
     report = {"ms_found": {}}
     want = {("M&S", "Dress"): 2, ("M&S", "Pajama"): 2}
-    # goal (2 + reserve 1) x 1.5 = 4.5 offers, 3 a product -> 2 products; each read takes 10 s
+    # goal (2 + reserve 2, 100% since 2026-12-18) x 1.5 = 6 offers, 3 a product -> 2 products; each read takes 10 s
     out = rnp.ms_candidates(["Dress", "Pajama"], want, remaining, report, 25, lambda: now[0])
     assert reads == ["paj0", "paj1", "dress0"]                 # urgent first; at 30 s the 25 s mark stops dress
     assert [p["url"] for p in out["Pajama"]] == ["paj0", "paj1"]
@@ -316,9 +316,9 @@ def test_ms_candidates_reads_the_listing_products_urgent_first_and_stops_at_the_
     # no deadline: everything needed is read; a product already live is left out
     reads.clear()
     report = {"ms_found": {}}
-    out = rnp.ms_candidates(["Dress"], {("M&S", "Dress"): 4}, remaining, report)   # goal 7.5 -> 3 products
-    assert reads == ["dress0", "dress1", "dress2", "dress3"] and "ms_stopped" not in report
-    assert [p["url"] for p in out["Dress"]] == ["dress0", "dress1", "dress3"]   # dress2 is live on Ozon
+    out = rnp.ms_candidates(["Dress"], {("M&S", "Dress"): 4}, remaining, report)   # goal (4 + 4) x 1.5 = 12 -> 4 products
+    assert reads == ["dress0", "dress1", "dress2", "dress3", "dress4"] and "ms_stopped" not in report
+    assert [p["url"] for p in out["Dress"]] == ["dress0", "dress1", "dress3", "dress4"]   # dress2 is live on Ozon
 
 
 # --- step 0 as a whole -----------------------------------------------------------------------------------

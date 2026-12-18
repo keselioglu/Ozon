@@ -525,6 +525,16 @@ Rules shared by the jobs (2026-11-30):
   - **M&S makes up for H&M** (`ms_top_up`, after the H&M read): each H&M category's share minus the offers found
     is shared among the M&S categories with products beyond their own share, by the owner's priorities
     (`allocate`); `want` grows for them, report `ms_top_up {hm_short, added}` and `plan.allocations_final`.
+  - **Reserve 100%** (owner 2026-12-18: "increase the spare amount by 100% so if the limit is 2000 plan for
+    2000+2000 spare"; 12-18 made 1,590 of 2,000 after 190 M&S products failed at build, 54 of the 89 M&S "T-Shirt"
+    candidates being T-shirt bras): `daily_plan.RESERVE_PCT` 1.0 (was 0.15), `RESERVE_TEXT` "100%" in the app, the
+    log line `Reserve (+100%): ...` and Telegram. M&S reads each category to (share + share) x `MS_OVERSHOOT` (1.5);
+    H&M is unchanged (`HM_OVERSHOOT`, no reserve). The upload still never goes above the day's number: spares only
+    complete short categories and replace offers Ozon did not import. `pick_and_build` now builds every category's
+    share before any spare (a full category's other products wait in `later`), so the 06:50 build mark cuts spares,
+    not shares. The `new-products-day-filled` summary line adds `reserve built B of P, used U for short categories`.
+    Verify after the next run: `Reserve (+100%): planned 2000`, built well above 300, the M&S read still done before
+    05:10 and the build before 06:50.
   - **H&M stock job quiet hours** are 00:05-05:00 (were 02:30-06:00); the 177 groups planned in 00:05-02:30
     were re-planned once on 2026-12-16.
   - A translation answer cut off mid-text or empty is asked for once more with `RETRY_MAX_TOKENS` (3000);

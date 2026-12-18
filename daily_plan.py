@@ -45,14 +45,18 @@ PRODUCTS_CSV = "products.csv"
 PLAN_VERSION = 1
 DEFAULT_TOTAL = 500
 MAX_TOTAL = 2000  # Ozon's daily_create limit -- a plan above it is meaningless.
-# Owner instruction 2026-11-26: always prepare 15% more products, kept separate, used only to
-# complete the day's target (categories that came up short, offers Ozon did not import).
+# Owner instruction 2026-11-26: always prepare more products than the day's target, kept separate, used
+# only to complete the day's target (categories that came up short, offers Ozon did not import).
 # The reserve never takes the day above its target.
-RESERVE_PCT = 0.15
+# Owner 2026-12-18 ("increase the spare amount by 100% so if the limit is 2000 plan for 2000+2000 spare";
+# 12-18 made 1,590 of 2,000 after 190 M&S products failed at build): 15% -> 100% of the day.
+RESERVE_PCT = 1.0
+RESERVE_TEXT = f"{round(RESERVE_PCT * 100)}%"   # for the app, the log and Telegram ("100%")
 
 
 def reserve_for(total):
-    """Reserve offers prepared on top of a day's target (ceil 15%, 0 for a 0 day)."""
+    """Reserve offers prepared on top of a day's target (ceil RESERVE_PCT, 100% since 2026-12-18; 0 for a
+    0 day)."""
     import math
     try:
         total = int(total or 0)
