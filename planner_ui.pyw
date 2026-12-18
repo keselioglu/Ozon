@@ -4848,10 +4848,62 @@ def price_mgmt_asof(doc, now=None):
     return f"data as of {built:%Y-%m-%d %H:%M}" + (" (older than 26h)" if stale else ""), stale
 
 
+PRICE_MGMT_TAB_FOOTNOTE = (
+    "Offers (one per size) live on Ozon. \"Products not in campaigns\": one reason per offer, the first that "
+    "applies, then per other active campaign the offers Ozon offered that are not in it. Elastic Boosting \"in\" "
+    "is split by how the last 05:00 price job priced the offer and by the boost Ozon gives now. Refresh reads Ozon "
+    "(read-only); the 05:00 price job refreshes it too.")
+NO_CAMPAIGN_DATA = "No campaign summary yet: click Refresh."
+
+
+def not_in_campaign_rows(doc):
+    """'Products not in campaigns' rows (price_management.not_in_campaign_rows). Pure, never raises."""
+    try:
+        import price_management
+        return price_management.not_in_campaign_rows(doc)
+    except Exception:
+        return []
+
+
+def elastic_summary_rows(doc):
+    """The short 'Elastic Boosting' rows (price_management.elastic_summary_rows). Pure, never raises."""
+    try:
+        import price_management
+        return price_management.elastic_summary_rows(doc)
+    except Exception:
+        return []
+
+
+def other_campaign_in_rows(doc):
+    """Other campaigns' 'in the campaign' rows. Pure, never raises."""
+    try:
+        import price_management
+        return price_management.other_campaign_in_rows(doc)
+    except Exception:
+        return []
+
+
+def price_mgmt_line(doc, today=None):
+    """The one short line under the tables: live offers per brand, then the price plan's date / quarantine
+    (price_mgmt_campaign_note). Pure, never raises."""
+    try:
+        live = (doc or {}).get("live") or {}
+        parts = ["Live offers: " + " · ".join(f"{b} {int(live.get(b) or 0):,}" for b in PRICE_MGMT_BRANDS)]
+        note = price_mgmt_campaign_note(doc, today)
+        if note:
+            parts.append(note)
+        camps = (doc or {}).get("campaigns") or []
+        if camps:
+            parts.append(f"{len(camps)} active campaign(s)")
+        return " · ".join(parts)
+    except Exception:
+        return ""
+
+
 class PriceManagementTab(_WidgetHelpers):
-    """Price Management (owner 2026-12-15; rule of 2026-12-17, task #423): the price rule, then "Prices today"
-    (ladder price / Elastic Boosting price / not priced, other campaigns at / above / below the limit) and the
-    Campaigns table, per brand, from price_management.json. Refresh runs price_management.py (read-only toward
+    """Price Management (owner 2026-12-15; task #430): "Products not in campaigns" (Elastic Boosting's reasons,
+    other campaigns' "offered, not in"), then a short Elastic Boosting summary, per brand, from
+    price_management.json's campaign_rows. Refresh runs price_management.py (read-only toward
     Ozon) on a worker thread; on open the saved table is drawn and, when missing, older than 26 h or in an older
     layout, refreshed once. The body scrolls when the window is short (same pattern as the Overview)."""
 
@@ -4862,7 +4914,6 @@ class PriceManagementTab(_WidgetHelpers):
         self.busy = False
         self._auto_done = False
         tk, ttk = self.tk, self.ttk
-        import price_management
         outer = tk.Frame(parent, bg=BG)
         outer.pack(fill="both", expand=True)
         head = tk.Frame(outer, bg=BG)
@@ -4887,49 +4938,33 @@ class PriceManagementTab(_WidgetHelpers):
         body.bind("<Configure>", lambda e: self._update_body_scroll())
         self.body_canvas.bind("<Configure>", self._on_body_canvas_configure)
 
-        # the price rule (the same text as the Daily tasks "Price update" card)
-        rule = tk.Frame(body, bg=CARD, padx=self.px(10), pady=self.px(6))
-        rule.pack(anchor="w", fill="x", pady=(6, 0))
-        self.label(rule, PRICE_RULE_NOTE, 9, MUTED, wraplength=self.px(1080)).pack(anchor="w")
-
-        self.label(body, "Prices today (rule of 2026-12-17)", 11, bold=True).pack(anchor="w", pady=(10, 0))
-        self.plan_note = self.label(body, "", 9, MUTED, wraplength=self.px(1100))
-        self.plan_note.pack(anchor="w")
-        self.tree = ttk.Treeview(body, columns=("step",) + PRICE_MGMT_BRANDS, show="headings",
-                                 selectmode="none", height=len(price_management.ROWS))
-        self.tree.heading("step", text="Price", anchor="w")
-        self.tree.column("step", width=self.px(470), anchor="w", stretch=False)
-        for b in PRICE_MGMT_BRANDS:
-            self.tree.heading(b, text=b, anchor="e")
-            self.tree.column(b, width=self.px(110), anchor="e", stretch=False)
-        self.tree.tag_configure("group", font=(FONT, 9, "bold"), background="#2c2f36")
-        self.tree.tag_configure("alert", background="#4d2b29", foreground=FG)
-        self.tree.tag_configure("warn", background="#4a3f1f", foreground=FG)
-        self.tree.pack(anchor="w", pady=(4, 0))
+        # task #430: "Products not in campaigns" first, then a short Elastic Boosting summary (the price rule and
+        # "Prices today" left the tab; the rule stays on the Daily tasks "Price update" card)
+        self.label(body, "Products not in campaigns", 11, bold=True).pack(anchor="w", pady=(10, 0))
+        self.ntree = self._table(body, "Reason", 8)
+        self.label(body, "Elastic Boosting", 11, bold=True).pack(anchor="w", pady=(10, 0))
+        self.etree = self._table(body, "Campaign", 6)
         self.summary = self.label(body, "", 9, MUTED, wraplength=self.px(1100))
         self.summary.pack(anchor="w", pady=(6, 0))
-
-        # campaign summary (owner 2026-12-16): Elastic Boosting in / not in with reasons, then other campaigns
-        self.label(body, "Campaigns", 11, bold=True).pack(anchor="w", pady=(10, 0))
-        self.ctree = ttk.Treeview(body, columns=("step",) + PRICE_MGMT_BRANDS, show="headings",
-                                  selectmode="none", height=6)
-        self.ctree.heading("step", text="Campaign", anchor="w")
-        self.ctree.column("step", width=self.px(470), anchor="w", stretch=False)
-        for b in PRICE_MGMT_BRANDS:
-            self.ctree.heading(b, text=b, anchor="e")
-            self.ctree.column(b, width=self.px(110), anchor="e", stretch=False)
-        self.ctree.tag_configure("group", font=(FONT, 9, "bold"), background="#2c2f36")
-        self.ctree.pack(anchor="w", pady=(4, 0))
-        self.camp_note = self.label(body, "", 9, MUTED, wraplength=self.px(1100))
-        self.camp_note.pack(anchor="w", pady=(4, 0))
-        self.label(body, PRICE_MGMT_FOOTNOTE + " " + PRICE_MGMT_CAMPAIGN_FOOTNOTE, 8, MUTED,
-                   wraplength=self.px(1100)).pack(anchor="w", pady=(6, 6))
+        self.label(body, PRICE_MGMT_TAB_FOOTNOTE, 8, MUTED, wraplength=self.px(1100)).pack(anchor="w", pady=(6, 6))
 
         # the mouse wheel scrolls the body while the pointer is anywhere over it
-        for w in (self.body_canvas, body, self.tree, self.ctree):
+        for w in (self.body_canvas, body, self.ntree, self.etree):
             w.bind("<Enter>", self._wheel_on, add="+")
             w.bind("<Leave>", self._wheel_off, add="+")
         self.app.root.after(DAILY_FIRST_REFRESH_MS, self._first_load)
+
+    def _table(self, body, first, height):
+        tree = self.ttk.Treeview(body, columns=("step",) + PRICE_MGMT_BRANDS, show="headings",
+                                 selectmode="none", height=height)
+        tree.heading("step", text=first, anchor="w")
+        tree.column("step", width=self.px(470), anchor="w", stretch=False)
+        for b in PRICE_MGMT_BRANDS:
+            tree.heading(b, text=b, anchor="e")
+            tree.column(b, width=self.px(130), anchor="e", stretch=False)
+        tree.tag_configure("group", font=(FONT, 9, "bold"), background="#2c2f36")
+        tree.pack(anchor="w", pady=(4, 0))
+        return tree
 
     # ---------- scrolling (the Overview's pattern) ----------
     def _on_body_canvas_configure(self, event):
@@ -4996,8 +5031,8 @@ class PriceManagementTab(_WidgetHelpers):
             self.refresh(auto=True)
 
     def render(self, doc):
-        self.tree.delete(*self.tree.get_children())
-        self.ctree.delete(*self.ctree.get_children())
+        for tree in (self.ntree, self.etree):
+            tree.delete(*tree.get_children())
         text, stale = price_mgmt_asof(doc)
         old_layout = bool(doc) and not stale and price_mgmt_needs_refresh(doc)
         if old_layout:
@@ -5005,27 +5040,17 @@ class PriceManagementTab(_WidgetHelpers):
         self.asof_label.configure(text=text, fg=STATUS["warning"] if stale or old_layout else MUTED)
         if not doc:
             self.summary.configure(text="")
-            self.plan_note.configure(text="")
-            self.camp_note.configure(text="")
             self._update_body_scroll()
             return
-        rows = [r for r in doc.get("rows") or [] if isinstance(r, dict)]
-        self.tree.configure(height=max(1, len(rows)))
-        for row in rows:
-            tag = price_mgmt_row_tag(row)
-            self.tree.insert("", "end", values=price_mgmt_cells(row), tags=(tag,) if tag else ())
-        note, warn = price_mgmt_plan_note(doc)
-        self.plan_note.configure(text=note, fg=STATUS["warning"] if warn else MUTED)
-        camps = doc.get("campaigns") or []
-        self.summary.configure(text=price_mgmt_summary(doc)
-                               + (f" ({len(camps)} active campaign(s))" if camps else ""))
-        crows = [r for r in doc.get("campaign_rows") or [] if isinstance(r, dict)]
-        self.ctree.configure(height=max(1, len(crows)))
-        for row in crows:
-            self.ctree.insert("", "end", values=price_mgmt_campaign_cells(row),
-                              tags=() if row.get("level") else ("group",))
-        self.camp_note.configure(text=price_mgmt_campaign_note(doc) if crows else
-                                 "No campaign summary yet: click Refresh.")
+        for tree, rows in ((self.ntree, not_in_campaign_rows(doc)),
+                           (self.etree, elastic_summary_rows(doc) + other_campaign_in_rows(doc))):
+            if not rows:
+                rows = [{"label": NO_CAMPAIGN_DATA, "level": 0}]
+            tree.configure(height=max(1, len(rows)))
+            for row in rows:
+                tree.insert("", "end", values=price_mgmt_campaign_cells(row),
+                            tags=() if row.get("level") else ("group",))
+        self.summary.configure(text=price_mgmt_line(doc))
         self._update_body_scroll()
 
     def refresh(self, auto=False):

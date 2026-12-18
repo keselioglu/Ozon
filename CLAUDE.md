@@ -1017,13 +1017,14 @@ What the Ozon checks cover:
   (types named; the offers are in `price_verify_<date>.json`); the offers the job doesn't price are a note with
   their reasons, and so are `campaign_pending_new` (task #418: new products the follow-up handled whose range
   Ozon moved again; one still missing the next day is a problem). See "Elastic Boosting campaign price" under "Daily price job".
-- `price-management` (owner 2026-12-15, task #423, not pre_merge: live data): `health_price_management_check.py`
+- `price-management` (owner 2026-12-15, task #423, tab layout task #430, not pre_merge: live data): `health_price_management_check.py`
   (read-only, no Ozon call; `--file PATH`) fails when `price_management.json` is missing / unreadable, older than
   26 h, misses a row of `price_management.ROWS` (an older layout), a group row (ladder price, Elastic Boosting
   price, other campaigns' limit) isn't the sum of its parts for a brand, ladder + Elastic + not priced isn't a
   brand's live offers (M&S, H&M), the ladder and Elastic groups price 0 offers, or the tab's helpers
   (`price_mgmt_cells`, `price_mgmt_row_tag`, `price_mgmt_asof`, `price_mgmt_needs_refresh`, `price_mgmt_summary`,
-  `price_mgmt_plan_note`, `price_mgmt_campaign_cells`, `price_mgmt_campaign_note`) raise. Campaign summary (owner
+  `price_mgmt_plan_note`, `price_mgmt_campaign_cells`, `price_mgmt_campaign_note`, and since task #430
+  `not_in_campaign_rows`, `elastic_summary_rows`, `other_campaign_in_rows`, `price_mgmt_line`) raise. Campaign summary (owner
   2026-12-16): fails when the file has no `campaign_rows`, or (with an Elastic Boosting summary) a
   `CAMPAIGN_ROWS` row is missing, a group's parts don't add up to it, the boost group differs from "in", or in +
   not in differs from a brand's live offers; no Elastic Boosting campaign on Ozon is a note. Prints the tables,
@@ -1377,8 +1378,21 @@ tkinter window with five tabs (the fifth, **Price Management**, is described bel
   with the old per-category offer-allocation table and Spread evenly / By
   pool size.
 - **Price Management** (owner 2026-12-15, `PriceManagementTab`, last tab; redesigned for the rule of 2026-12-17,
-  task #423). At the top a "Price rule" box with `PRICE_RULE_NOTE` (the Daily tasks price card's text). Then
-  **Prices today** (rule of 2026-12-17): Price | M&S | H&M | Other, offers live on Ozon (one per size), bold group
+  task #423; layout of task #430, owner 2026-12-18). **What the tab shows now** (task #430): no "Price rule" box
+  and no "Prices today" table any more (`PRICE_RULE_NOTE` stays on the Daily tasks price card). First table
+  **Products not in campaigns** (Reason | M&S | H&M | Other; `price_management.not_in_campaign_rows(doc)`, also
+  `planner_ui.not_in_campaign_rows`): a bold "Not in Elastic Boosting (total)" row (`el_out`) with its six reasons
+  (`EL_OUT_PARTS`), then one bold "<title>: offered, not in" row per other active campaign. Then a short **Elastic
+  Boosting** table (`elastic_summary_rows(doc)`, 6 rows): In the campaign (`el_in`), at 2.4x / 2.3x / 2.2x step
+  (the three `el_in_step_*`), at Ozon's 55% price (`el_in_deep`), other price (floor + own + kept), boost now
+  "55% / 25-54% / under 25%" as "a / b / c" per brand (the row's `parts` holds the numbers), Not in the campaign
+  (`el_out`); followed by one "<title>: in the campaign" row per other campaign (`other_campaign_in_rows`). Under
+  them one line, `price_mgmt_line(doc)`: live offers per brand · plan date / quarantine
+  (`price_mgmt_campaign_note`) · active campaigns. All built from the saved `campaign_rows`; pure, never raise, []
+  on an old / empty / broken doc (the table then reads "No campaign summary yet: click Refresh."). The
+  price-management check also calls them. The file still holds the "Prices today" data below (`ROWS`; the
+  helpers `price_mgmt_cells` / `price_mgmt_row_tag` / `price_mgmt_summary` / `price_mgmt_plan_note` stay for the
+  check and `--print`). The data, as before: **Prices today** (rule of 2026-12-17): Price | M&S | H&M | Other, offers live on Ozon (one per size), bold group
   rows with the sum of their indented parts (`price_management.ROWS`, (key, label, level), 17 rows; `ROW_GROUPS`):
   **Ladder price (not on Elastic Boosting)**: Step 1 4x (0-7 unsold days) / Step 2 3x (after 7) / Step 3 2.7x
   (after 12) / Step 4 2.5x (after 17, stays) = `stage_0..3`; **Elastic Boosting price**: A 2.4x (first 7 unsold
@@ -1408,7 +1422,7 @@ tkinter window with five tabs (the fifth, **Price Management**, is described bel
   (worker thread, `COMMANDS["price_management"]`, 15 min timeout), once on open as above, and as step 5 of
   `run_price_update.bat` after the 05:00 push (its result never changes the job's exit code).
   `python price_management.py --print` prints the saved tables. Check `price-management`.
-  **Campaigns** table under it (owner 2026-12-16: "put a summary to pricemanagement tab for elastic search and
+  **Campaigns** data (`campaign_rows`; shown in the app only through the two task #430 tables) (owner 2026-12-16: "put a summary to pricemanagement tab for elastic search and
   other campaigns"; `campaign_rows` in the file, `price_management.CAMPAIGN_ROWS`, bold group rows with their
   total, parts indented, scrolls when the window is short): **Elastic Boosting: in the campaign** split by how
   the last price job priced the offer (`price_plan.json` kind and stage, rule of 2026-12-17: at 2.4x / 2.3x / 2.2x

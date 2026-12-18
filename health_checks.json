@@ -166,8 +166,8 @@
   },
   {
    "id": "price-management",
-   "name": "Price Management tab shows today's ladder and campaign counts",
-   "why": "Owner 2026-12-15 (rule of 2026-12-17, task #423): the Price Management tab is how the owner sees how the 05:00 job priced every offer: on the ladder (4x / 3x / 2.7x / 2.5x), on an Elastic Boosting price (2.4x / 2.3x / 2.2x, Ozon's 55% price, 2.2x floor) or not priced, and how many offers other campaigns hold at, above or below the limit (cost / 0.48). Fails when price_management.json (refreshed by the 05:00 price job and the tab's Refresh) is missing, older than 26 h, misses a row, a group doesn't add up to its parts, ladder + Elastic + not priced isn't the live offers of M&S / H&M, or no offer is priced.",
+   "name": "Price Management tab shows today's products not in campaigns and the Elastic Boosting summary",
+   "why": "Owner 2026-12-15 (task #430 layout 2026-12-18): the Price Management tab is how the owner sees why products are outside campaigns (the first table, 'Products not in campaigns': Elastic Boosting's reasons such as not priced, kept at 2.2x above Ozon's range, price above the range, not entered, out of stock, not offered yet, plus each other campaign's 'offered, not in') and a short Elastic Boosting summary (in the campaign by price step and boost, not in). Its data, price_management.json, also holds how the 05:00 job priced every offer (ladder / Elastic Boosting price / not priced, other campaigns at / above / below the cost / 0.48 limit). Fails when price_management.json (refreshed by the 05:00 price job and the tab's Refresh) is missing, older than 26 h, misses a row, a group doesn't add up to its parts, ladder + Elastic + not priced or Elastic in + not in isn't the live offers of M&S / H&M, no offer is priced, or the tab's helpers raise.",
    "run": "python health_price_management_check.py",
    "timeout_s": 60
   },

@@ -370,6 +370,100 @@ def campaign_rows(counts, others, live):
     return rows
 
 
+# ---------- the tab's two short tables (task #430), built from the saved campaign_rows ----------
+EL_OUT_PARTS = ("el_out_not_priced", "el_out_floor", "el_out_above", "el_out_in_range", "el_out_no_stock",
+                "el_out_not_offered")
+EL_IN_FOLD = (   # (key, label, the el_in_* rows summed)
+    ("in_step", "at 2.4x / 2.3x / 2.2x step", ("el_in_step_24", "el_in_step_23", "el_in_step_22")),
+    ("in_deep", "at Ozon's 55% price", ("el_in_deep",)),
+    ("in_other", "other price (2.2x floor, ladder, earlier)", ("el_in_floor", "el_in_own", "el_in_kept")),
+)
+EL_BOOST_PARTS = ("el_boost_55", "el_boost_25_54", "el_boost_under_25")
+NO_CAMPAIGN_DATA = "No campaign summary yet: click Refresh."
+
+
+def _int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
+def _campaign_rows(doc):
+    rows = doc.get("campaign_rows") if isinstance(doc, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _other_campaigns(rows):
+    """[(title, in_row, offered_row)] for every campaign other than Elastic Boosting (keys c<id>_in /
+    c<id>_offered). Pure."""
+    out, by = [], {r.get("key"): r for r in rows}
+    for r in rows:
+        key = str(r.get("key") or "")
+        if key.startswith("c") and key.endswith("_in"):
+            label = str(r.get("label") or key)
+            title = label[:-len(": in the campaign")] if label.endswith(": in the campaign") else label
+            out.append((title, r, by.get(key[:-3] + "_offered")))
+    return out
+
+
+def not_in_campaign_rows(doc):
+    """The tab's first table, 'Products not in campaigns': the Elastic Boosting 'not in' total (bold) and its
+    reasons, then one '<title>: offered, not in' row per other active campaign. Rows {key, label, level, M&S,
+    H&M, Other}; [] on an old / empty / broken doc (the tab then says 'click Refresh'). Pure, never raises."""
+    try:
+        rows = _campaign_rows(doc)
+        by = {r.get("key"): r for r in rows}
+        out = []
+        if "el_out" in by:
+            label = {k: lab for k, lab, _ in CAMPAIGN_ROWS}
+            out.append({"key": "el_out", "label": "Not in Elastic Boosting (total)", "level": 0,
+                        **{b: _int(by["el_out"].get(b)) for b in BRANDS}})
+            for k in EL_OUT_PARTS:
+                r = by.get(k) or {}
+                out.append({"key": k, "label": str(r.get("label") or label[k]), "level": 1,
+                            **{b: _int(r.get(b)) for b in BRANDS}})
+        for title, _, off in _other_campaigns(rows):
+            off = off or {}
+            out.append({"key": str(off.get("key") or title), "label": f"{title}: offered, not in", "level": 0,
+                        **{b: _int(off.get(b)) for b in BRANDS}})
+        return out
+    except Exception:
+        return []
+
+
+def elastic_summary_rows(doc):
+    """The tab's short 'Elastic Boosting' table (at most 6 rows): in the campaign (bold), by price folded into
+    3 rows (step / Ozon's 55% / other), the boost Ozon gives now on one row ("55% / 25-54% / under 25%" as
+    'a / b / c' text per brand), then not in the campaign (bold; the reasons are in the table above).
+    [] without an Elastic Boosting summary or on a broken doc. Pure, never raises."""
+    try:
+        by = {r.get("key"): r for r in _campaign_rows(doc)}
+        if "el_in" not in by or "el_out" not in by:
+            return []
+
+        def n(key, b):
+            return _int((by.get(key) or {}).get(b))
+
+        out = [{"key": "el_in", "label": "In the campaign", "level": 0, **{b: n("el_in", b) for b in BRANDS}}]
+        for key, label, parts in EL_IN_FOLD:
+            out.append({"key": key, "label": label, "level": 1, **{b: sum(n(k, b) for k in parts) for b in BRANDS}})
+        out.append({"key": "boost", "label": "boost now: 55% / 25-54% / under 25%", "level": 1,
+                    "parts": {b: [n(k, b) for k in EL_BOOST_PARTS] for b in BRANDS},
+                    **{b: " / ".join(f"{n(k, b):,}" for k in EL_BOOST_PARTS) for b in BRANDS}})
+        out.append({"key": "el_out", "label": "Not in the campaign (reasons above)", "level": 0,
+                    **{b: n("el_out", b) for b in BRANDS}})
+        return out
+    except Exception:
+        return []
+
+
+def other_campaign_in_rows(doc):
+    """One '<title>: in the campaign' row per other active campaign (bold). Pure, never raises."""
+    try:
+        return [{"key": str(r.get("key")), "label": f"{title}: in the campaign", "level": 0,
+                 **{b: _int(r.get(b)) for b in BRANDS}} for title, r, _ in _other_campaigns(_campaign_rows(doc))]
+    except Exception:
+        return []
+
+
 def read_plan(path=PLAN_FILE):
     """price_plan.json, or None when missing / unreadable."""
     try:

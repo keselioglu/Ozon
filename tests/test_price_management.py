@@ -412,3 +412,74 @@ def test_main_saves_the_campaign_summary(monkeypatch, tmp_path, capsys):
     assert "Elastic Boosting: not in the campaign" in printed and "NY: in the campaign" in printed
     import health_price_management_check as h
     assert h.campaign_problems(doc) == []
+
+
+def _doc_with_other_campaign():
+    live, camp, plan, stock = _summary_inputs()
+    doc = _doc_with_summary()
+    others = [{"id": 7, "title": "Новогодний бустинг", "enrolled": {1, 5}, "candidates": {2, 5, 6, 500}}]
+    doc["campaign_rows"] = pm.campaign_rows(pm.elastic_counts(live, camp, plan, stock), others, live)
+    return doc
+
+
+def test_not_in_campaign_rows_add_up_to_el_out():
+    import planner_ui as ui
+    doc = _doc_with_other_campaign()
+    by = {r["key"]: r for r in doc["campaign_rows"]}
+    rows = ui.not_in_campaign_rows(doc)
+    assert rows[0]["key"] == "el_out" and rows[0]["level"] == 0
+    assert [r["key"] for r in rows[1:7]] == list(pm.EL_OUT_PARTS)
+    for b in pm.BRANDS:
+        assert rows[0][b] == by["el_out"][b] == sum(r[b] for r in rows[1:7])
+    assert rows[-1] == {"key": "c7_offered", "label": "Новогодний бустинг: offered, not in", "level": 0,
+                        "M&S": 1, "H&M": 1, "Other": 0}
+    assert len(rows) == 8
+
+
+def test_elastic_summary_rows_fold_into_their_totals():
+    import planner_ui as ui
+    doc = _doc_with_other_campaign()
+    by = {r["key"]: r for r in doc["campaign_rows"]}
+    rows = ui.elastic_summary_rows(doc)
+    assert len(rows) <= 8
+    keys = [r["key"] for r in rows]
+    assert keys == ["el_in", "in_step", "in_deep", "in_other", "boost", "el_out"]
+    r = {x["key"]: x for x in rows}
+    for b in pm.BRANDS:
+        assert r["el_in"][b] == by["el_in"][b] == r["in_step"][b] + r["in_deep"][b] + r["in_other"][b]
+        assert sum(r["boost"]["parts"][b]) == by["el_in"][b]
+        assert r["boost"][b] == " / ".join(f"{by[k][b]:,}" for k in pm.EL_BOOST_PARTS)
+        assert r["el_out"][b] == by["el_out"][b]
+    assert ui.other_campaign_in_rows(doc) == [{"key": "c7_in", "label": "Новогодний бустинг: in the campaign",
+                                               "level": 0, "M&S": 1, "H&M": 1, "Other": 0}]
+    for row in rows:
+        ui.price_mgmt_campaign_cells(row)
+    line = ui.price_mgmt_line(doc, today="2026-12-16")
+    assert line.startswith("Live offers: M&S") and "priced by today's price job (2026-12-16)" in line
+
+
+def test_new_tables_on_garbage_input():
+    import planner_ui as ui
+    for bad in (None, {}, [], "x", 5, {"campaign_rows": "x"}, {"campaign_rows": [1, None, "a"]},
+                {"campaign_rows": [{"key": "el_in", "M&S": "x"}]}):
+        assert ui.not_in_campaign_rows(bad) == []
+        assert ui.elastic_summary_rows(bad) == []
+        assert ui.other_campaign_in_rows(bad) == []
+        assert isinstance(ui.price_mgmt_line(bad), str)
+    # an Elastic summary with odd values: counted as 0, never raises
+    doc = {"campaign_rows": [{"key": "el_in", "M&S": "x"}, {"key": "el_out", "H&M": True}]}
+    assert ui.elastic_summary_rows(doc)[0]["M&S"] == 0
+    assert ui.not_in_campaign_rows(doc)[0]["H&M"] == 0
+
+
+def test_health_check_passes_on_a_sample_with_other_campaigns():
+    import health_price_management_check as h
+    assert h.check(_doc_with_other_campaign(), now=datetime(2026, 12, 16, 11)) == []
+
+
+def test_tab_no_longer_builds_the_price_rule_or_prices_today():
+    import planner_ui as ui
+    src = open(ui.__file__, encoding="utf-8").read()
+    tab = src[src.index("class PriceManagementTab"):src.index("register_tab(TAB_PRICE_MANAGEMENT")]
+    assert "PRICE_RULE_NOTE" not in tab and "\"Prices today (" not in tab and "self.tree" not in tab
+    assert tab.index("Products not in campaigns") < tab.index('"Elastic Boosting"')
