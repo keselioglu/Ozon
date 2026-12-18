@@ -22,7 +22,9 @@ This step only BUILDS the charts: nothing is sent to Ozon. Adding them to the pr
      size. M&S charts get H&M's body drawings (owner: "for m&s we can use same icons body shapes as HM"), each
      M&S step numbered like the drawing's marker (MS_DRAWINGS).
   5. size_guide_image.render() -> size_guides/<key>.jpg (1200 x 1600, 3:4 like Ozon's clothing photos), with the
-     brand's logo on top (size_guide_assets/) and "Таблица размеров коллекции <brand>" under it.
+     brand's logo on top (size_guide_assets/) and "Таблица размеров коллекции <brand>" under it. A product photo
+     has no small text (owner 2026-12-18): photo_chart keeps only the step titles and no notes, tables of the same
+     sizes are merged (merge_blocks / merge_rows), and the smallest text is held to MIN_TEXT_PX.
   6. size_guides/size_guides.json: one entry per chart (brand, gender, category, titles, the source, the
      Turkish -> Russian pairs shown in the app, live offers, status "awaiting_go"). An owner decision kept in the
      old file (status / approved_at) is carried over on a rebuild.
@@ -674,9 +676,73 @@ def chart_key(brand, gender, label):
     return f"{b}_{gender}_{re.sub(r'[^a-z0-9]+', '_', label.lower()).strip('_')}"
 
 
+def merge_blocks(blocks):
+    """Tables that list the same sizes, one after the other, become one table side by side (M&S men's pyjamas:
+    tops by chest, bottoms by waist -> one table with both); the second table's title goes. Pure."""
+    out = []
+    for b in blocks:
+        prev = out[-1] if out else None
+        if prev and prev["rows"] and b["rows"] and len(prev["rows"]) == len(b["rows"]) and \
+                [r[0] for r in prev["rows"][1:]] == [r[0] for r in b["rows"][1:]]:
+            out[-1] = {**prev, "title": None,
+                       "rows": [list(r1) + list(r2[1:]) for r1, r2 in zip(prev["rows"], b["rows"])]}
+        else:
+            out.append(dict(b))
+    return out
+
+
+def photo_chart(chart):
+    """What the photo shows (owner 2026-12-18: "these will be product photos no small text, either make em bigger
+    or remove if not needed"): the steps' titles only (the drawing shows where to measure), no notes, tables of the
+    same sizes merged (merge_blocks). Pure, idempotent."""
+    given = chart.get("step_numbers")
+    steps, numbers = [], []
+    for i, (title, _desc) in enumerate(chart.get("steps") or []):
+        if title:
+            steps.append((title, ""))
+            numbers.append(given[i] if given and i < len(given) else None)
+    return {**chart, "steps": steps, "step_numbers": numbers if given else None, "notes": [],
+            "blocks": merge_blocks(chart["blocks"])}
+
+
+NUM_TEXT = re.compile(r"^[\d.,–\s″\"]+$")
+
+
+def merge_values(vals):
+    """One cell for rows merged into one: '14″', '14,5″' -> '14–14,5″'; '36', '39–40' -> '36–40'; the same value
+    stays; other text is joined with ' / '. Pure."""
+    vals = [v for v in vals if v]
+    if not vals or all(v == vals[0] for v in vals):
+        return vals[0] if vals else ""
+    if all(NUM_TEXT.match(v) for v in vals):
+        nums = [float(n.replace(",", ".")) for v in vals for n in re.findall(r"\d+(?:[.,]\d+)?", v)]
+        fmt = lambda x: f"{x:g}".replace(".", ",")   # noqa: E731
+        lo, hi = min(nums), max(nums)
+        unit = "″" if any("″" in v or '"' in v for v in vals) else ""
+        return (fmt(lo) if lo == hi else f"{fmt(lo)}–{fmt(hi)}") + unit
+    return " / ".join(dict.fromkeys(vals))
+
+
+def merge_rows(rows, ru_col):
+    """Rows one after the other with the same size and the same Russian size become one row (M&S men's shirts list
+    S, S, M, M ... by half-inch neck sizes; the products are sold as S, M, L): fewer, bigger rows. Pure."""
+    if ru_col is None or len(rows) < 3:
+        return rows
+    out = [rows[0]]
+    group = []
+    for r in rows[1:] + [None]:
+        if group and (r is None or (r[0], r[ru_col]) != (group[0][0], group[0][ru_col])):
+            out.append([merge_values([g[c] for g in group]) for c in range(len(group[0]))])
+            group = []
+        if r is not None:
+            group.append(r)
+    return out
+
+
 def texts_of(chart):
     """Every Turkish text the image shows, in order, without repeats (numbers and sizes left out). Pure."""
     import size_guide_ru as ru
+    chart = photo_chart(chart)
     out = []
     def add(t):   # noqa: E306
         if t and ru.needs_translation(t) and t not in out:
@@ -727,23 +793,24 @@ def ru_chart(brand, gender, label, chart):
     step_title = lambda s: re.sub(r",\s*см$", "", t(s) or "")   # noqa: E731  "Обхват талии, см" -> "Обхват талии"
     cell = lambda s: re.sub(r"(?<=\d)\.(?=\d)", ",", t(s) or "")   # noqa: E731  82.5 -> 82,5 (Russian decimal comma)
     src = chart.get("drawing") or ""
+    chart = photo_chart(chart)
     blocks = []
     for b in chart["blocks"]:
         rows, ru_col = with_ru_column(b, [[cell(c) for c in r] for r in b["rows"]])
         if ru_col is not None:   # "38.5" -> "38,5" in the new column too (its heading is Russian already)
             rows = rows[:1] + [r[:ru_col] + [re.sub(r"(?<=\d)\.(?=\d)", ",", r[ru_col])] + r[ru_col + 1:]
                                for r in rows[1:]]
-        blocks.append({"title": t(b.get("title")), "rows": rows, "ru_col": ru_col})
+        blocks.append({"title": t(b.get("title")), "rows": merge_rows(rows, ru_col), "ru_col": ru_col})
     return {
         "brand": brand, "title": ru.chart_title(brand, gender, label),
         "collection": ru.collection_line(brand),
-        # "Мерки тела в сантиметрах" only over a table with centimetres (not the M&S shoe-size table)
-        "subtitle": ru.SUBTITLE if any(re.search(r"\bcm\b", " ".join(b["rows"][0]), re.I)
-                                       for b in chart["blocks"] if b["rows"]) else None,
-        "steps": [(step_title(a), t(b)) for a, b in chart["steps"]],
+        # no "Мерки тела в сантиметрах" line: every centimetre column says ", см" (owner 2026-12-18: no text the
+        # photo doesn't need)
+        "subtitle": None,
+        "steps": [(step_title(a), "") for a, _b in chart["steps"]],
         "step_numbers": chart.get("step_numbers"),
         "blocks": blocks,
-        "notes": [t(n) for n in chart["notes"]],
+        "notes": [],
         "drawing": str(drawing_path(src)) if src and drawing_path(src).exists() else None,
         "drawing_crop": 0.5 if MATERNITY_DRAWING.search(src) else None,   # only the regular figure (left half)
     }
@@ -779,14 +846,18 @@ TURKISH_ONLY = re.compile(r"[ğışçöüİĞŞÇÖÜ]")
 CYRILLIC = re.compile(r"[А-Яа-яЁё]")
 KNOWN_STATUS = {STATUS_AWAITING, "approved", "pushed"}
 IMAGE_SIZE = (1200, 1600)
+# The smallest text allowed on a chart photo, in pixels (owner 2026-12-18: "no small text"); the same number as
+# size_guide_image.MIN_PX (a test keeps them equal), here so the check needs no Pillow import.
+MIN_TEXT_PX = 21
 
 
 def check(manifest_path=MANIFEST, out_dir=None, app_helpers=None):
     """Health check size-charts: -> (lines, problems). Read-only: the manifest, the JPEGs and the app's helpers.
     A problem: no manifest / no chart; a chart's JPEG missing, not a JPEG or not 1200 x 1600; a chart without a
     Russian title or with a pair whose Russian is empty, has Turkish letters or no Cyrillic (sizes and numbers
-    excepted); a chart without Russian sizes, or drawn without its measuring drawing; texts the build could not
-    translate; an unknown status; the app's helpers failing."""
+    excepted); a chart without Russian sizes, or drawn without its measuring drawing; a chart whose smallest text
+    is under MIN_TEXT_PX (or not recorded); texts the build could not translate; an unknown status; the app's
+    helpers failing."""
     import size_guide_ru as ru
     out_dir = Path(out_dir) if out_dir else Path(manifest_path).parent
     lines, problems = [], []
@@ -838,6 +909,10 @@ def check(manifest_path=MANIFEST, out_dir=None, app_helpers=None):
             problems.append(f"{key}: no Russian sizes (owner 2026-12-18: every chart shows them)")
         if e.get("drawing_drawn") is False:
             problems.append(f"{key}: drawn without its measuring drawing")
+        px = e.get("min_text_px")
+        if not isinstance(px, int) or px < MIN_TEXT_PX:
+            problems.append(f"{key}: smallest text {px if px is not None else 'not recorded'} px, under "
+                            f"{MIN_TEXT_PX} px (owner 2026-12-18: no small text on the photo)")
     for p in data.get("problems") or []:
         problems.append(f"build: {p}")
     if data.get("untranslated"):
@@ -980,6 +1055,13 @@ def main(argv=None):
                 problems.append(f"{brand} {gender} {label}: drawing {c['drawing'].rsplit('/', 1)[-1]} not downloaded "
                                 "(run without --no-hm-read outside 00:05-05:00 to fetch it)")
         size_guide_image.render(rc, OUT_DIR / entry["file"])
+        stats = size_guide_image.photo_stats(rc)
+        entry["min_text_px"] = stats["min_text_px"]
+        if not stats["fits"]:
+            problems.append(f"{brand} {gender} {label}: the chart does not fit the photo at the smallest scale")
+        elif (stats["min_text_px"] or 0) < MIN_TEXT_PX:
+            problems.append(f"{brand} {gender} {label}: text of {stats['min_text_px']} px on the photo, under "
+                            f"{MIN_TEXT_PX} px")
         out["charts"][key] = entry
         drawn += 1
     out["problems"] = problems

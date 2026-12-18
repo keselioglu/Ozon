@@ -353,7 +353,10 @@ def test_translations_are_russian():
 def test_build_entry_needs_every_text_and_keeps_the_owner_decision():
     chart = sg.hm_chart(hm_guide())
     with pytest.raises(ru.Untranslated):
-        sg.build_entry("H&M", "women", "Top", {**chart, "notes": ["Bilinmeyen metin"]}, 5)
+        sg.build_entry("H&M", "women", "Top", {**chart, "steps": [("Bilinmeyen metin", "")]}, 5)
+    # notes and step descriptions are not on the photo (photo_chart), so they need no translation
+    sg.build_entry("H&M", "women", "Top", {**chart, "notes": ["Bilinmeyen metin"],
+                                           "steps": [("Göğüs", "Bilinmeyen metin")]}, 5)
     e = sg.build_entry("H&M", "women", "Top", chart, 12)
     assert e["key"] == "hm_women_top" and e["file"] == "hm_women_top.jpg" and e["status"] == sg.STATUS_AWAITING
     assert ["Göğüs cm", "Обхват груди, см"] in e["translations"] and e["live_offers"] == 12
@@ -369,11 +372,11 @@ def test_ru_chart_and_render(tmp_path, monkeypatch):
     Image.new("RGB", (400, 200), (200, 0, 0)).save(sg.drawing_path(src))
     chart = sg.ru_chart("H&M", "women", "Top", sg.hm_chart(hm_guide(img=src)))
     assert chart["title"] == "Женщины · Топы"
-    assert chart["steps"][0] == ("Обхват груди", "Измерьте обхват груди в самом широком месте.")
+    assert chart["steps"][0] == ("Обхват груди", "") and chart["notes"] == []   # titles only on the photo
     assert chart["blocks"][0]["rows"][0] == ["Размер", "Российский размер", "EUR", "Обхват груди, см"]
     assert chart["blocks"][0]["rows"][2] == ["S", "44", "34–36", "82,5"]      # Russian decimal comma
     assert chart["blocks"][0]["ru_col"] == 1
-    assert chart["collection"] == "Таблица размеров коллекции H&M" and chart["subtitle"] == ru.SUBTITLE
+    assert chart["collection"] == "Таблица размеров коллекции H&M" and chart["subtitle"] is None
     assert chart["drawing_crop"] == 0.5 and chart["drawing"]
     path = tmp_path / "out" / "hm_women_top.jpg"
     scale = sgi.render(chart, path)
@@ -388,7 +391,7 @@ def _write_build(tmp_path, entry_over=None, manifest_over=None):
              "title_ru": "Женщины · Топы", "headline_tr": "KADIN ÜSTLER", "live_offers": 687,
              "translations": [["Bel", "Обхват талии, см"], ["XS", "XS"]], "status": "awaiting_go",
              "file": "ms_women_top.jpg", "ru_sizes": [["XS", "40"], ["S", "42"]], "drawing_drawn": True,
-             **(entry_over or {})}
+             "min_text_px": 24, **(entry_over or {})}
     Image.new("RGB", (1200, 1600), "white").save(tmp_path / "ms_women_top.jpg", "JPEG")
     data = {"version": 1, "built_at": "2026-12-18T12:40:00", "charts": {"ms_women_top": entry}, "problems": [],
             "notes": [], "untranslated": [], **(manifest_over or {})}
@@ -430,6 +433,63 @@ def test_check_wants_russian_sizes_and_the_drawing(tmp_path):
     no_line = {"size_chart_rows": ui.size_chart_rows, "size_chart_summary": ui.size_chart_summary,
                "size_chart_pairs": ui.size_chart_pairs, "size_chart_ru_line": lambda e: ""}
     assert any("shows no Russian sizes" in p for p in sg.check(_write_build(tmp_path), app_helpers=no_line)[1])
+
+
+def test_check_wants_no_small_text(tmp_path):
+    small = sg.check(_write_build(tmp_path, {"min_text_px": 18}))[1]
+    assert "ms_women_top: smallest text 18 px, under 21 px (owner 2026-12-18: no small text on the photo)" in small
+    old = sg.check(_write_build(tmp_path, {"min_text_px": None}))[1]
+    assert any("smallest text not recorded" in p for p in old)
+    assert sg.MIN_TEXT_PX == sgi.MIN_PX
+
+
+# --- photo only: no small text (owner 2026-12-18) ------------------------------------------------------------
+
+def test_merge_blocks_puts_tables_of_the_same_sizes_side_by_side():
+    a = {"title": "Üst", "rows": [["Size", "Bust"], ["S", "86"], ["M", "91"]], "ru": ("letter", 0)}
+    b = {"title": "Alt", "rows": [["Size", "Hip"], ["S", "94"], ["M", "99"]], "ru": ("letter", 0)}
+    other = {"title": "Boy", "rows": [["Leg", "cm"], ["Short", "74"]]}
+    merged = sg.merge_blocks([a, b, other])
+    assert merged[0]["rows"] == [["Size", "Bust", "Hip"], ["S", "86", "94"], ["M", "91", "99"]]
+    assert merged[0]["title"] is None and merged[0]["ru"] == ("letter", 0)
+    assert merged[1] == other
+    c = {"title": None, "rows": [["Size", "Waist"], ["S", "70"], ["L", "80"]]}   # other sizes: not merged
+    assert sg.merge_blocks([a, c]) == [a, c]
+
+
+def test_photo_chart_keeps_step_titles_only_and_drops_the_notes():
+    chart = {"steps": [("Göğüs", "Göğsünü ölç."), ("", "Lütfen çıplak ölç."), ("Bel", "Belini ölç.")],
+             "step_numbers": [1, None, 2], "notes": ["Not"], "blocks": [{"title": None, "rows": [["S"]]}]}
+    p = sg.photo_chart(chart)
+    assert p["steps"] == [("Göğüs", ""), ("Bel", "")] and p["step_numbers"] == [1, 2] and p["notes"] == []
+    assert sg.photo_chart(p) == p                                     # the same again
+    assert sg.photo_chart({**chart, "step_numbers": None})["step_numbers"] is None
+
+
+@pytest.mark.parametrize("vals, out", [
+    (["14″", "14,5″"], "14–14,5″"), (["86", "86"], "86"), (["86–91", "96"], "86–96"),
+    (["Kısa", "Uzun"], "Kısa / Uzun"),
+])
+def test_merge_values(vals, out):
+    assert sg.merge_values(vals) == out
+
+
+def test_merge_rows_joins_rows_with_the_same_size_and_russian_size():
+    rows = [["Size", "RU", "Neck"], ["S", "44", "14″"], ["S", "44", "14,5″"], ["M", "46", "15″"]]
+    assert sg.merge_rows(rows, 1) == [["Size", "RU", "Neck"], ["S", "44", "14–14,5″"], ["M", "46", "15″"]]
+    assert sg.merge_rows(rows, None) == rows                          # no Russian size column: unchanged
+
+
+def test_photo_stats_gives_the_smallest_text(tmp_path):
+    chart = sg.ru_chart("H&M", "women", "Top", sg.hm_chart(hm_guide()))
+    stats = sgi.photo_stats(chart)
+    assert stats["fits"] and stats["min_text_px"] >= sgi.MIN_PX
+    assert sgi.MIN_SCALE <= stats["scale"] <= sgi.MAX_SCALE
+    many = {**chart, "blocks": [{"title": None, "ru_col": 1,
+                                 "rows": [["EUR", "RU", "Талия, см"]] + [[str(i), str(i + 6), "70"]
+                                                                         for i in range(30, 90)]}]}
+    tight = sgi.photo_stats(many)                                     # 60 rows: too much for one photo
+    assert tight["scale"] == sgi.MIN_SCALE and not tight["fits"]
 
 
 def test_check_loads_the_app_helpers():

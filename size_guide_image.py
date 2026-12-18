@@ -5,16 +5,17 @@ photos), white, everything in Russian. It is a product photo, so it is laid out 
 under that write sth like Marks and spencer collection size chart"):
 
   a thin bar in the brand's colour at the top and bottom edge
-  the brand's logo (size_guide_assets/), "Таблица размеров коллекции <brand>", a badge "Женщины · Брюки" and
-  "Мерки тела в сантиметрах"
-  "Как измерить" in a light grey panel: the measurement drawing on a white card on the left, the numbered steps
-  (filled circles in the brand's colour; a step the drawing has no marker for gets a dot) on the right
+  the brand's logo (size_guide_assets/), "Таблица размеров коллекции <brand>" and a badge "Женщины · Брюки"
+  a light grey panel: the measurement drawing on a white card on the left, "КАК ИЗМЕРИТЬ" and the numbered step
+  titles (filled circles in the brand's colour; a step the drawing has no marker for gets a dot) beside it
   the table(s): header row in the brand's colour, rounded corners, light striped rows, the "Российский размер"
   column tinted and bold
-  the notes, small and grey
 
-The content is drawn at the largest scale that fits (MAX_SCALE down to MIN_SCALE) and centred vertically; a column
-too narrow for its text wraps it. Pure apart from reading fonts / the logo / the drawing and writing the file.
+No small text (owner 2026-12-18: "these will be product photos no small text, either make em bigger or remove if
+not needed"): size_guides.photo_chart leaves out the step descriptions and footnotes, the text sizes below are
+large, and photo_stats() gives the smallest text on the photo, which the build and the size-charts check hold to
+MIN_PX. The content is drawn at the largest scale that fits (MAX_SCALE down to MIN_SCALE) and centred vertically;
+a column too narrow for its text wraps it. Pure apart from reading fonts / the logo / the drawing and writing the file.
 Fonts: Segoe UI, else Arial (both Cyrillic) from C:\\Windows\\Fonts, else DejaVu, else Pillow's default.
 """
 from pathlib import Path
@@ -25,7 +26,7 @@ W, H = 1200, 1600
 MARGIN = 70
 EDGE = 12                 # the brand-coloured bar at the top and bottom edge
 MAX_SCALE = 1.15
-MIN_SCALE = 0.5
+MIN_SCALE = 0.7
 QUALITY = 92
 INK = (24, 24, 24)
 GREY = (100, 100, 100)
@@ -39,7 +40,16 @@ BRAND_TEXT = {"H&M": "H&M", "M&S": "MARKS & SPENCER"}       # only when the logo
 ASSETS = Path(__file__).resolve().parent / "size_guide_assets"
 LOGO_FILE = {"H&M": "hm_logo.png", "M&S": "ms_logo.png"}
 LOGO_H = {"H&M": 118, "M&S": 92}                             # the M&S mark is wide and thin, H&M's tall
-DRAWING_MAX_H = 380
+DRAWING_MAX_H = 300   # a tall drawing's height on its card (scale 1)
+WIDE_DRAWING_W = 440  # a wide drawing's width
+# Text sizes at scale 1 (owner 2026-12-18: "these will be product photos no small text"): no footnotes, no step
+# descriptions (size_guides.photo_chart), everything else large; MIN_PX is the smallest text allowed on the photo.
+STEP_PX = 34
+HEADING_PX = 30   # "КАК ИЗМЕРИТЬ"
+SUBTITLE_PX = 30
+NOTE_PX = 28
+TABLE_PX = {1: 32, 2: 32, 3: 32, 4: 32, 5: 30, 6: 29, 7: 27, 8: 25, 9: 24}   # body text by number of columns
+MIN_PX = 21
 SIDEWAYS_MAX_ROWS = 6     # a two-column table this short (M&S leg lengths) is laid out sideways
 
 FONT_DIRS = [Path(r"C:\Windows\Fonts"), Path("/usr/share/fonts/truetype/dejavu")]
@@ -109,12 +119,19 @@ class Canvas:
         self.draw = img is not None
         self.d = ImageDraw.Draw(img) if img is not None else ImageDraw.Draw(Image.new("RGB", (W, 10)))
         self.y = top
+        self.min_px = None   # the smallest text drawn (measured too)
 
     def px(self, v):
         return int(round(v * self.s))
 
+    def font(self, size, bold=False):
+        """The font for `size` at this scale, noting the smallest text size used."""
+        px = self.px(size)
+        self.min_px = px if self.min_px is None else min(self.min_px, px)
+        return font(px, bold)
+
     def text(self, x, s, size, bold=False, fill=INK, width=None, gap=1.3, center=False):
-        f = font(self.px(size), bold)
+        f = self.font(size, bold)
         lines = wrap(self.d, s, f, width) if width else [s]
         lh = self.px(size * gap)
         for ln in lines:
@@ -146,7 +163,7 @@ def _header(cv, chart, left, width):
     cv.y += cv.px(16)
     title = chart.get("title") or ""
     if title:   # the badge: "Женщины · Брюки" in white on the brand's colour
-        f = font(cv.px(29), True)
+        f = cv.font(29, True)
         tw = text_w(cv.d, title, f)
         padx, h = cv.px(30), cv.px(29 * 1.75)
         bw = min(width, tw + 2 * padx)
@@ -157,7 +174,7 @@ def _header(cv, chart, left, width):
             cv.d.text((x0 + (bw - tw) / 2, cv.y + (h - (bbox[3] + bbox[1])) / 2), title, font=f, fill=WHITE)
         cv.y += h + cv.px(16)
     if chart.get("subtitle"):
-        cv.text(left, chart["subtitle"], 24, fill=GREY, width=width, center=True)
+        cv.text(left, chart["subtitle"], SUBTITLE_PX, fill=GREY, width=width, center=True)
     cv.y += cv.px(28)
 
 
@@ -177,63 +194,69 @@ def _drawing(chart):
     return bg.convert("RGB")
 
 
+def _step_rows(cv, chart, tx, tw, steps, numbers):
+    """The numbered step titles from cv.y (filled brand-coloured circles; a dot for a step without a marker)."""
+    accent = ACCENT.get(chart.get("brand"), INK)
+    for i, (title, desc) in enumerate(steps):
+        n = numbers[i] if numbers and i < len(numbers) else (i + 1 if not numbers else None)
+        r = cv.px(STEP_PX * 0.72)
+        lh = cv.px(STEP_PX * 1.3)
+        if cv.draw:
+            cy = cv.y + lh / 2
+            if n is None:   # a step the drawing has no marker for
+                rr = cv.px(9)
+                cv.d.ellipse([tx + r - rr, cy - rr, tx + r + rr, cy + rr], fill=accent)
+            else:
+                cv.d.ellipse([tx, cy - r, tx + 2 * r, cy + r], fill=accent)
+                f = cv.font(STEP_PX * 0.8, True)
+                bbox = cv.d.textbbox((0, 0), str(n), font=f)
+                cv.d.text((tx + r - (bbox[2] + bbox[0]) / 2, cy - (bbox[3] + bbox[1]) / 2), str(n), font=f,
+                          fill=WHITE)
+        x = tx + 2 * r + cv.px(20)
+        if title:
+            cv.text(x, title, STEP_PX, bold=True, width=tw - (x - tx), gap=1.3)
+        if desc:
+            cv.text(x, desc, NOTE_PX, fill=(60, 60, 60), width=tw - (x - tx), gap=1.3)
+        cv.y += cv.px(16)
+    cv.y -= cv.px(16)
+
+
 def _steps_body(cv, chart, left, width, steps, numbers):
-    """The panel's content from cv.y: heading, drawing card, steps. -> the bottom y."""
+    """The panel's content from cv.y: the drawing on a white card at the left (a tall one DRAWING_MAX_H high, a
+    wide one, H&M's feet, WIDE_DRAWING_W wide), the heading and the steps beside it, centred on its height.
+    -> the bottom y."""
     accent = ACCENT.get(chart.get("brand"), INK)
     pad = cv.px(30)
     x0, inner = left + pad, width - 2 * pad
     cv.y += pad
-    cv.text(x0, "КАК ИЗМЕРИТЬ", 28, bold=True, fill=accent)
-    cv.y += cv.px(10)
     top = cv.y
-    tx, tw, card_h = x0, inner, 0
     im = _drawing(chart)
-    if im is not None and im.width > 1.25 * im.height:   # a wide drawing (H&M's feet) goes above the steps
-        cpad = cv.px(14)
-        dw = min(inner - 2 * cpad, cv.px(640))
-        dh = int(im.height * dw / im.width)
-        if dh > cv.px(330):
-            dh = cv.px(330)
-            dw = int(im.width * dh / im.height)
-        cx = x0 + (inner - dw - 2 * cpad) / 2
-        if cv.draw:
-            cv.d.rounded_rectangle([cx, top, cx + dw + 2 * cpad, top + dh + 2 * cpad], radius=cv.px(16), fill=WHITE)
-            cv.img.paste(im.resize((dw, dh), Image.LANCZOS), (int(cx + cpad), top + cpad))
-        cv.y = top + dh + 2 * cpad + cv.px(22)
-        im = None
+    tx, tw, card_h = x0, inner, 0
     if im is not None:
-        dw = cv.px(260)
-        dh = int(im.height * dw / im.width)
+        cpad = cv.px(14)
+        if im.width > 1.25 * im.height:
+            dw = cv.px(WIDE_DRAWING_W)
+            dh = int(im.height * dw / im.width)
+        else:
+            dh = cv.px(DRAWING_MAX_H)
+            dw = int(im.width * dh / im.height)
         if dh > cv.px(DRAWING_MAX_H):
             dh = cv.px(DRAWING_MAX_H)
             dw = int(im.width * dh / im.height)
-        cpad = cv.px(14)
         card_h = dh + 2 * cpad
         if cv.draw:
             cv.d.rounded_rectangle([x0, top, x0 + dw + 2 * cpad, top + card_h], radius=cv.px(16), fill=WHITE)
             cv.img.paste(im.resize((dw, dh), Image.LANCZOS), (x0 + cpad, top + cpad))
-        tx = x0 + dw + 2 * cpad + cv.px(34)
+        tx = x0 + dw + 2 * cpad + cv.px(40)
         tw = inner - (tx - x0)
-    for i, (title, desc) in enumerate(steps):
-        n = numbers[i] if numbers and i < len(numbers) else (i + 1 if not numbers else None)
-        r = cv.px(19)
-        if cv.draw:
-            cy = cv.y + cv.px(19)
-            if n is None:   # a step the drawing has no marker for
-                rr = cv.px(7)
-                cv.d.ellipse([tx + r - rr, cy - rr, tx + r + rr, cy + rr], fill=accent)
-            else:
-                cv.d.ellipse([tx, cy - r, tx + 2 * r, cy + r], fill=accent)
-                f = font(cv.px(22), True)
-                bbox = cv.d.textbbox((0, 0), str(n), font=f)
-                cv.d.text((tx + r - (bbox[2] + bbox[0]) / 2, cy - (bbox[3] + bbox[1]) / 2), str(n), font=f,
-                          fill=WHITE)
-        x = tx + 2 * r + cv.px(18)
-        if title:
-            cv.text(x, title, 27, bold=True, width=tw - (x - tx), gap=1.25)
-        if desc:
-            cv.text(x, desc, 24, fill=(60, 60, 60), width=tw - (x - tx), gap=1.3)
-        cv.y += cv.px(12)
+    probe = Canvas(cv.s, None, top=0)   # the heading and steps' height, to centre them on the card
+    probe.text(tx, "КАК ИЗМЕРИТЬ", HEADING_PX, bold=True)
+    probe.y += cv.px(14)
+    _step_rows(probe, chart, tx, tw, steps, numbers)
+    cv.y = top + max(0, (card_h - probe.y) // 2)
+    cv.text(tx, "КАК ИЗМЕРИТЬ", HEADING_PX, bold=True, fill=accent)
+    cv.y += cv.px(14)
+    _step_rows(cv, chart, tx, tw, steps, numbers)
     return max(cv.y, top + card_h) + pad
 
 
@@ -260,17 +283,19 @@ def _table(cv, rows, x0, width, brand, ru_col=None):
     tint = TINT.get(brand, STRIPE)
     ncol = max(len(r) for r in rows)
     rows = [list(r) + [""] * (ncol - len(r)) for r in rows]
-    fs = 27 if ncol <= 5 else (24 if ncol <= 7 else 21)
-    fb, fr = font(cv.px(fs), True), font(cv.px(fs), False)
-    hf = font(cv.px(fs - 3), True)
+    fs = TABLE_PX[min(ncol, max(TABLE_PX))]
+    fb, fr = cv.font(fs, True), cv.font(fs, False)
+    hf = cv.font(fs - 3, True)
     pad = cv.px(12)
 
     def cell_font(i, c):
         return hf if i == 0 else (fb if c in (0, ru_col) else fr)
 
     need = [max(text_w(cv.d, r[c], cell_font(i, c)) for i, r in enumerate(rows)) + 2 * pad for c in range(ncol)]
-    # a header wider than its column wraps; give each column at least its widest value, then share the rest
-    vals = [max([text_w(cv.d, r[c], cell_font(1, c)) for r in rows[1:]] or [0]) + 2 * pad for c in range(ncol)]
+    # a header wider than its column wraps; give each column at least its widest value and the header's longest
+    # word (a word never breaks), then share the rest
+    vals = [max([text_w(cv.d, r[c], cell_font(1, c)) for r in rows[1:]]
+                + [text_w(cv.d, w, hf) for w in rows[0][c].split()] + [0]) + 2 * pad for c in range(ncol)]
     base = sum(vals)
     if base >= width:
         widths = [width * v / base for v in vals]
@@ -334,7 +359,7 @@ def _layout(chart, cv):
         _table(cv, rows, left, width, chart.get("brand"), b.get("ru_col"))
         cv.y += cv.px(28)
     for n in chart.get("notes") or []:
-        cv.text(left, n, 21, fill=GREY, width=width, gap=1.3)
+        cv.text(left, n, NOTE_PX, fill=GREY, width=width, gap=1.3)
         cv.y += cv.px(6)
     return cv.y + MARGIN // 2
 
@@ -345,6 +370,14 @@ def fit_scale(chart):
     while s > MIN_SCALE and _layout(chart, Canvas(s)) > H - EDGE:
         s = round(s - 0.05, 2)
     return s
+
+
+def photo_stats(chart):
+    """{scale, min_text_px (the smallest text on the photo, in pixels), fits (the content fits the page)}."""
+    s = fit_scale(chart)
+    cv = Canvas(s)
+    bottom = _layout(chart, cv)
+    return {"scale": s, "min_text_px": cv.min_px, "fits": bottom <= H - EDGE}
 
 
 def render(chart, path):

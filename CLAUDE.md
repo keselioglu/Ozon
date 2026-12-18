@@ -935,11 +935,20 @@ go to add to products". **Built and shown only: nothing has been sent to Ozon.**
   instead of text and under that write sth like Marks and spencer collection size chart"): JPEG 1200 x 1600 (3:4),
   a brand-coloured bar at the top and bottom edge, the logo (`size_guide_assets/hm_logo.png`, `ms_logo.png`, in git;
   rendered from Wikimedia Commons' H&M-Logo.svg / M&S_logo.svg), "Таблица размеров коллекции Marks & Spencer" /
-  "... H&M" (`size_guide_ru.collection_line`, one line), a badge "Женщины · Брюки", "Мерки тела в сантиметрах" (only
-  over a table with cm), "КАК ИЗМЕРИТЬ" in a grey panel (drawing on a white card; a wide drawing above the steps;
-  steps in filled brand-coloured circles), the tables (brand-coloured header, rounded, striped, the Russian size
-  column tinted and bold; a two-column table of at most 6 rows, the leg lengths, laid out sideways), grey notes.
-  Fonts Segoe UI, else Arial. Scale 1.15 down to 0.5 until it fits, then centred vertically.
+  "... H&M" (`size_guide_ru.collection_line`, one line), a badge "Женщины · Брюки", a grey panel with the drawing on
+  a white card at the left and "КАК ИЗМЕРИТЬ" plus the numbered step titles beside it (filled brand-coloured
+  circles), the tables (brand-coloured header, rounded, striped, the Russian size column tinted and bold; a
+  two-column table of at most 6 rows, the leg lengths, laid out sideways; a column is at least as wide as its
+  header's longest word). Fonts Segoe UI, else Arial. Scale 1.15 down to 0.7 until it fits, then centred vertically.
+- **No small text** (owner 2026-12-18: "these will be product photos no small text, either make em bigger or remove
+  if not needed"): `photo_chart` keeps only the step titles (no descriptions) and no footnotes, so those texts need no
+  translation either; "Мерки тела в сантиметрах" is gone (every cm column says ", см"); `merge_blocks` puts M&S
+  tables of the same sizes side by side (pyjama top + bottom = one table) and `merge_rows` joins rows with the same
+  size and Russian size (M&S shirts' collar halves: 14″ / 14,5″ -> "14–14,5″"). Text sizes at scale 1: steps 34,
+  heading 30, tables 32 down to 24 by column count (header 3 less). `size_guide_image.photo_stats` gives the smallest
+  text on the photo; the build stores it as `min_text_px` and reports a chart under `MIN_TEXT_PX` (21 px, =
+  `size_guide_image.MIN_PX`) or not fitting. 2026-12-18: smallest 22 px (H&M skirts / trousers, 17 rows), median 27;
+  before 34 of 74 charts had text under 21 px (smallest 15).
 - **Files** (gitignored `size_guides/`): `<brand>_<gender>_<label>.jpg` and `size_guides.json` `{version, built_at,
   charts {key: {key, brand, gender, category, title_ru, headline_tr, source, live_offers, translations [[tr, ru]],
   status, built_at, file, articles, drawing}}, problems, notes, untranslated}`. Status `awaiting_go`; a later
@@ -1144,7 +1153,8 @@ What the Ozon checks cover:
   `size_guides/size_guides.json` is missing or has no chart, a chart's JPEG is missing or not a 1200 x 1600 JPEG, a
   chart has no Russian title, a Turkish -> Russian pair's Russian is empty, has Turkish letters or no Cyrillic (sizes
   and numbers excepted), a chart has no Russian sizes (`ru_sizes`) or was drawn without its drawing
-  (`drawing_drawn` false), an unknown status, the build's `problems` (a category without a chart) or `untranslated`
+  (`drawing_drawn` false) or its smallest text (`min_text_px`) is under 21 px or not recorded (owner: no small text),
+  an unknown status, the build's `problems` (a category without a chart) or `untranslated`
   are not empty, or the Size Charts tab's helpers fail (or show no Russian sizes). Ends `Size charts OK` or `Size
   charts: N problem(s)`.
 - `products-list` (task #400, not pre_merge: it reads live data): `health_products_check.py` (stdlib,
