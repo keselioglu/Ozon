@@ -176,6 +176,17 @@ STATUS = {"good": "#3fa66a", "warning": "#d9a43a", "serious": "#e07b39", "critic
 FONT = "Segoe UI"
 DIM = "#6b6a66"
 LINK = "#6ea8fe"   # the category table's clickable URLs
+# Accent palette (task #431, owner "more colour and stronger headings"): Ozon blue. ACCENT (lighter, for text
+# on the dark background: tab titles, totals), OZON_BLUE (backgrounds with white text: table headings, the
+# selected notebook tab, accent buttons), ACCENT_SOFT (the card title strips), ON_ACCENT (text on blue).
+OZON_BLUE = "#005bff"
+ACCENT = "#4c8bf5"
+ACCENT_ACTIVE = "#2f74ff"   # hover on a blue background
+ACCENT_SOFT = "#2c3550"
+ON_ACCENT = "#ffffff"
+BRAND_COLORS = {"M&S": "#4fc58a", "H&M": "#ff6b74", "Other": "#b49cf0"}
+TAB_TITLE_SIZE = 16
+CARD_TITLE_SIZE = 10
 POLL_MS = 100
 
 COLUMNS = [  # (key, heading, width)
@@ -1743,6 +1754,49 @@ def share_pct(part, whole):
     return f"{part / whole * 100:.1f}%"
 
 
+# task #431: KPI value colours. Totals in the accent colour; up-to-date shares by STATUS.
+KPI_ACCENT_KEYS = ("offers", "for_sale")
+UP_TO_DATE_GOOD_PCT, UP_TO_DATE_WARN_PCT = 90.0, 70.0
+
+
+def kpi_value_color(card):
+    """Colour of a KPI card's value (pure, never raises): ACCENT for the totals, STATUS good /
+    warning / critical for an up-to-date share (>= 90% / >= 70% / below), MUTED when unknown."""
+    try:
+        card = card if isinstance(card, dict) else {}
+        if card.get("key") in KPI_ACCENT_KEYS:
+            return ACCENT
+        pct = float(str(card.get("share") or "").rstrip("%"))
+    except (TypeError, ValueError):
+        return MUTED
+    if pct >= UP_TO_DATE_GOOD_PCT:
+        return STATUS["good"]
+    return STATUS["warning"] if pct >= UP_TO_DATE_WARN_PCT else STATUS["critical"]
+
+
+def brand_tag(brand):
+    """Treeview tag tuple for a brand's colour ('brand_M&S', ...); () for anything else."""
+    return (f"brand_{brand}",) if brand in BRAND_COLORS else ()
+
+
+def brand_tags(tree):
+    """Configures the brand colour tags on a Treeview (UI thread)."""
+    for b, color in BRAND_COLORS.items():
+        tree.tag_configure(f"brand_{b}", foreground=color)
+
+
+# the Daily tasks card whose title bar shows a brand colour (the stock cards); others: ACCENT
+TASK_BRANDS = {"OzonSales_DailyStockUpdate": "M&S", "OzonSales_DailyHMStockUpdate": "H&M",
+               "OzonSales_HMRollingStock": "H&M"}
+
+
+def task_title_bar(task_name):
+    """Left bar colour of a Daily tasks card title: the brand colour for the stock cards."""
+    name = str(task_name or "").lower()
+    brand = next((v for k, v in TASK_BRANDS.items() if k.lower() == name), None)
+    return BRAND_COLORS.get(brand, ACCENT)
+
+
 def _brand(snap, b):
     return _dict(_dict(_dict(snap).get("brands")).get(b))
 
@@ -2231,9 +2285,38 @@ class _WidgetHelpers:
                              font=(FONT, size, "bold" if bold else "normal"), anchor=anchor,
                              justify="left", **kw)
 
+    def tab_title(self, head, text):
+        """The tab's title (task #431): 16pt bold in the accent colour, packed on the left of `head`,
+        with a thin accent underline bar right under `head` (head must already be packed)."""
+        lbl = self.label(head, text, TAB_TITLE_SIZE, ACCENT, True)
+        lbl.pack(side="left")
+        try:
+            bar = self.tk.Frame(head.master, bg=ACCENT, height=2)
+            bar.pack(fill="x", after=head, pady=(3, 0))
+        except Exception:
+            pass
+        return lbl
+
+    def card_title(self, parent, text, color=FG, bar=ACCENT, size=CARD_TITLE_SIZE, pady=(0, 4)):
+        """A card / section title (task #431): bold text on a slightly lighter strip with a 3 px
+        accent bar on the left (`bar`, e.g. a brand colour). Packs the strip (fill x) and returns the
+        label, so callers can still configure its text."""
+        # the label is the strip itself (a direct child of parent, so card layouts keep their first child);
+        # the bar is a 3 px frame placed over its left edge
+        lbl = self.tk.Label(parent, text=text, bg=ACCENT_SOFT, fg=color, font=(FONT, size, "bold"),
+                            anchor="w", justify="left", padx=9, pady=2)
+        lbl.pack(fill="x", anchor="w", pady=pady)
+        try:
+            self.tk.Frame(parent, bg=bar, width=3).place(in_=lbl, x=0, y=0, width=3, relheight=1.0)
+        except Exception:
+            pass
+        return lbl
+
     def button(self, parent, text, command, accent=False):
-        return self.tk.Button(parent, text=text, command=command, bg=STATUS["running"] if accent else LINE,
-                              fg=FG, activebackground="#4a4a46", activeforeground=FG, relief="flat",
+        return self.tk.Button(parent, text=text, command=command, bg=OZON_BLUE if accent else LINE,
+                              fg=ON_ACCENT if accent else FG,
+                              activebackground=ACCENT_ACTIVE if accent else "#4a4a46",
+                              activeforeground=ON_ACCENT if accent else FG, relief="flat",
                               font=(FONT, 9, "bold" if accent else "normal"), padx=10, pady=4,
                               bd=0, cursor="hand2", disabledforeground=DIM)
 
@@ -2358,7 +2441,7 @@ class DailyTasksTab(_WidgetHelpers):
         outer.pack(fill="both", expand=True)
         head = tk.Frame(outer, bg=BG)
         head.pack(fill="x")
-        self.label(head, TAB_DAILY, 14, bold=True).pack(side="left")
+        self.tab_title(head, TAB_DAILY)
         self.refresh_btn = self.button(head, "Refresh", self.refresh)
         self.refresh_btn.pack(side="right")
         self.collected_label = self.label(head, f"collected {DASH}", 9, MUTED)
@@ -2431,7 +2514,8 @@ class DailyTasksTab(_WidgetHelpers):
         right (side-by-side cards, task #428). The caller places the returned frame."""
         card = self.tk.Frame(parent, bg=CARD, padx=10, pady=8)
         wrap = {"wraplength": self.px(540)} if stacked else {}
-        self.label(card, sec["title"], 11, level_color(sec["level"]), True).pack(anchor="w")
+        self.card_title(card, sec["title"], color=level_color(sec["level"]), size=11,
+                        bar=task_title_bar(sec.get("task_name")), pady=(0, 0))
         subtitle = sec.get("subtitle") or (f"next run {sec['next_run']} · last run {sec['last_run']} · "
                                            f"result {sec['result']}")
         self.label(card, subtitle, 9, MUTED, **wrap).pack(
@@ -2589,7 +2673,7 @@ class OverviewTab(_WidgetHelpers):
         outer.pack(fill="both", expand=True)
         head = tk.Frame(outer, bg=BG)
         head.pack(fill="x")
-        self.label(head, "Overview", 14, bold=True).pack(side="left")
+        self.tab_title(head, "Overview")
         self.asof_label = self.label(head, "", ASOF_FONT_SIZE, MUTED, True)
         self.asof_label.pack(side="right")
 
@@ -2683,7 +2767,7 @@ class OverviewTab(_WidgetHelpers):
         f = self.tk.Frame(parent, bg=CARD, padx=8, pady=6)
         f.grid(row=row, column=col, columnspan=colspan, rowspan=rowspan, sticky="nsew",
                padx=(0 if col == 0 else 6, 0), pady=(8, 0))
-        self.label(f, title, 9, MUTED, True).pack(anchor="w", pady=(0, 4))
+        self.card_title(f, title)
         return f
 
     def render(self):
@@ -2740,7 +2824,7 @@ class OverviewTab(_WidgetHelpers):
             f.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0))
             cards.columnconfigure(i, weight=1, uniform="k")
             self.label(f, c["title"], 8, MUTED).pack(anchor="w")
-            self.label(f, c["value"], 15, FG, True).pack(anchor="w")
+            self.label(f, c["value"], 15, kpi_value_color(c), True).pack(anchor="w")
             self.label(f, c["sub"], 8, MUTED, wraplength=self.px(300)).pack(anchor="w")
             self.label(f, c["share_text"], 8, MUTED).pack(anchor="w")
             if c["note"]:
@@ -2749,9 +2833,10 @@ class OverviewTab(_WidgetHelpers):
     def _render_brands(self, column, at_row):
         f = self._section(column, "Brands", at_row, 0)
         tree = self._tree(f, BRAND_TABLE_COLUMNS, 4)
+        brand_tags(tree)
         for row in brand_rows(self.snap):
             tree.insert("", "end", values=[row["brand"], fmt_num(row["skus"]), row["for_sale_text"]],
-                        tags=("total",) if row["brand"] == "Total" else ())
+                        tags=("total",) if row["brand"] == "Total" else brand_tag(row["brand"]))
 
     def _render_warehouses(self, column, row):
         f = self._section(column, "Warehouses (prices in USD)", row, 0)
@@ -2817,8 +2902,8 @@ class OverviewTab(_WidgetHelpers):
             hint = self.label(box, STOCK_EXAMPLES_COPY_HINT, 8, MUTED, pady=0)
             hint.grid(row=r + 1 + len(rows), column=0, columnspan=len(MARGIN_COLUMNS), sticky="w")
         for i, row in enumerate(rows, start=r + 1):
-            self.label(box, row["brand"], 9, MUTED, pady=0).grid(row=i, column=0, sticky="w",
-                                                                 padx=(0, 12))
+            self.label(box, row["brand"], 9, BRAND_COLORS.get(row["brand"], MUTED), True,
+                       pady=0).grid(row=i, column=0, sticky="w", padx=(0, 12))
             self.label(box, row["ratio_text"], 9, FG, True, pady=0).grid(row=i, column=1, sticky="w",
                                                                          padx=(0, 12))
             if row.get("offer_copy"):
@@ -2921,7 +3006,7 @@ class PrioritizationTab(_WidgetHelpers):
         outer.pack(fill="both", expand=True)
         head = tk.Frame(outer, bg=BG)
         head.pack(fill="x")
-        self.label(head, TAB_NEW_PRODUCT_ADDING, 14, bold=True).pack(side="left")
+        self.tab_title(head, TAB_NEW_PRODUCT_ADDING)
         self.built_label = self.label(head, "", 9, MUTED)
         self.built_label.pack(side="right")
         self.qp_vars = {}        # (brand, label) -> (StringVar, Entry)
@@ -2960,7 +3045,7 @@ class PrioritizationTab(_WidgetHelpers):
         f.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 6, 0))
         self.cards.columnconfigure(col, weight=1, uniform="c")
         self.label(f, title, 8, MUTED).pack(anchor="w")
-        self.label(f, value, 15, FG, True).pack(anchor="w")
+        self.label(f, value, 15, ACCENT, True).pack(anchor="w")
         self.label(f, sub, 8, sub_color, wraplength=self.px(220)).pack(anchor="w")
 
     # ---------- quick plan (the simple way to plan the next run) ----------
@@ -2968,8 +3053,7 @@ class PrioritizationTab(_WidgetHelpers):
         tk = self.tk
         f = tk.Frame(parent, bg=CARD, padx=12, pady=10)
         f.pack(fill="both", expand=True, pady=(10, 0))
-        self.qp_title = self.label(f, "", 12, FG, True)
-        self.qp_title.pack(anchor="w")
+        self.qp_title = self.card_title(f, "", size=12, pady=(0, 0))
         self.label(f, "1. Type how many offers to add in each category (leave empty for none).   "
                       "2. Press Save.   The 03:00 job adds exactly these -- the total is the sum.",
                    9, MUTED, wraplength=self.px(1100)).pack(anchor="w", pady=(2, 6))
@@ -4237,7 +4321,7 @@ class NewProductRulesTab(_WidgetHelpers):
         outer.pack(fill="both", expand=True)
         head = tk.Frame(outer, bg=BG)
         head.pack(fill="x")
-        self.label(head, TAB_NEW_PRODUCT_ADDING, 14, bold=True).pack(side="left")
+        self.tab_title(head, TAB_NEW_PRODUCT_ADDING)
         self.data_label = self.label(head, "loading product data…", 9, MUTED)
         self.data_label.pack(side="right")
 
@@ -4301,11 +4385,11 @@ class NewProductRulesTab(_WidgetHelpers):
         body.rowconfigure(3, weight=2)
         chead = tk.Frame(body, bg=BG)
         chead.grid(row=0, column=0, sticky="ew")
-        self.cat_title = self.label(chead, "Categories", 11, FG, True)
-        self.cat_title.pack(side="left", anchor="w")
-        self.info_icon(chead, CATEGORY_LEGEND).pack(side="left", padx=(4, 0))   # task #429
-        self.products_title = self.label(body, "Planned for the next run", 11, FG, True)
-        self.products_title.grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.info_icon(chead, CATEGORY_LEGEND).pack(side="right", padx=(4, 0))   # task #429
+        self.cat_title = self.card_title(chead, "Categories", size=11, pady=(0, 0))
+        ptitle = tk.Frame(body, bg=BG)  # card_title packs; the body uses grid
+        ptitle.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self.products_title = self.card_title(ptitle, "Planned for the next run", size=11, pady=(0, 0))
         self.table = None          # site_products.json's table (None until loaded)
         self.table_built = None
 
@@ -4344,10 +4428,10 @@ class NewProductRulesTab(_WidgetHelpers):
         st = ttk.Style(self.app.root)
         st.configure("Cat.Treeview", background=CARD, fieldbackground=CARD, foreground=FG, bordercolor=LINE,
                      rowheight=self.px(26), font=(FONT, 10))
-        st.configure("Cat.Treeview.Heading", background=LINE, foreground=FG, font=(FONT, 9, "bold"),
-                     bordercolor=LINE, relief="flat")
+        st.configure("Cat.Treeview.Heading", background=OZON_BLUE, foreground=ON_ACCENT, font=(FONT, 9, "bold"),
+                     bordercolor=LINE, lightcolor=OZON_BLUE, darkcolor=OZON_BLUE, relief="flat")
         st.map("Cat.Treeview", background=[("selected", "#3a4a66")], foreground=[("selected", FG)])
-        st.map("Cat.Treeview.Heading", background=[("active", "#4a4a46")])
+        st.map("Cat.Treeview.Heading", background=[("active", ACCENT_ACTIVE)], foreground=[("active", ON_ACCENT)])
         self.cat_cols = [c[0] for c in CATEGORY_TABLE_COLUMNS]
         self.cat_tree = ttk.Treeview(left, columns=self.cat_cols, show="headings", selectmode="extended",
                                      style="Cat.Treeview", height=8)
@@ -4742,7 +4826,7 @@ class ProductsTab(_WidgetHelpers):
         outer.pack(fill="both", expand=True)
         head = tk.Frame(outer, bg=BG)
         head.pack(fill="x")
-        self.label(head, TAB_PRODUCTS, 14, bold=True).pack(side="left")
+        self.tab_title(head, TAB_PRODUCTS)
         self.refresh_btn = self.button(head, "Refresh", self.refresh)
         self.refresh_btn.pack(side="right")
         self.asof_label = self.label(head, "loading the products list…", 9, MUTED)
@@ -4751,9 +4835,14 @@ class ProductsTab(_WidgetHelpers):
         box = tk.Frame(outer, bg=CARD, padx=12, pady=8)
         box.pack(fill="x", pady=(10, 0))
         self.summary_labels = {}
+        self.card_title(box, "Stock checks per brand")
         for brand in (MS, HM):
-            lbl = tk.Label(box, text=f"{brand}: …", bg=CARD, fg=FG, font=(FONT, 10), anchor="w", justify="left")
-            lbl.pack(anchor="w")
+            line = tk.Frame(box, bg=CARD)
+            line.pack(anchor="w", fill="x", pady=(1, 0))
+            tk.Frame(line, bg=BRAND_COLORS.get(brand, ACCENT), width=3).pack(side="left", fill="y")
+            lbl = tk.Label(line, text=f"{brand}: …", bg=CARD, fg=FG, font=(FONT, 10), anchor="w", justify="left",
+                           padx=6)
+            lbl.pack(side="left", anchor="w")
             self.summary_labels[brand] = lbl
 
         filters = tk.Frame(outer, bg=BG)
@@ -4790,6 +4879,7 @@ class ProductsTab(_WidgetHelpers):
             self.tree.heading(key, text=heading)
             self.tree.column(key, width=self.px(width), anchor="e" if key == "sizes" else "w",
                              stretch=key == "name")
+        brand_tags(self.tree)
         self.tree.tag_configure("overdue", background="#4d2b29", foreground=FG)
         ysb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=ysb.set)
@@ -4912,7 +5002,7 @@ class ProductsTab(_WidgetHelpers):
         keys = [key for key, _h, _w in PRODUCTS_TABLE_COLUMNS]
         for r in rows:
             iid = self.tree.insert("", "end", values=tuple(r.get(k, "") for k in keys),
-                                   tags=("overdue",) if r.get("overdue") else ())
+                                   tags=brand_tag(r.get("brand")) + (("overdue",) if r.get("overdue") else ()))
             self._urls[iid] = r.get("url")
             self._keys[iid] = r.get("key")
             if selected is not None and r.get("key") == selected:
@@ -5158,7 +5248,7 @@ class PriceManagementTab(_WidgetHelpers):
         outer.pack(fill="both", expand=True)
         head = tk.Frame(outer, bg=BG)
         head.pack(fill="x")
-        self.label(head, TAB_PRICE_MANAGEMENT, 14, bold=True).pack(side="left")
+        self.tab_title(head, TAB_PRICE_MANAGEMENT)
         self.refresh_btn = self.button(head, "Refresh", self.refresh)
         self.refresh_btn.pack(side="right")
         self.asof_label = self.label(head, "", 9, MUTED)
@@ -5180,9 +5270,9 @@ class PriceManagementTab(_WidgetHelpers):
 
         # task #430: "Products not in campaigns" first, then a short Elastic Boosting summary (the price rule and
         # "Prices today" left the tab; the rule stays on the Daily tasks "Price update" card)
-        self.label(body, "Products not in campaigns", 11, bold=True).pack(anchor="w", pady=(10, 0))
+        self.card_title(body, "Products not in campaigns", size=11, pady=(10, 0))
         self.ntree = self._table(body, "Reason", 8)
-        self.label(body, "Elastic Boosting", 11, bold=True).pack(anchor="w", pady=(10, 0))
+        self.card_title(body, "Elastic Boosting", size=11, pady=(10, 0))
         self.etree = self._table(body, "Campaign", 6)
         self.summary = self.label(body, "", 9, MUTED, wraplength=self.px(1100))
         self.summary.pack(anchor="w", pady=(6, 0))
@@ -5390,10 +5480,10 @@ class OzonSalesApp(_WidgetHelpers):
             pass
         s.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=FG,
                     bordercolor=LINE, rowheight=self.px(24), font=(FONT, 9))
-        s.configure("Treeview.Heading", background=LINE, foreground=FG, font=(FONT, 9, "bold"),
-                    bordercolor=LINE, relief="flat")
+        s.configure("Treeview.Heading", background=OZON_BLUE, foreground=ON_ACCENT, font=(FONT, 9, "bold"),
+                    bordercolor=LINE, lightcolor=OZON_BLUE, darkcolor=OZON_BLUE, relief="flat")
         s.map("Treeview", background=[("selected", "#3a4a66")], foreground=[("selected", FG)])
-        s.map("Treeview.Heading", background=[("active", "#4a4a46")])
+        s.map("Treeview.Heading", background=[("active", ACCENT_ACTIVE)], foreground=[("active", ON_ACCENT)])
         s.configure("TCombobox", fieldbackground=CARD, background=LINE, foreground=FG, arrowcolor=FG)
         s.map("TCombobox", fieldbackground=[("readonly", CARD)], foreground=[("readonly", FG)],
               selectbackground=[("readonly", CARD)], selectforeground=[("readonly", FG)],
@@ -5405,8 +5495,9 @@ class OzonSalesApp(_WidgetHelpers):
         s.configure("TNotebook", background=BG, bordercolor=LINE, tabmargins=(0, 4, 0, 0))
         s.configure("TNotebook.Tab", background=LINE, foreground=FG, bordercolor=LINE,
                     lightcolor=LINE, padding=(self.px(14), self.px(5)), font=(FONT, 9))
-        s.map("TNotebook.Tab", background=[("selected", CARD), ("active", "#4a4a46")],
-              foreground=[("selected", FG)], lightcolor=[("selected", CARD)])
+        s.map("TNotebook.Tab", background=[("selected", OZON_BLUE), ("active", "#4a4a46")],
+              foreground=[("selected", ON_ACCENT)], lightcolor=[("selected", OZON_BLUE)],
+              font=[("selected", (FONT, 9, "bold"))])
 
     def _set_icon(self):
         """Ozon favicon for the title bar, taskbar and every Toplevel (e.g. the

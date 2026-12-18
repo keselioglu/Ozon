@@ -1482,6 +1482,16 @@ tkinter window with five tabs (the fifth, **Price Management**, is described bel
   M&S and H&M product with its last stock check; see "Product list
   (`product_register.py`) and Products tab".
 
+**Look** (task #431, owner "more colour and stronger headings"; styling only, Tk/ttk): the palette next to
+`BG` / `CARD` / `FG` / `STATUS` in `planner_ui.pyw` adds `OZON_BLUE` (#005bff, backgrounds with white
+`ON_ACCENT` text: Treeview headings, the selected notebook tab, accent buttons), `ACCENT` (#4c8bf5, text on the
+dark background), `ACCENT_SOFT` (card title strips) and `BRAND_COLORS` (M&S green, H&M red, Other purple: brand
+names in the Overview Brands / lowest-margin rows, the Products tab rows and summary, the stock cards' title bars).
+Tab titles go through `_WidgetHelpers.tab_title` (16pt bold accent + a 2 px underline bar), card / section titles
+through `_WidgetHelpers.card_title` (bold on an `ACCENT_SOFT` strip with a 3 px left bar; the label stays the
+card's first child). KPI values: `kpi_value_color` (accent for totals, STATUS for up-to-date shares >= 90% / 70%).
+Tests: `tests/test_app_palette.py` (contrast >= 4.5:1).
+
 The app is read-only toward Ozon: only `/v4/product/info/limit`, plus the
 read-only `catalog_status.py` / `category_inventory.py` snapshots and
 `overview_refresh.py` (Overview Refresh), and the upload only runs as
