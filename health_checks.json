@@ -310,6 +310,13 @@
    "timeout_s": 120
   },
   {
+   "id": "size-charts",
+   "name": "Size charts (Size Charts tab) are drawn and in Russian",
+   "why": "Owner 2026-12-18: one Russian size chart JPEG per brand x gender x category with live offers, shown in the app's Size Charts tab next to its Turkish -> Russian texts, to be added to the live Ozon products as a photo after the owner's go. Fails when size_guides/size_guides.json is missing or empty, a chart's JPEG is missing or not 1200x1600, a text has no proper Russian (empty, Turkish letters, no Cyrillic), the build could not translate a text or found a category without a chart, or the tab's helpers fail.",
+   "run": "python size_guides.py --check",
+   "timeout_s": 120
+  },
+  {
    "id": "products-list",
    "name": "Products list (Products tab) is fresh and complete",
    "why": "The owner's Products tab and later daily jobs work from this one list (task #400, 2026-12-14): every live M&S product page and H&M colour article with its last stock check. Fails when product_register.json is missing, corrupt or older than 26 h, when a brand with live offers has no rows or its row count is more than 10% off its live products, or when the tab's helpers fail.",

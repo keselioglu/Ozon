@@ -2244,7 +2244,8 @@ TAB_PRIORITIZATION = "New Product Adding"
 TAB_NEW_PRODUCT_ADDING = TAB_PRIORITIZATION
 TAB_PRODUCTS = "Products"  # task #400
 TAB_PRICE_MANAGEMENT = "Price Management"  # owner 2026-12-15
-TAB_NAMES = (TAB_OVERVIEW, TAB_DAILY, TAB_PRIORITIZATION, TAB_PRODUCTS, TAB_PRICE_MANAGEMENT)
+TAB_SIZE_CHARTS = "Size Charts"  # owner 2026-12-18
+TAB_NAMES = (TAB_OVERVIEW, TAB_DAILY, TAB_PRIORITIZATION, TAB_PRODUCTS, TAB_PRICE_MANAGEMENT, TAB_SIZE_CHARTS)
 DEFAULT_TAB = TAB_PRIORITIZATION  # New Product Adding opens first
 DAILY_REFRESH_MS = 60_000  # Daily tasks auto-refresh interval
 DAILY_FIRST_REFRESH_MS = 100
@@ -5409,6 +5410,297 @@ class PriceManagementTab(_WidgetHelpers):
 
 
 register_tab(TAB_PRICE_MANAGEMENT, PriceManagementTab)
+
+
+# --- Size Charts (owner 2026-12-18) ------------------------------------------------
+# "i want this size chart as jpeg for every category for ms and hm seperately ... make it russian. first put
+# them in UI w translations next to photo and i will give go to add to products". size_guides.py builds the
+# JPEGs and size_guides/size_guides.json; this tab only shows them. Nothing here talks to Ozon.
+
+SIZE_CHART_COLUMNS = (("brand", "Brand", 46), ("gender", "Gender", 60), ("category", "Category", 112),
+                      ("offers", "Live offers", 72), ("status", "Status", 74))
+SIZE_CHART_GENDERS = {"women": "Women", "men": "Men"}
+SIZE_CHART_STATUS = {"awaiting_go": "waiting", "approved": "approved", "pushed": "on Ozon"}
+SIZE_CHART_NOTE = ("Nothing has been sent to Ozon. These charts wait for your go: then each one is added as the "
+                   "last photo of the live products of its brand, gender and category.")
+SIZE_CHART_FOOTNOTE = ("Built by python size_guides.py (reads Ozon and H&M's size guide read-only, M&S from "
+                       "marksandspencer.com.tr/size-chart). Reload reads the saved charts again. Double-click the "
+                       "photo to open the full JPEG.")
+SIZE_CHART_IMAGE = (1200, 1600)
+
+
+def size_chart_rows(manifest):
+    """Manifest -> table rows, M&S then H&M, women then men, by category. Pure, never raises."""
+    try:
+        charts = (manifest or {}).get("charts") or {}
+        rows = []
+        for key, e in charts.items():
+            if not isinstance(e, dict):
+                continue
+            rows.append({"key": key, "brand": e.get("brand") or "", "gender": SIZE_CHART_GENDERS.get(
+                e.get("gender"), e.get("gender") or ""), "category": e.get("category") or "",
+                "offers": f"{int(e.get('live_offers') or 0):,}",
+                "status": SIZE_CHART_STATUS.get(e.get("status"), e.get("status") or "")})
+        order = {"M&S": 0, "H&M": 1}
+        rows.sort(key=lambda r: (order.get(r["brand"], 2), r["gender"] != "Women", r["category"]))
+        return rows
+    except Exception:
+        return []
+
+
+def size_chart_summary(manifest):
+    """-> (summary line, problem line or ""). Pure, never raises."""
+    try:
+        charts = [e for e in ((manifest or {}).get("charts") or {}).values() if isinstance(e, dict)]
+        if not charts:
+            return "No size charts yet: run python size_guides.py.", ""
+        from collections import Counter
+        by = Counter(e.get("brand") for e in charts)
+        offers = sum(int(e.get("live_offers") or 0) for e in charts)
+        waiting = sum(1 for e in charts if e.get("status") == "awaiting_go")
+        built = (manifest.get("built_at") or "")[:16].replace("T", " ")
+        line = (f"{len(charts)} charts (M&S {by.get('M&S', 0)}, H&M {by.get('H&M', 0)}) for {offers:,} live offers"
+                f" · {waiting} awaiting your go · built {built or '?'}")
+        problems = manifest.get("problems") or []
+        missing = manifest.get("untranslated") or []
+        extra = []
+        if problems:
+            extra.append(f"{len(problems)} problem(s): " + "; ".join(str(p) for p in problems[:3])
+                         + (" …" if len(problems) > 3 else ""))
+        if missing:
+            extra.append(f"{len(missing)} text(s) without a Russian translation (their charts not drawn)")
+        return line, " · ".join(extra)
+    except Exception as e:
+        return f"Size charts could not be read: {e}", ""
+
+
+def size_chart_pairs(entry):
+    """The Turkish -> Russian pairs shown next to the photo, the title first. Pure, never raises."""
+    try:
+        pairs = []
+        if entry.get("headline_tr") or entry.get("title_ru"):
+            pairs.append((entry.get("headline_tr") or "(category)", entry.get("title_ru") or ""))
+        for p in entry.get("translations") or []:
+            if isinstance(p, (list, tuple)) and len(p) == 2:
+                pairs.append((str(p[0]), str(p[1])))
+        return pairs
+    except Exception:
+        return []
+
+
+def size_chart_fit(box_w, box_h, img=SIZE_CHART_IMAGE):
+    """The largest (w, h) of the image's shape inside the box, at least 60 x 80. Pure."""
+    iw, ih = img
+    s = min(max(box_w, 1) / iw, max(box_h, 1) / ih)
+    return max(60, int(iw * s)), max(80, int(ih * s))
+
+
+def size_chart_load():
+    """Worker thread: the manifest (local file only)."""
+    import size_guides
+    return size_guides.load_manifest(size_guides.MANIFEST), str(size_guides.OUT_DIR)
+
+
+class SizeChartsTab(_WidgetHelpers):
+    """Size Charts (owner 2026-12-18): every chart size_guides.py drew (one per brand x gender x category with live
+    offers), its JPEG and the Turkish -> Russian texts next to it. View only: Reload reads the manifest again on a
+    worker thread; nothing is sent to Ozon (that waits for the owner's go)."""
+
+    def __init__(self, app, parent):
+        self.app = app
+        self.tk, self.ttk = app.tk, app.ttk
+        self.dpi = app.dpi
+        self.busy = False
+        self.manifest = None
+        self.out_dir = None
+        self.current = None
+        self._photo = None
+        self._resize_after = None
+        tk, ttk = self.tk, self.ttk
+
+        outer = tk.Frame(parent, bg=BG)
+        outer.pack(fill="both", expand=True)
+        head = tk.Frame(outer, bg=BG)
+        head.pack(fill="x")
+        self.tab_title(head, TAB_SIZE_CHARTS)
+        self.reload_btn = self.button(head, "Reload", self.reload)
+        self.reload_btn.pack(side="right")
+        self.summary = self.label(outer, "loading the size charts…", 10, FG, wraplength=self.px(1100))
+        self.summary.pack(anchor="w", pady=(8, 0))
+        self.problems = self.label(outer, "", 9, STATUS["warning"], wraplength=self.px(1100))
+        note = self.label(outer, SIZE_CHART_NOTE, 10, STATUS["warning"], bold=True, wraplength=self.px(1100))
+        note.pack(anchor="w", pady=(4, 0))
+
+        body = tk.Frame(outer, bg=BG)
+        body.pack(fill="both", expand=True, pady=(8, 0))
+        body.columnconfigure(1, weight=3)
+        body.columnconfigure(2, weight=2)
+        body.rowconfigure(0, weight=1)
+
+        left = tk.Frame(body, bg=BG)
+        left.grid(row=0, column=0, sticky="nsw")
+        self.tree = ttk.Treeview(left, columns=[c[0] for c in SIZE_CHART_COLUMNS], show="headings",
+                                 selectmode="browse")
+        for key, heading, width in SIZE_CHART_COLUMNS:
+            self.tree.heading(key, text=heading)
+            self.tree.column(key, width=self.px(width), anchor="e" if key == "offers" else "w", stretch=False)
+        brand_tags(self.tree)
+        ysb = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=ysb.set)
+        ysb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="y", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._show_selected())
+
+        self.img_box = tk.Frame(body, bg=CARD)
+        self.img_box.grid(row=0, column=1, sticky="nsew", padx=(10, 10))
+        self.img_label = tk.Label(self.img_box, bg=CARD, fg=MUTED, text="", font=(FONT, 10), cursor="hand2")
+        self.img_label.pack(fill="both", expand=True)
+        self.img_label.bind("<Double-1>", lambda e: self._open_image())
+        self.img_box.bind("<Configure>", lambda e: self._resized())
+        self.file_label = self.label(self.img_box, "", 8, MUTED)
+        self.file_label.pack(anchor="w", padx=6, pady=(0, 4))
+
+        right = tk.Frame(body, bg=CARD, padx=10, pady=8)
+        right.grid(row=0, column=2, sticky="nsew")
+        self.card_title(right, "Turkish → Russian (every text on the photo)")
+        text_box = tk.Frame(right, bg=CARD)
+        text_box.pack(fill="both", expand=True)
+        self.text = tk.Text(text_box, bg=CARD, fg=FG, relief="flat", wrap="word", font=(FONT, 10), width=30,
+                            height=10, padx=4, pady=4, highlightthickness=0, cursor="arrow")
+        tsb = ttk.Scrollbar(text_box, orient="vertical", command=self.text.yview)
+        self.text.configure(yscrollcommand=tsb.set)
+        tsb.pack(side="right", fill="y")
+        self.text.pack(side="left", fill="both", expand=True)
+        self.text.tag_configure("tr", foreground=MUTED, font=(FONT, 9))
+        self.text.tag_configure("ru", foreground=FG, font=(FONT, 10, "bold"))
+        self.text.tag_configure("meta", foreground=ACCENT, font=(FONT, 9))
+        self.text.configure(state="disabled")
+
+        self.msg = self.label(outer, "", 9, MUTED, wraplength=self.px(1100))
+        self.msg.pack(anchor="w", pady=(6, 0))
+        foot = self.label(outer, SIZE_CHART_FOOTNOTE, 8, MUTED, wraplength=self.px(1100))
+        foot.pack(anchor="w", pady=(2, 0))
+        wrapped = (self.summary, self.problems, note, self.msg, foot)
+        outer.bind("<Configure>", lambda e: [w.configure(wraplength=max(200, e.width - 20)) for w in wrapped])
+        self.app.root.after(100, self.reload)
+
+    # ---------- data (worker thread -> app.post -> UI thread) ----------
+    def reload(self):
+        if self.busy:
+            return
+        self.busy = True
+        self.reload_btn.configure(state="disabled")
+
+        def work():  # worker thread: no Tk calls here
+            try:
+                manifest, out_dir = size_chart_load()
+                self.app.post(self._loaded, manifest, out_dir, None)
+            except Exception as e:
+                self.app.post(self._loaded, None, None, f"{type(e).__name__}: {e}")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _loaded(self, manifest, out_dir, error):
+        try:
+            self.manifest, self.out_dir = manifest, out_dir
+            if error:
+                self.msg.configure(text=f"Size charts not read: {error}", fg=STATUS["critical"])
+            line, extra = size_chart_summary(manifest)
+            self.summary.configure(text=line)
+            self.problems.configure(text=extra)
+            if extra:
+                self.problems.pack(anchor="w", after=self.summary)
+            else:
+                self.problems.pack_forget()
+            keep = self.current
+            self.tree.delete(*self.tree.get_children())
+            first = None
+            for r in size_chart_rows(manifest):
+                iid = self.tree.insert("", "end", iid=r["key"],
+                                       values=tuple(r[k] for k, _h, _w in SIZE_CHART_COLUMNS),
+                                       tags=brand_tag(r["brand"]))
+                first = first or iid
+            pick = keep if keep and self.tree.exists(keep) else first
+            if pick:
+                self.tree.selection_set(pick)
+                self.tree.see(pick)
+            else:
+                self._show(None)
+        except Exception as e:
+            print(f"Size charts render failed: {e}")
+        finally:
+            self.busy = False
+            self.reload_btn.configure(state="normal")
+
+    # ---------- drawing (UI thread only) ----------
+    def _entry(self, key):
+        return ((self.manifest or {}).get("charts") or {}).get(key) if key else None
+
+    def _show_selected(self):
+        sel = self.tree.selection()
+        self._show(sel[0] if sel else None)
+
+    def _image_path(self, entry):
+        if not entry or not self.out_dir or not entry.get("file"):
+            return None
+        return Path(self.out_dir) / entry["file"]
+
+    def _show(self, key):
+        self.current = key
+        entry = self._entry(key)
+        self._draw_image()
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        if entry:
+            self.text.insert("end", f"{entry.get('brand')} · {SIZE_CHART_GENDERS.get(entry.get('gender'), '')} · "
+                                    f"{entry.get('category')} · {int(entry.get('live_offers') or 0):,} live offers\n",
+                             "meta")
+            if entry.get("source"):
+                self.text.insert("end", f"source: {entry['source']}\n", "meta")
+            self.text.insert("end", "\n")
+            for tr, ru in size_chart_pairs(entry):
+                self.text.insert("end", tr + "\n", "tr")
+                self.text.insert("end", ru + "\n\n", "ru")
+        self.text.configure(state="disabled")
+
+    def _resized(self):
+        if self._resize_after is not None:
+            try:
+                self.app.root.after_cancel(self._resize_after)
+            except Exception:
+                pass
+        self._resize_after = self.app.root.after(150, self._draw_image)
+
+    def _draw_image(self):
+        self._resize_after = None
+        path = self._image_path(self._entry(self.current))
+        if not path or not path.is_file():
+            self._photo = None
+            self.img_label.configure(image="", text="no image" if self.current else "")
+            self.file_label.configure(text="")
+            return
+        try:
+            from PIL import Image, ImageTk
+            w = self.img_box.winfo_width() - 8
+            h = self.img_box.winfo_height() - self.file_label.winfo_reqheight() - 12
+            with Image.open(path) as im:
+                size = size_chart_fit(w, h, im.size)
+                self._photo = ImageTk.PhotoImage(im.convert("RGB").resize(size, Image.LANCZOS))
+            self.img_label.configure(image=self._photo, text="")
+            self.file_label.configure(text=f"{path.name} · double-click to open the full size")
+        except Exception as e:
+            self._photo = None
+            self.img_label.configure(image="", text=f"image not shown: {e}")
+
+    def _open_image(self):
+        path = self._image_path(self._entry(self.current))
+        if path and path.is_file():
+            try:
+                os.startfile(str(path))
+            except Exception as e:
+                print(f"could not open {path}: {e}")
+
+
+register_tab(TAB_SIZE_CHARTS, SizeChartsTab)
 
 
 class OzonSalesApp(_WidgetHelpers):

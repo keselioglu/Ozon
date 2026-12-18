@@ -888,6 +888,50 @@ before / set 8292 is in gitignored `review_merge_log.jsonl` (undo: re-import `be
 - Tests: `tests/test_keep_zero_stock.py`, plus one in `tests/test_hm_rolling_stock.py`; conftest points
   `keep_zero_stock.FILE` at a tmp file.
 
+## Size charts in Russian (`size_guides.py`, owner 2026-12-18)
+
+Owner: "i want this size chart as jpeg for every category for ms and hm seperately. after we will add these to live
+ozon products as product photo. so make it russian. first put them in UI w translations next to photo and i will give
+go to add to products". **Built and shown only: nothing has been sent to Ozon.** Adding them waits for the owner's go.
+- **Run**: `python size_guides.py [--brand M&S|H&M] [--no-hm-read] [--force-hm]` (manual, no scheduled task). It
+  reads Ozon (read-only: `/v3/product/list` ids, then `/v4/product/info/attributes` by product_id; with only a
+  visibility filter that call answered 404), groups every live offer by brand (`daily_plan.brand_for_offer_id`),
+  gender (attribute 9163) and Ozon type label (`daily_plan.CATEGORY_LABELS`, plus 970948371 = Shapewear; Bathrobe
+  left out): 2026-12-18 26,490 offers in 74 groups -> 74 charts (M&S 41, H&M 33).
+- **M&S**: https://www.marksandspencer.com.tr/size-chart (one page, 176 tables, cloudscraper). `MS_CHARTS` (15
+  charts: w_tops, w_jackets, w_trousers, w_bottoms, w_dress, w_nightwear, w_knickers, w_socks, m_tops, m_shirts,
+  m_trousers, m_bottoms, m_underwear, m_nightwear, m_socks) find their table by its heading (`find_table`: prefix,
+  `exact`, `nth`, `first_cell` caption); `MS_CHART_FOR[gender][label]` picks the chart. M&S's own slips are left out
+  (the jeans table's second "10", the "BASEN" label on pajama-top waist values).
+- **H&M**: H&M's size guide service, the one the product page's "Beden kılavuzu" opens:
+  `/pxa/v1/tr_tr/hm/sizeguide/<10-digit article>` (JSON: headline, `introComponentItems` steps, `sizeGuideOne..`
+  tables with labels, `imgSrc` drawing), read by an in-page fetch in the hidden H&M Chrome (`hm_site.HMBrowser`,
+  one browser, `renew_session` every 20 reads, 2.5 s apart, stop at a 403/429, the cache saved after every read;
+  a first run that opened a new Chrome per 20 reads hung when the 4th Chrome never opened its port). 2-3 live
+  articles per category (`hm_samples`); cached 30 days in `size_guides/hm_guides.json`; not read 00:05-05:00 (the
+  new products job's slow H&M read) unless `--force-hm`. `hm_chart` keeps only the **Normal** table (maternity
+  "Hamile", petite "Minyon" and long "Uzun" left out: we sell regular sizes), turns it so sizes go down the rows,
+  drops "Bel:" prefixes and the maternity remark, makes untitled steps notes. `pick_guide`: letter sizes (they carry
+  the EUR sizes) before numeric, the regular line before Divided ("slender..."), then the most shared. H&M socks use
+  H&M's footwear guide. The drawings go to `size_guides/hm_drawings/`; a maternity drawing shows only its left
+  (regular) figure (`drawing_crop` 0.5).
+- **Russian**: `size_guide_ru.TRANSLATIONS`, written by hand (no machine translation, no Claude call). A text
+  without one is listed (`untranslated: ...`) and its chart is not drawn. Values use the Russian decimal comma.
+- **Image** `size_guide_image.render`: JPEG 1200 x 1600 (3:4), brand line, "ТАБЛИЦА РАЗМЕРОВ", "Женщины · Брюки",
+  "Мерки тела в сантиметрах", "КАК ИЗМЕРИТЬ" (drawing + numbered steps), the table, grey notes; the whole page
+  shrinks (to 0.5 at most) until it fits.
+- **Files** (gitignored `size_guides/`): `<brand>_<gender>_<label>.jpg` and `size_guides.json` `{version, built_at,
+  charts {key: {key, brand, gender, category, title_ru, headline_tr, source, live_offers, translations [[tr, ru]],
+  status, built_at, file, articles, drawing}}, problems, notes, untranslated}`. Status `awaiting_go`; a later
+  status (`approved`, `pushed`) and `approved_at` / `pushed_at` are kept on a rebuild.
+- **App**: tab **Size Charts** (last, `SizeChartsTab`): the list (brand, gender, category, live offers, status),
+  the selected chart's photo (double-click opens the JPEG) and every Turkish -> Russian text next to it, the line
+  "Nothing has been sent to Ozon ...". View only: Reload reads the manifest on a worker thread.
+- **After the go** (not built): Ozon takes image URLs only, so the JPEGs need a public host Ozon can download from
+  in Russia: the Yandex `MEDIA_S3_*` keys (`r2_storage.py`; r2.dev is blocked there). Ozon allows 15 images a
+  product (6 live offers already have 15).
+- Check `size-charts`. Tests: `tests/test_size_guides.py`.
+
 ## Claude model and AI spend (owner 2026-12-16)
 
 Owner: "translation w anthropic api is very expensive" -> test, then "switch both to haiku low effort and add a
@@ -1074,6 +1118,12 @@ What the Ozon checks cover:
   retired, H&M stock is checked every 30 min by OzonSales_HMRollingStock (checks job-hm-rolling,
   hm-rolling-stock)") from the merge on: from then until go-live a blocked 02:00 run is neither restarted
   nor reported (one day at most; prices still run on H&M costs up to 84 h old).
+- `size-charts` (owner 2026-12-18, not pre_merge: it reads the built charts): `python size_guides.py --check`
+  (read-only: the manifest, the JPEGs and the app's helpers; no Ozon / M&S / H&M call). Fails when
+  `size_guides/size_guides.json` is missing or has no chart, a chart's JPEG is missing or not a 1200 x 1600 JPEG, a
+  chart has no Russian title, a Turkish -> Russian pair's Russian is empty, has Turkish letters or no Cyrillic (sizes
+  and numbers excepted), an unknown status, the build's `problems` (a category without a chart) or `untranslated`
+  are not empty, or the Size Charts tab's helpers fail. Ends `Size charts OK` or `Size charts: N problem(s)`.
 - `products-list` (task #400, not pre_merge: it reads live data): `health_products_check.py` (stdlib,
   read-only, no Ozon, M&S or H&M call, no writes; `--register PATH`, `--live-ids PATH`). Fails when
   `product_register.json` is missing or corrupt or its `built_at` is older than 26 h (or unreadable); when
@@ -1280,7 +1330,7 @@ task.
 
 **Ozon Sales app** (`planner_ui.pyw`, Desktop shortcut "Ozon Sales" via
 `install_desktop_shortcut.py`, see "Launching the app" below): a tabbed
-tkinter window with five tabs (the fifth, **Price Management**, is described below; the fourth, **Products**, is described in "Product list
+tkinter window with six tabs (the sixth, **Size Charts**, is described in "Size charts in Russian"; the fifth, **Price Management**, is described below; the fourth, **Products**, is described in "Product list
 (`product_register.py`) and Products tab" below):
 
 - **Overview**: account snapshot from `account_snapshot.json`. The 4am

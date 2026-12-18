@@ -128,3 +128,6 @@ hm_sale_status.json
 keep_zero_stock.json
 keep_zero_stock.json.tmp
 review_merge_log.jsonl
+
+# Size charts (owner 2026-12-18): size_guides.py output (JPEGs, manifest, H&M guide cache, drawings)
+size_guides/

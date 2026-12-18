@@ -67,7 +67,7 @@ def test_products_tab_is_registered_after_new_product_adding():
     assert ui.TAB_PRODUCTS == "Products"
     assert "Products" in ui.TAB_NAMES
     assert ui.TAB_NAMES == ("Overview", "Daily tasks", "New Product Adding", "Products",
-                           "Price Management")
+                           "Price Management", "Size Charts")
     assert list(ui.TAB_BUILDERS) == list(ui.TAB_NAMES)
     assert ui.TAB_BUILDERS["Products"] is ui.ProductsTab
     assert ui.DEFAULT_TAB == "New Product Adding"
