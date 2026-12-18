@@ -95,7 +95,7 @@ GARBAGE = (None, [], "x", 5, {"campaigns": [1], "sales": "x", "metrics_built_at"
 def test_kpi_cards_keys_and_titles():
     cards = ui.kpi_cards(_snapshot())
     assert [c["key"] for c in cards] == ["offers", "for_sale", "stock_up_to_date", "price_up_to_date"]
-    assert [c["title"] for c in cards] == ["Total SKUs", "For sale", "Stock up to date (24h)",
+    assert [c["title"] for c in cards] == ["Total SKUs", "For sale", "Stock up to date (72h)",
                                            "Price up to date (24h)"]
 
 

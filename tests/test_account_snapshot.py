@@ -165,6 +165,7 @@ def test_up_to_date_counts():
     assert s["up_to_date"]["runs"]["price_ms"] == {"finished_at": _ago(hours=3), "ok": 100}
     assert s["up_to_date"]["runs"]["price_hm"] is None
     assert s["up_to_date"]["hours"] == snap_mod.UP_TO_DATE_HOURS == 24
+    assert s["up_to_date"]["stock_hours"] == snap_mod.STOCK_UP_TO_DATE_HOURS == 72
     assert s["up_to_date"]["runs"]["stock_ms"] == {"finished_at": _ago(hours=5), "ok": 4}
     assert s["up_to_date"]["runs"]["stock_hm"]["fresh"] is True
 
@@ -173,13 +174,22 @@ def test_up_to_date_counts():
                                          (timedelta(hours=24), True),
                                          (timedelta(hours=24, minutes=1), False)])
 def test_24h_cutoff(age, counted):
+    """Price keeps the 24h window."""
+    when = (NOW - age).isoformat(timespec="seconds")
+    s = _build(price_history=[{"finished_at": when, "pushed_ok": 2}])
+    assert s["brands"]["M&S"]["price_up_to_date"] == (2 if counted else 0)
+
+
+@pytest.mark.parametrize("age,counted", [(timedelta(hours=71, minutes=59), True),
+                                         (timedelta(hours=72), True),
+                                         (timedelta(hours=72, minutes=1), False)])
+def test_stock_72h_cutoff(age, counted):
+    """Stock uses the 72h window (owner 2026-12-18): one full H&M rolling cycle."""
     when = (NOW - age).isoformat(timespec="seconds")
     s = _build(stock_history=[{"finished_at": when, "products_pushed_ok": 3}],
-               price_history=[{"finished_at": when, "pushed_ok": 2}],
                hm_last_run={"date": when, "decisions": {"HM-0821677001": {"stock": 0}}})
     b = s["brands"]
     assert b["M&S"]["stock_up_to_date"] == (3 if counted else 0)
-    assert b["M&S"]["price_up_to_date"] == (2 if counted else 0)
     assert b["H&M"]["stock_up_to_date"] == (1 if counted else 0)
 
 
@@ -762,7 +772,7 @@ def test_hm_stock_pushed_or_key_missing_keeps_the_count(extra, pushed):
 
 
 def test_hm_stock_stale_still_zero_and_not_pushed_wins_over_unknown_live_ids():
-    s = _build(hm_last_run=dict(_hm_run(pushed=True), date=_ago(hours=30)))
+    s = _build(hm_last_run=dict(_hm_run(pushed=True), date=_ago(hours=73)))
     assert s["brands"]["H&M"]["stock_up_to_date"] == 0
     assert "H&M" not in s["notes"]["stock_up_to_date"]
     s = _build(hm_last_run=dict(_hm_run(pushed=False), date=_ago(hours=30)))
@@ -789,15 +799,15 @@ def test_hm_stock_not_pushed_reaches_the_overview_check_and_kpi_note():
 
 # --- task #401: the rolling job's decisions carry their own "at" -------------------------------------------
 
-def test_hm_stock_up_to_date_counts_only_decisions_from_the_last_24h():
+def test_hm_stock_up_to_date_counts_only_decisions_from_the_last_72h():
     hm = {"date": _ago(minutes=20), "apply": True, "pushed": True, "job": "hm_rolling",
-          "decisions": {"HM-0821677001": {"stock": 2, "why": "in_stock", "at": _ago(hours=23),
+          "decisions": {"HM-0821677001": {"stock": 2, "why": "in_stock", "at": _ago(hours=71),
                                           "via": "category_page"}}}
     s = _build(hm_last_run=hm)
     assert s["brands"]["H&M"]["stock_up_to_date"] == 1
-    old = dict(hm, decisions={"HM-0821677001": {"stock": 2, "why": "in_stock", "at": _ago(hours=30)}})
+    old = dict(hm, decisions={"HM-0821677001": {"stock": 2, "why": "in_stock", "at": _ago(hours=73)}})
     s = _build(hm_last_run=old)
-    assert s["brands"]["H&M"]["stock_up_to_date"] == 0             # checked 30 h ago: not in the 24 h
+    assert s["brands"]["H&M"]["stock_up_to_date"] == 0             # checked 73 h ago: not in the 72 h
     assert s["up_to_date"]["runs"]["stock_hm"]["fresh"] is True    # the file itself is fresh
     # a file without "at" (the 02:00 job) keeps the old rule: every decision of a fresh file counts
     assert _build()["brands"]["H&M"]["stock_up_to_date"] == 1

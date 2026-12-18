@@ -3,7 +3,7 @@ Ozon Sales -- tabbed desktop app (one ttk.Notebook window).
 
 Tabs, in order:
   * Overview -- account status from account_snapshot.json (version 2):
-    KPI cards (Total SKUs / For sale / Stock up to date (24h) / Price up to
+    KPI cards (Total SKUs / For sale / Stock up to date (72h) / Price up to
     date (24h), each with the M&S / H&M / Other split and its share of total
     SKUs), Brands (SKUs / for sale + Total), Warehouses (live SKUs and
     avg / min / max live price in USD), a 'Lowest margin (cost / live price)'
@@ -1485,7 +1485,7 @@ SALES_CAPTION_PREFIX = "updated on Refresh · "  # no 10:00 report any more (ret
 WAREHOUSE_FIXED = ("Small items", "Regular", "Unassigned")
 WAREHOUSE_UNKNOWN_NOTE = "Unknown: no live offer_id list"
 KPI_SPEC = (("offers", "Total SKUs"), ("for_sale", "For sale"),
-            ("stock_up_to_date", "Stock up to date (24h)"),
+            ("stock_up_to_date", "Stock up to date (72h)"),
             ("price_up_to_date", "Price up to date (24h)"))
 CAMPAIGNS_TITLE = "Campaigns"
 SALES_TITLE = "Sales last 34 hours"

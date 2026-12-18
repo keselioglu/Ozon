@@ -1124,9 +1124,11 @@ policy can still restart.
     `catalog_live_prices.json` (each live SKU's Ozon `price.price`),
     `warehouse_assignments.json`, `overview_metrics.json`,
     `stock_update_history.jsonl`, `price_update_history.jsonl` and
-    `hm_stock_last_run.json`. **24h up-to-date rule** (`UP_TO_DATE_HOURS`):
+    `hm_stock_last_run.json`. **24h up-to-date rule** (`UP_TO_DATE_HOURS`)
+    for price; **stock uses 72h** (`STOCK_UP_TO_DATE_HOURS`, owner
+    2026-12-18, `up_to_date.stock_hours`, card "Stock up to date (72h)"):
     M&S stock = the newest `stock_update_history.jsonl` run that finished in
-    the last 24h → min(`products_pushed_ok`, M&S live); M&S price = the same
+    the last 72h → min(`products_pushed_ok`, M&S live); M&S price = the same
     with `price_update_history.jsonl`, using the line's
     `by_brand["M&S"]["pushed_ok"]` when it has `by_brand` (newer lines'
     top-level `pushed_ok` is the all-brand total) and the top-level
@@ -1137,7 +1139,7 @@ policy can still restart.
     note `notes.price_up_to_date["H&M"]` = "prices not pushed in the last
     24h". `up_to_date.runs` has `price_ms` and `price_hm`. H&M stock = live
     H&M offer_ids with a numeric `stock` in `hm_stock_last_run.json` if its
-    `date` is within 24h (capped at H&M offers), only when the run pushed
+    `date` is within 72h (capped at H&M offers), only when the run pushed
     (task #329): `refresh_hm_stock.py` writes the file before its ABORT /
     dry-run return with the additive keys `apply` and `pushed` false, and
     again with `pushed` true once the `--apply` push step has run
@@ -1150,9 +1152,9 @@ policy can still restart.
     `refresh_hm_stock.py` dry run makes the Overview show H&M stock 0 until
     the next 02:00 run. Task #401: the H&M rolling job merges its decisions
     into that file, each with its own `at`; when any decision carries `at`,
-    only decisions whose `at` is within the 24h count, so after go-live H&M
-    "stock up to date (24h)" is the products checked in the last 24 h (about
-    a third or more, every product within 72 h), not all. **Offers from the fresher
+    only decisions whose `at` is within the 72h count, so H&M
+    "stock up to date (72h)" is the products checked in one full rolling
+    cycle (every product within 72 h). **Offers from the fresher
     list** (task #230): when `catalog_live_offer_ids.json`'s `built` is
     strictly newer than `catalog_status.json`'s (both must parse; the 10:00
     `catalog_status.py` is retired, the list is refreshed daily by
@@ -1224,7 +1226,7 @@ tkinter window with five tabs (the fifth, **Price Management**, is described bel
   Overview data comes from `overview_refresh.py` (see below), run by the
   Refresh button and automatically on open when the data is older than 26h.
   KPI cards
-  (Total SKUs, For sale, Stock / Price up to date (24h), each split
+  (Total SKUs, For sale, Stock up to date (72h) / Price up to date (24h), each split
   M&S / H&M / Other with its % of total SKUs), Brands (SKUs / for sale), Warehouses (live SKUs, avg/min/max
   live price in USD), a Campaigns card and a "Sales last 34 hours" card
   (from `overview_metrics.json`, copied in as

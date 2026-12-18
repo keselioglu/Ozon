@@ -62,10 +62,11 @@ always comes from catalog_status (no other source). catalog_status.py is no
 longer scheduled; the live list is refreshed daily by run_new_products.py and
 the app.
 
-"Up to date" = checked in the last UP_TO_DATE_HOURS (24) relative to `now`:
-  M&S stock: newest stock_update_history line whose finished_at is within 24h
+"Up to date" = checked in the last UP_TO_DATE_HOURS (24) relative to `now`;
+stock uses STOCK_UP_TO_DATE_HOURS (72) instead (owner 2026-12-18):
+  M&S stock: newest stock_update_history line whose finished_at is within 72h
              -> min(products_pushed_ok, M&S live).
-  H&M stock: hm_stock_last_run.json's date within 24h -> number of live H&M
+  H&M stock: hm_stock_last_run.json's date within 72h -> number of live H&M
              offer_ids with a numeric "stock" in its decisions, capped at
              H&M offers. Only when that run pushed: "pushed" false (ABORT
              or dry run) -> 0 with a note ("H&M stock not pushed in the
@@ -73,8 +74,8 @@ the app.
              Task #401: the H&M rolling job (every 30 min, each product at
              least once every 72 h) merges its decisions into the file, each
              with its own "at": when any decision carries "at", only decisions
-             whose "at" is within the 24h count (about a third or more of the
-             H&M offers instead of all); otherwise unchanged.
+             whose "at" is within the 72h count (one full rolling cycle, so
+             about all H&M offers); otherwise unchanged.
   M&S price: newest price_update_history line whose finished_at is within 24h
              and that has an M&S count -> min(count, M&S live). The count is
              by_brand["M&S"]["pushed_ok"] when the line has by_brand (a line
@@ -133,6 +134,9 @@ HM_LAST_RUN_FILE = "hm_stock_last_run.json"
 VERSION = 2
 BRANDS = ("M&S", "H&M", "Other")
 UP_TO_DATE_HOURS = 24
+# Stock uses a 72h window: the H&M rolling job checks every product once per 72h cycle,
+# so 24h only ever showed about a third of H&M (owner 2026-12-18).
+STOCK_UP_TO_DATE_HOURS = 72
 JSONL_TAIL_BYTES = 2_000_000
 NO_PRICE_RUN = "no price run"
 NO_STOCK_RUN = "no stock run"
@@ -480,7 +484,8 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
                                       "price_up_to_date")):
         if hist is None:
             continue  # source missing/corrupt: unknown
-        run = newest_run_in_window(hist, ok_key, now)
+        hours = STOCK_UP_TO_DATE_HOURS if field == "stock_up_to_date" else UP_TO_DATE_HOURS
+        run = newest_run_in_window(hist, ok_key, now, hours)
         runs[key] = run
         if run is None:
             brands["M&S"][field] = 0
@@ -490,7 +495,7 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
     hm_stock_not_pushed = False
     if hm is not None:
         when = hm.get("date")
-        fresh = is_up_to_date(when, now)
+        fresh = is_up_to_date(when, now, STOCK_UP_TO_DATE_HOURS)
         pushed = hm.get("pushed")
         pushed = pushed if isinstance(pushed, bool) else None  # older files have no key
         hm_stock_not_pushed = pushed is False  # aborted or dry run: its decisions never reached Ozon
@@ -501,12 +506,12 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
             n = 0
         elif live_by_brand is not None:
             n = 0
-            # task #401: the rolling job's decisions carry their own "at": count only the last 24h's
+            # task #401: the rolling job's decisions carry their own "at": count only the last STOCK_UP_TO_DATE_HOURS (72h)
             per_decision = any(isinstance(d, dict) and d.get("at") for d in decisions.values())
             for oid in live_by_brand["H&M"]:
                 d = decisions.get(oid)
                 if isinstance(d, dict) and _is_number(d.get("stock")):
-                    if per_decision and not is_up_to_date(d.get("at"), now):
+                    if per_decision and not is_up_to_date(d.get("at"), now, STOCK_UP_TO_DATE_HOURS):
                         continue
                     n += 1
         brands["H&M"]["stock_up_to_date"] = n
@@ -546,7 +551,8 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
 
     return {"version": VERSION, "built_at": built_at, "sources": out_sources,
             "brands": brands, "total": total,
-            "up_to_date": {"hours": UP_TO_DATE_HOURS, "runs": runs}, "notes": notes,
+            "up_to_date": {"hours": UP_TO_DATE_HOURS, "stock_hours": STOCK_UP_TO_DATE_HOURS,
+                           "runs": runs}, "notes": notes,
             "warehouses": warehouses, "offers_by_warehouse": by_wh,
             "campaigns": om.get("campaigns") if om is not None else None,
             "sales": om.get("sales") if om is not None else None,
