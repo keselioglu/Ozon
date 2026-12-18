@@ -110,6 +110,7 @@ hm_rolling_stock_*.log
 lookalike_verdicts.json
 lookalike_verdicts.json.tmp
 lookalike_merge_*.log
+new_products_stock_*.log
 # site_products.py (2026-12-15): the local product list, its H&M pages and the daily log
 site_products.json
 site_products_hm_pages.json

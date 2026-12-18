@@ -215,6 +215,28 @@
    "task": "OzonSales_DailyLookalikeMerge"
   },
   {
+   "id": "job-new-products-stock",
+   "name": "New products stock follow-up ran",
+   "why": "Owner 2026-12-18: the new products job's own stock push is refused while Ozon moderates the cards (500-1,100 rows a day), so without the 08:30 follow-up most of the day's new M&S offers sit at stock 0 and can't sell until 01:00.",
+   "kind": "scheduled_task",
+   "task": "OzonSales_NewProductsStock"
+  },
+  {
+   "id": "log-new-products-stock",
+   "name": "New products stock follow-up finished cleanly",
+   "why": "No Done line means the day's new M&S offers refused at upload never got their stock: they show sold out on Ozon all day.",
+   "kind": "log",
+   "glob": "new_products_stock_{date}.log",
+   "must_match": [
+    "Finished with exit code 0\\s*$",
+    "^Done\\. New products stock \\d{4}-\\d{2}-\\d{2}:"
+   ],
+   "must_not_match": [
+    "Traceback \\(most recent call last\\)"
+   ],
+   "task": "OzonSales_NewProductsStock"
+  },
+  {
    "id": "log-fix-errors",
    "name": "Product error fixer finished cleanly",
    "why": "No crash in the fixer, and its Done line carries the count of offers with Ozon errors that the Daily tasks card shows.",
