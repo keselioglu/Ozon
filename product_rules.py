@@ -45,6 +45,10 @@ BRANDS = ("M&S", "H&M")
 
 # Owner's defaults (2026-11-27): what the app shows when no rules were saved yet / the file is broken.
 DEFAULT_DAILY_OFFERS, DEFAULT_MIN_SALE_USD, DEFAULT_MAX_COST_TRY = 500, 15, 8000
+# Task #429 (owner 2026-12-18, "max price to usd"): the max is a SALE price in USD, on the same scale as the min
+# (cost x TRY_TO_USD, offline). The old 8000 TL cost max = $664 sale. max_cost_try is still written next to it
+# (max_sale_usd / TRY_TO_USD) so an older reader keeps working.
+DEFAULT_MAX_SALE_USD = round(DEFAULT_MAX_COST_TRY * TRY_TO_USD, 2)
 # Owner 2026-12-16 ("add a limit for HM 500 per day"): H&M blocks the job after about 100-140 product pages
 # read quickly, so the job reads H&M slowly and H&M gets at most this many of the day's offers; M&S gets the
 # rest. None (the app's field left empty) = no H&M limit.
@@ -54,7 +58,29 @@ HM_BRAND = "H&M"
 
 def default_rules():
     return {"version": 1, "daily_offers": DEFAULT_DAILY_OFFERS, "hm_daily_offers": DEFAULT_HM_DAILY_OFFERS,
-            "min_sale_usd": DEFAULT_MIN_SALE_USD, "max_cost_try": DEFAULT_MAX_COST_TRY, "priorities": {}}
+            "min_sale_usd": DEFAULT_MIN_SALE_USD, "max_sale_usd": DEFAULT_MAX_SALE_USD, "priorities": {}}
+
+
+def max_sale_from_cost(max_cost_try):
+    """An old max cost (TL) -> the same limit as a max sale price ($): round(cost x TRY_TO_USD, 2). A value that
+    isn't a number comes back unchanged (validate() then refuses it)."""
+    if isinstance(max_cost_try, bool) or not isinstance(max_cost_try, (int, float)):
+        return max_cost_try
+    return round(max_cost_try * TRY_TO_USD, 2)
+
+
+def max_cost_from_sale(max_sale_usd):
+    """max_sale_usd -> the max_cost_try still written for older readers: round(sale / TRY_TO_USD)."""
+    return int(round(float(max_sale_usd or 0) / TRY_TO_USD))
+
+
+def max_sale_limit(rules):
+    """The rules' max sale price in USD (0 = no limit): max_sale_usd, else an old in-memory max_cost_try."""
+    rules = rules or {}
+    if "max_sale_usd" in rules:
+        return rules.get("max_sale_usd") or 0
+    v = max_sale_from_cost(rules.get("max_cost_try") or 0)
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
 
 
 def hm_cap(rules):
@@ -139,14 +165,13 @@ def validate(rules):
     h = rules.get("hm_daily_offers")
     if h is not None and (not isinstance(h, int) or isinstance(h, bool) or not 0 <= h <= MAX_DAILY):
         errs.append(f"H&M max per day must be a whole number 0-{MAX_DAILY} (or empty = no limit)")
-    for k in ("min_sale_usd", "max_cost_try"):
-        v = rules.get(k)
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+    for k in ("min_sale_usd", "max_sale_usd"):
+        v = rules.get(k) if k in rules or k == "min_sale_usd" else max_sale_limit(rules)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v < 0:
             errs.append(f"{k} must be a number >= 0")
-    mn, mx = rules.get("min_sale_usd") or 0, rules.get("max_cost_try") or 0
-    if not errs and mn and mx and mx * TRY_TO_USD < mn:
-        errs.append(f"no product can pass: max cost {mx:g} TL = ${mx * TRY_TO_USD:.2f} sale, below the "
-                    f"min sale price ${mn:g}")
+    mn, mx = rules.get("min_sale_usd") or 0, max_sale_limit(rules)
+    if not errs and mn and mx and mx < mn:
+        errs.append(f"no product can pass: max sale price ${mx:g} is below the min sale price ${mn:g}")
     for k, lvl in (rules.get("priorities") or {}).items():
         if lvl not in LEVELS:
             errs.append(f"{k}: unknown priority {lvl!r}")
@@ -162,9 +187,11 @@ def load_rules(path=RULES_FILE):
     except (OSError, ValueError):
         return out
     if isinstance(data, dict):
-        for k in ("daily_offers", "hm_daily_offers", "min_sale_usd", "max_cost_try"):
+        for k in ("daily_offers", "hm_daily_offers", "min_sale_usd", "max_sale_usd"):
             if k in data:
                 out[k] = data[k]
+        if "max_sale_usd" not in data and "max_cost_try" in data:   # saved before task #429: TL cost max
+            out["max_sale_usd"] = max_sale_from_cost(data["max_cost_try"])
         if isinstance(data.get("priorities"), dict):
             out["priorities"] = {_migrate_key(k): OLD_LEVELS.get(v, v) for k, v in data["priorities"].items()
                                  if OLD_LEVELS.get(v, v) in LEVELS}
@@ -184,7 +211,8 @@ def save_rules(rules, path=RULES_FILE):
         return None, errs
     out = {"version": 1, "daily_offers": rules["daily_offers"],
            "hm_daily_offers": rules.get("hm_daily_offers", DEFAULT_HM_DAILY_OFFERS),
-           "min_sale_usd": rules["min_sale_usd"], "max_cost_try": rules["max_cost_try"],
+           "min_sale_usd": rules["min_sale_usd"], "max_sale_usd": max_sale_limit(rules),
+           "max_cost_try": max_cost_from_sale(max_sale_limit(rules)),   # for older readers
            "priorities": {k: v for k, v in sorted((rules.get("priorities") or {}).items()) if v != default_level(k)},
            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     d = os.path.dirname(os.path.abspath(path))
@@ -219,9 +247,9 @@ def price_block(cost_try, rules):
         return "no price"
     if cost != cost or cost <= 0:
         return "no price"
-    mx, mn = rules.get("max_cost_try") or 0, rules.get("min_sale_usd") or 0
-    if mx and cost > mx:
-        return "cost above max"
+    mx, mn = max_sale_limit(rules), rules.get("min_sale_usd") or 0
+    if mx and sale_usd(cost) > mx:
+        return "sale price above max"
     if mn and sale_usd(cost) < mn:
         return "sale price below min"
     return None

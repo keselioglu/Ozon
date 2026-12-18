@@ -301,8 +301,8 @@ def targets_for_today(today, test_products=None, test_offers=None, day_started=T
         for c in candidates:
             if not pr.price_block(c.get("cost_try"), rules):
                 cached.setdefault((c["brand"], c["label"]), []).append(c)
-        log(f"Rules: daily {rules['daily_offers']}, min sale ${rules['min_sale_usd']}, max cost "
-            f"{rules['max_cost_try']} TL, non-medium priorities {rules.get('priorities') or '-'}; "
+        log(f"Rules: daily {rules['daily_offers']}, min sale ${rules['min_sale_usd']}, max sale "
+            f"${pr.max_sale_limit(rules)}, non-medium priorities {rules.get('priorities') or '-'}; "
             f"cached plan {preview['total']} offers / {len(preview['products'])} products")
     else:
         plan = daily_plan.load_plan()

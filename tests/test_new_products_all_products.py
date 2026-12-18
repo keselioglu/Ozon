@@ -180,7 +180,7 @@ def test_plan_from_listing_urgent_first_never_none():
                  "url": "u"} for i in range(10)]
              + [{"brand": "H&M", "label": "Socks", "offers": 1, "cost_try": 900, "key": f"s{i}", "name": "x",
                  "url": "u"} for i in range(10)])
-    rules = dict(pr.default_rules(), daily_offers=40, min_sale_usd=0, max_cost_try=0,
+    rules = dict(pr.default_rules(), daily_offers=40, min_sale_usd=0, max_sale_usd=0,
                  priorities={"M&S/Pajama": "urgent", "H&M/Socks": "never"})
     day, plan = pr.plan_day_from_rules(rules, cands)
     # urgent pajama: all 20; dress and top share 20 (10 each -> two whole 4-size products = 8 each); the gap
@@ -306,7 +306,7 @@ def test_ms_candidates_reads_the_listing_products_urgent_first_and_stops_at_the_
     monkeypatch.setattr(up, "mappable_offer_count", lambda rows: sum(1 for r in rows if r["stock_count"] > 0))
     cached = {("M&S", "Dress"): [{"url": f"dress{i}", "name": "d"} for i in range(5)],
               ("M&S", "Pajama"): [{"url": f"paj{i}", "name": "p"} for i in range(5)]}
-    rules = dict(pr.default_rules(), min_sale_usd=0, max_cost_try=0, priorities={"M&S/Pajama": "urgent"})
+    rules = dict(pr.default_rules(), min_sale_usd=0, max_sale_usd=0, priorities={"M&S/Pajama": "urgent"})
     remaining = {"total": 4, "rules": rules, "cached": cached}
     report = {"ms_found": {}}
     want = {("M&S", "Dress"): 2, ("M&S", "Pajama"): 2}

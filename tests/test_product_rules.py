@@ -10,14 +10,14 @@ def cand(brand, label, n, cost, key=None):
 
 
 def rules(**kw):
-    r = dict(pr.default_rules(), daily_offers=0, min_sale_usd=0, max_cost_try=0)
+    r = dict(pr.default_rules(), daily_offers=0, min_sale_usd=0, max_sale_usd=0)
     r.update(kw)
     return r
 
 
 def test_owner_defaults_when_nothing_saved(tmp_path):
     r = pr.load_rules(str(tmp_path / "missing.json"))
-    assert (r["daily_offers"], r["min_sale_usd"], r["max_cost_try"]) == (500, 15, 8000)
+    assert (r["daily_offers"], r["min_sale_usd"], r["max_sale_usd"]) == (500, 15, 664.0)   # 8000 TL x 0.083
 
 
 def test_only_three_levels():
@@ -54,9 +54,10 @@ def test_old_levels_read_as_medium(tmp_path):
 
 
 def test_price_block():
-    r = rules(min_sale_usd=40, max_cost_try=1500)
+    r = rules(min_sale_usd=40, max_sale_usd=124.5)   # task #429: max is a sale price in USD
     assert pr.price_block(1000, r) is None            # $83
-    assert pr.price_block(2000, r) == "cost above max"
+    assert pr.price_block(1500, r) is None            # $124.50 = the max, still in
+    assert pr.price_block(2000, r) == "sale price above max"   # $166
     assert pr.price_block(400, r) == "sale price below min"   # $33.2
     assert pr.price_block(None, r) == "no price"
     assert pr.price_block(99999, rules()) is None     # 0 = no limits
@@ -90,21 +91,56 @@ def test_gap_from_whole_products_is_filled_by_other_categories():
 
 def test_price_limits_filter_plan_and_report_blocked():
     cands = [cand("M&S", "Dress", 2, 3000, "exp"), cand("M&S", "Dress", 2, 1000, "ok")]
-    p = pr.build_plan(rules(daily_offers=10, max_cost_try=2000), cands)
-    assert [x["key"] for x in p["products"]] == ["ok"] and p["blocked"] == {"cost above max": 1}
+    p = pr.build_plan(rules(daily_offers=10, max_sale_usd=166), cands)
+    assert [x["key"] for x in p["products"]] == ["ok"] and p["blocked"] == {"sale price above max": 1}
 
 
 def test_save_load_roundtrip_and_validation(tmp_path):
     path = str(tmp_path / "r.json")
     assert pr.load_rules(path) == pr.default_rules() and not pr.rules_exist(path)
-    saved, errs = pr.save_rules(rules(daily_offers=50, min_sale_usd=30, max_cost_try=2500,
+    saved, errs = pr.save_rules(rules(daily_offers=50, min_sale_usd=30, max_sale_usd=207.5,
                                       priorities={"M&S/Underwear": "urgent", "H&M/Dress": "medium"}), path)
     assert errs == [] and saved["priorities"] == {"M&S/Underwear": "urgent"}   # medium = default, not stored
     r = pr.load_rules(path)
     assert r["daily_offers"] == 50 and pr.priority_of(r, "H&M", "Dress") == "medium"
     assert pr.save_rules(rules(daily_offers=-1), path)[1]
     assert pr.save_rules(rules(priorities={"x/y": "super"}), path)[1]
-    assert pr.save_rules(rules(min_sale_usd=100, max_cost_try=1000), path)[1]   # 1000 TL = $83 < $100
+    assert pr.save_rules(rules(min_sale_usd=100, max_sale_usd=83), path)[1]   # max below min
+    assert pr.save_rules(rules(max_sale_usd=-1), path)[1]
+
+
+def test_old_max_cost_file_is_migrated_to_usd(tmp_path):
+    # task #429: a file saved before the USD max (only max_cost_try 8000 TL) -> max_sale_usd 664.0
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps({"version": 1, "daily_offers": 100, "min_sale_usd": 15, "max_cost_try": 8000,
+                                "priorities": {}}), encoding="utf-8")
+    r = pr.load_rules(str(path))
+    assert r["max_sale_usd"] == 664.0 and pr.DEFAULT_MAX_SALE_USD == 664.0
+    assert pr.price_block(8000, r) is None and pr.price_block(8100, r) == "sale price above max"
+    # max_sale_usd wins when both are saved
+    path.write_text(json.dumps({"daily_offers": 100, "min_sale_usd": 15, "max_cost_try": 8000,
+                                "max_sale_usd": 300}), encoding="utf-8")
+    assert pr.load_rules(str(path))["max_sale_usd"] == 300
+    # an old max_cost_try 0 (no limit) stays no limit
+    path.write_text(json.dumps({"daily_offers": 100, "min_sale_usd": 0, "max_cost_try": 0}), encoding="utf-8")
+    assert pr.load_rules(str(path))["max_sale_usd"] == 0
+
+
+def test_save_writes_usd_max_and_the_old_cost_key(tmp_path):
+    path = str(tmp_path / "r.json")
+    saved, errs = pr.save_rules(rules(min_sale_usd=15, max_sale_usd=664.0), path)
+    assert errs == [] and saved["max_sale_usd"] == 664.0 and saved["max_cost_try"] == 8000
+    data = json.loads(open(path, encoding="utf-8").read())
+    assert data["max_sale_usd"] == 664.0 and data["max_cost_try"] == 8000
+    assert pr.load_rules(path)["max_sale_usd"] == 664.0
+
+
+def test_validate_usd_max():
+    assert pr.validate(rules(max_sale_usd=-0.01))
+    assert pr.validate(rules(max_sale_usd="x"))
+    assert pr.validate(rules(min_sale_usd=50, max_sale_usd=40))
+    assert not pr.validate(rules(min_sale_usd=50, max_sale_usd=50))
+    assert not pr.validate(rules(min_sale_usd=50, max_sale_usd=0))      # 0 = no max
 
 
 def test_plan_day_from_rules_shape():

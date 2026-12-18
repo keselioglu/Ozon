@@ -373,7 +373,7 @@ def test_register_tab_changes_are_restored():
 
 def test_parse_rules_inputs_and_category_rows():
     vals, errs = ui.parse_rules_inputs("100", "", "2500")
-    assert errs == [] and vals == {"daily_offers": 100, "min_sale_usd": 0, "max_cost_try": 2500}
+    assert errs == [] and vals == {"daily_offers": 100, "min_sale_usd": 0, "max_sale_usd": 2500}
     assert ui.parse_rules_inputs("1.5", "x", "-3")[1] and len(ui.parse_rules_inputs("1.5", "x", "-3")[1]) == 3
     assert ui.parse_rules_inputs("", "39,5", "")[0]["min_sale_usd"] == 39.5
     rows = ui.rules_category_rows({"categories": [{"brand": "H&M", "label": "Dress", "available": 9, "planned": 4}]})
@@ -753,3 +753,46 @@ def test_candidates_source_text_names_the_all_products_read():
     assert ui.candidates_source_text({}, 5, 6, "2026-12-14 10:00", "2026-12-01 09:00") == (
         "5 M&S (crawl 2026-12-14 10:00) · 6 H&M (site read 2026-12-01 09:00)")
     assert ui.candidates_source_text(None, 0, 0) == "0 M&S (crawl ?) · 0 H&M (site read ?)"
+
+# --- task #429: 'ⓘ' icons, reserve, max sale price in USD -------------------------------------------------
+
+def test_planned_summary_shows_the_reserve():
+    n = ui.daily_plan.reserve_for(2000)
+    text, key = ui.planned_summary_text(2000, 360, 2000)
+    assert text == f"Planned: 2,000 offers from 360 products · + {n:,} reserve ({ui.daily_plan.RESERVE_TEXT})"
+    assert key == "good" and "+ 2,000 reserve (100%)" in text
+    text, key = ui.planned_summary_text(1500, 300, 2000)
+    assert key == "warning" and "only 1,500 of 2,000" in text and "reserve" in text
+    assert ui.reserve_text(0) == ""
+    plan = {"products": [{"brand": "M&S", "offers": 3}]}
+    assert ui.planned_title_text(plan, 2000).endswith(f"· reserve +{n:,}")
+    assert ui.planned_title_text(None, 2000) == "Planned for the next run"
+
+
+def test_ozon_limit_short_text():
+    assert ui.ozon_limit_text({"limit": 2000, "usage": 500}, 1800) == \
+        "Ozon limit 2,000 new offers a day · 1,500 left today"
+    assert ui.ozon_limit_text({"limit": 2000, "usage": 0}, 2500).endswith("the run stops at 2,000")
+    assert ui.ozon_limit_text(None, 10) == "" and ui.ozon_limit_text({"x": 1}, 10) == ""
+
+
+def test_explanations_are_behind_info_icons():
+    from pathlib import Path
+    assert callable(getattr(ui._WidgetHelpers, "info_icon", None))
+    full = (Path(__file__).resolve().parent.parent / "planner_ui.pyw").read_text(encoding="utf-8")
+    start = full.index("class NewProductRulesTab(")
+    src = full[start:full.index(chr(10) + "class ", start + 10)]
+    # the long texts are only handed to info_icon, never packed as a label
+    assert "self.info_icon(chead, CATEGORY_LEGEND)" in src
+    assert "self.label(chead, CATEGORY_LEGEND" not in src
+    assert "info_icon(foot, NEW_PRODUCTS_FOOTNOTE" in src and "Double-click a product to open" not in src
+    assert "empty = no limit\"" not in src and "RULES_FIELD_HINTS" in src
+    assert "info_icon(prow, RESERVE_INFO)" in src and "info_icon(nrow, OZON_LIMIT_INFO" in src
+    assert "Ozon lets us create" not in src
+    assert '"Max sale price ($)"' in src and "Max cost price" not in src
+
+
+def test_parse_rules_inputs_max_sale_usd():
+    vals, errs = ui.parse_rules_inputs("100", "15", "664")
+    assert errs == [] and vals["max_sale_usd"] == 664 and "max_cost_try" not in vals
+    assert ui.parse_rules_inputs("100", "15", "-1")[1] == ["Max sale price: must be 0 or more"]

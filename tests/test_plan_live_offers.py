@@ -33,7 +33,7 @@ def test_todays_uploads_count_without_a_fresh_list(tmp_path):
 
 def test_urgent_no_longer_takes_the_whole_day(tmp_path):
     repo = _repo(tmp_path)
-    rules = {"daily_offers": 1000, "min_sale_usd": 0, "max_cost_try": 0,
+    rules = {"daily_offers": 1000, "min_sale_usd": 0, "max_sale_usd": 0,
              "priorities": {"H&M/Underwear": "urgent"}}
     stale = pr.build_plan(rules, pr.load_candidates(repo, live_offer_ids=[]))
     fresh = pr.build_plan(rules, pr.load_candidates(repo, live_offer_ids=["HM-1000000001-S"]))

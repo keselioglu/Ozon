@@ -38,7 +38,7 @@ def _cands(brand, label, products, offers=4, cost=1000):
 
 
 def _rules(**kw):
-    return dict(pr.default_rules(), min_sale_usd=0, max_cost_try=0, **kw)
+    return dict(pr.default_rules(), min_sale_usd=0, max_sale_usd=0, **kw)
 
 
 def test_default_hm_limit_is_500_and_it_is_saved_and_loaded(tmp_path):
@@ -120,7 +120,7 @@ def _ui():
 def test_the_apps_hm_max_field():
     ui = _ui()
     assert ui.parse_rules_inputs("1800", "15", "8000", "500") == (
-        {"hm_daily_offers": 500, "daily_offers": 1800, "min_sale_usd": 15, "max_cost_try": 8000}, [])
+        {"hm_daily_offers": 500, "daily_offers": 1800, "min_sale_usd": 15, "max_sale_usd": 8000}, [])
     assert ui.parse_rules_inputs("1800", "", "", "")[0]["hm_daily_offers"] is None        # empty = no limit
     assert ui.parse_rules_inputs("1800", "", "", " 0 ")[0]["hm_daily_offers"] == 0
     assert "hm_daily_offers" not in ui.parse_rules_inputs("1800", "", "")[0]              # field not there

@@ -15,7 +15,7 @@ import run_new_products as rnp
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REAL_SNAPSHOT = os.path.join(ROOT, "catalog_live_offer_ids.json")
 NOW = datetime(2026, 12, 1, 12, 0, 0)
-RULES = {"daily_offers": 100, "min_sale_usd": 0, "max_cost_try": 0, "priorities": {}}
+RULES = {"daily_offers": 100, "min_sale_usd": 0, "max_sale_usd": 0, "priorities": {}}
 
 
 @pytest.fixture(scope="module", autouse=True)

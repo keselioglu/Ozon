@@ -113,7 +113,7 @@ def test_ms_candidates_skips_unmappable_products_and_keeps_reading(monkeypatch, 
     monkeypatch.setattr(crawler, "extract_product", extract)
     monkeypatch.setattr(cp, "fetch_live_ms_identifiers", lambda: set())
     monkeypatch.setattr(rnp, "log", lambda msg="": None)
-    rules = dict(pr.default_rules(), min_sale_usd=0, max_cost_try=0)
+    rules = dict(pr.default_rules(), min_sale_usd=0, max_sale_usd=0)
     cached = {("M&S", "Trousers"): [{"url": u, "name": "t"} for u in "abcde"]}
     remaining = {"total": 1, "rules": rules, "cached": cached}
     report = {"ms_found": {}}

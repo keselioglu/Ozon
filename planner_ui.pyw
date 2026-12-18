@@ -2150,6 +2150,9 @@ def tab_names():
 
 # --- UI --------------------------------------------------------------------------
 
+INFO_ICON = "ⓘ"            # task #429: click to read the explanation (_WidgetHelpers.info_icon)
+INFO_POPUP_WIDTH_PX = 440
+
 class _WidgetHelpers:
     """Shared widget helpers; needs self.tk and self.dpi (_copy_offer also self.app.root).
     _copy_offer is shared by the Daily tasks and Overview tabs (click-to-copy Offer IDs)."""
@@ -2167,6 +2170,68 @@ class _WidgetHelpers:
                               fg=FG, activebackground="#4a4a46", activeforeground=FG, relief="flat",
                               font=(FONT, 9, "bold" if accent else "normal"), padx=10, pady=4,
                               bd=0, cursor="hand2", disabledforeground=DIM)
+
+    def info_icon(self, parent, text, size=10):
+        """A small 'ⓘ' label (hand cursor, accent colour) that shows `text` in a popup under it when clicked
+        (task #429: the tab's long explanations live behind these). A second click, Escape or a click on the
+        popup closes it. UI thread only. The text can be changed later with set_info_text(icon, text)."""
+        icon = self.tk.Label(parent, text=INFO_ICON, bg=parent["bg"], fg=STATUS["running"],
+                             font=(FONT, size, "bold"), cursor="hand2")
+        icon._info_text = text
+        icon._info_popup = None
+
+        def close(_e=None):
+            pop = icon._info_popup
+            icon._info_popup = None
+            if pop is not None:
+                try:
+                    pop.destroy()
+                except Exception:
+                    pass
+
+        def toggle(_e=None):
+            if icon._info_popup is not None:
+                close()
+                return
+            body = _text(getattr(icon, "_info_text", ""))
+            if not body:
+                return
+            try:
+                pop = self.tk.Toplevel(icon)
+                pop.wm_overrideredirect(True)
+                pop.configure(bg=LINE)
+                lab = self.tk.Label(pop, text=body, bg=CARD, fg=FG, font=(FONT, 9), justify="left",
+                                    anchor="w", wraplength=self.px(INFO_POPUP_WIDTH_PX), padx=10, pady=8)
+                lab.pack(padx=1, pady=1)
+                pop.update_idletasks()
+                x, y = icon.winfo_rootx(), icon.winfo_rooty() + icon.winfo_height() + 2
+                screen_w = pop.winfo_screenwidth()
+                x = max(0, min(x, screen_w - pop.winfo_reqwidth() - 8))
+                pop.geometry(f"+{x}+{y}")
+                for w in (pop, lab):
+                    w.bind("<Button-1>", close)
+                    w.bind("<Escape>", close)
+                pop.bind("<FocusOut>", close)
+                icon._info_popup = pop
+                try:
+                    pop.focus_force()
+                except Exception:
+                    pass
+            except Exception:
+                close()
+
+        icon.bind("<Button-1>", toggle)
+        icon.bind("<Escape>", close)
+        icon.bind("<Destroy>", lambda _e: close(), add="+")
+        return icon
+
+    @staticmethod
+    def set_info_text(icon, text):
+        """Changes what an info_icon shows next time it is opened."""
+        try:
+            icon._info_text = text
+        except Exception:
+            pass
 
     def _copy_offer(self, text, hint):
         """Click on an Offer ID (UI thread): copy it to the clipboard and show "copied <id>"
@@ -3767,6 +3832,22 @@ def rules_category_rows(plan, labels=None):
 CATEGORY_LEGEND = ("Priority: urgent = all of it first · medium = shares what is left · never = nothing.  Women's "
                    "clothing (M&S, H&M) and H&M men's clothing can be added; kids, shoes, accessories, home and beauty "
                    "say \"not yet\".  Click a Priority cell to change it (select several rows to set them together); click a heading to sort.")
+# task #429: the New Product Adding tab's explanations, shown only behind an 'ⓘ' (info_icon)
+NEW_PRODUCTS_FOOTNOTE = ("Double-click a product to open its page. Every change is saved at once and the next run "
+                         "uses the last saved settings. The list above is a preview: the run reads the product list "
+                         "again when it starts, reads H&M slowly (about 45 pages an hour), and M&S makes up what "
+                         "H&M does not deliver.")
+RULES_FIELD_HINTS = {"hm_daily_offers": "Of the offers per day, at most this many are H&M. Empty = no limit.",
+                     "min_sale_usd": "A product whose first sale price (cost x the fixed rate) is below this is "
+                                     "not added. Empty = no limit.",
+                     "max_sale_usd": "A product whose first sale price (cost x the fixed rate) is above this is "
+                                     "not added. Empty = no limit."}
+RESERVE_INFO = ("The reserve: the run prepares this many spare offers on top of the day's number. They are only "
+                "used to complete short categories and to replace offers Ozon did not import; the upload never "
+                "goes above the day's number.")
+OZON_LIMIT_INFO = ("Ozon's daily limit of new offers is full again at 03:00; the run uploads after that, so what "
+                   "is left today does not limit the next run. If offers per day is above the limit, the run stops "
+                   "at the limit.")
 # owner 2026-12-15: the New Product Adding categories are the Excel list -- (key, heading, width in chars)
 CATEGORY_TABLE_COLUMNS = (("department", "Department", 11), ("category", "Category", 20), ("brand", "Brand", 5),
                           ("ozon_type", "Ozon category", 20), ("products", "Products", 8), ("offers", "Offers", 7),
@@ -3861,7 +3942,7 @@ def category_cell_text(row, key):
     return _text(v)
 
 
-def parse_rules_inputs(daily, min_sale, max_cost, hm_max=None):
+def parse_rules_inputs(daily, min_sale, max_sale, hm_max=None):
     """Entry texts -> (partial rules dict, errors). Empty = 0 (= no limit for the prices).
     hm_max (owner 2026-12-16, "H&M max per day"): None = the field isn't there (key left out); empty text =
     no H&M limit (None); else a whole number."""
@@ -3882,7 +3963,7 @@ def parse_rules_inputs(daily, min_sale, max_cost, hm_max=None):
                 out["hm_daily_offers"] = v
     for key, text, kind, label in (("daily_offers", daily, int, "Offers per day"),
                                    ("min_sale_usd", min_sale, float, "Min sale price"),
-                                   ("max_cost_try", max_cost, float, "Max cost price")):
+                                   ("max_sale_usd", max_sale, float, "Max sale price")):
         t = (text or "").strip().replace(",", ".")
         if not t:
             out[key] = 0
@@ -3961,6 +4042,54 @@ def planned_totals_text(plan):
         by[p.get("brand")] = by.get(p.get("brand"), 0) + int(p.get("offers") or 0)
     split = " · ".join(f"{b} {n:,}" for b, n in sorted(by.items(), key=lambda kv: -kv[1]) if b)
     return f"{total:,} offers · {len(products):,} products" + (f" ({split})" if len(by) > 1 else "")
+
+
+def reserve_text(daily):
+    """'+ 2,000 reserve (100%)' for the day's offers (daily_plan.reserve_for / RESERVE_TEXT); '' for 0. Pure."""
+    try:
+        n = daily_plan.reserve_for(int(daily or 0))
+    except Exception:
+        return ""
+    return f"+ {n:,} reserve ({daily_plan.RESERVE_TEXT})" if n else ""
+
+
+def planned_summary_text(total, products, daily):
+    """The tab's 'Planned: 2,000 offers from 360 products · + 2,000 reserve (100%)' line -> (text, status key).
+    Pure."""
+    text = f"Planned: {total:,} offers from {products:,} products"
+    res = reserve_text(daily)
+    if res:
+        text += f" · {res}"
+    if total < daily:
+        return text + f" -- only {total:,} of {daily:,} fit the settings", "warning"
+    return text, "good"
+
+
+def planned_title_text(plan, daily):
+    """'Planned for the next run: 2,000 offers · 360 products (...) · reserve +2,000'. Pure."""
+    totals = planned_totals_text(plan)
+    if not totals:
+        return "Planned for the next run"
+    try:
+        n = daily_plan.reserve_for(int(daily or 0))
+    except Exception:
+        n = 0
+    return f"Planned for the next run: {totals}" + (f" · reserve +{n:,}" if n else "")
+
+
+def ozon_limit_text(quota, daily):
+    """The short Ozon-limit fact for the summary ('Ozon limit 2,000 new offers a day · 1,500 left today'),
+    '' without a quota. The long explanation is OZON_LIMIT_INFO, behind an 'ⓘ'. Pure."""
+    if not isinstance(quota, dict):
+        return ""
+    try:
+        limit, left = int(quota["limit"]), int(quota["limit"]) - int(quota["usage"])
+    except (KeyError, TypeError, ValueError):
+        return ""
+    text = f"Ozon limit {limit:,} new offers a day · {left:,} left today"
+    if (daily or 0) > limit:
+        text += f" · the run stops at {limit:,}"
+    return text
 
 
 def last_run_text(status):
@@ -4049,19 +4178,23 @@ class NewProductRulesTab(_WidgetHelpers):
         hm_max = self.rules.get("hm_daily_offers")
         self.hm_max_var = tk.StringVar(value="" if hm_max is None else str(hm_max))
         self.min_var = tk.StringVar(value=self._fmt(self.rules["min_sale_usd"]))
-        self.max_var = tk.StringVar(value=self._fmt(self.rules["max_cost_try"]))
+        self.max_var = tk.StringVar(value=self._fmt(product_rules.max_sale_limit(self.rules)))
         for col, (text, var, hint) in enumerate((("Offers to add per day", self.daily_var, ""),
-                                                 ("H&M max per day", self.hm_max_var, "of them · empty = no limit"),
-                                                 ("Min sale price ($)", self.min_var, "empty = no limit"),
-                                                 ("Max cost price (₺)", self.max_var, "empty = no limit"))):
+                                                 ("H&M max per day", self.hm_max_var,
+                                                  RULES_FIELD_HINTS["hm_daily_offers"]),
+                                                 ("Min sale price ($)", self.min_var, RULES_FIELD_HINTS["min_sale_usd"]),
+                                                 ("Max sale price ($)", self.max_var,
+                                                  RULES_FIELD_HINTS["max_sale_usd"]))):
             box = tk.Frame(s, bg=CARD)
             box.grid(row=0, column=col, sticky="w", padx=(0, 28))
-            self.label(box, text, 9, MUTED).pack(anchor="w")
+            top = tk.Frame(box, bg=CARD)
+            top.pack(anchor="w")
+            self.label(top, text, 9, MUTED).pack(side="left")
+            if hint:   # task #429: the hint behind an 'ⓘ'
+                self.info_icon(top, hint, 9).pack(side="left", padx=(4, 0))
             e = tk.Entry(box, textvariable=var, width=10, bg="#3f3f3b", fg=FG, insertbackground=FG,
                          relief="solid", bd=1, font=(FONT, 13), justify="right")
             e.pack(anchor="w", pady=(2, 0))
-            if hint:
-                self.label(box, hint, 8, DIM).pack(anchor="w")
             var.trace_add("write", lambda *a: self._changed())
         s.columnconfigure(4, weight=1)
         # the next run, in plain lines (owner 2026-12-15): when, how many offers, Ozon's limit, the last run
@@ -4069,21 +4202,26 @@ class NewProductRulesTab(_WidgetHelpers):
         sbox.grid(row=0, column=4, sticky="e")
         self.summary = self.label(sbox, "", 12, FG, True, wraplength=self.px(560))
         self.summary.pack(anchor="e")
-        self.summary_plan = self.label(sbox, "", 12, FG, True, wraplength=self.px(560))
-        self.summary_plan.pack(anchor="e")
-        self.summary_note = self.label(sbox, "", 9, MUTED, wraplength=self.px(560), anchor="e")
+        prow = tk.Frame(sbox, bg=CARD)
+        prow.pack(anchor="e")
+        self.summary_plan = self.label(prow, "", 12, FG, True, wraplength=self.px(560))
+        self.summary_plan.pack(side="left")
+        self.info_icon(prow, RESERVE_INFO).pack(side="left", padx=(4, 0))
+        nrow = tk.Frame(sbox, bg=CARD)
+        nrow.pack(anchor="e", pady=(2, 0))
+        self.summary_note = self.label(nrow, "", 9, MUTED, wraplength=self.px(560), anchor="e")
         self.summary_note.configure(justify="right")
-        self.summary_note.pack(anchor="e", pady=(2, 0))
+        self.summary_note.pack(side="left")
+        self.info_icon(nrow, OZON_LIMIT_INFO, 9).pack(side="left", padx=(4, 0), anchor="n")
         self.scheduled = None      # Task Scheduler's (next run text, state) for the job, read on the worker thread
         self.msg = self.label(outer, "", 9, MUTED, wraplength=self.px(1100))
         self.msg.pack(fill="x", pady=(6, 0))
 
         # packed before the tables, at the bottom, so a small window never pushes it out of sight
-        self.label(outer, "Double-click a product to open its page. Every change is saved at once and the next run "
-                          "uses the last saved settings. The list above is a preview: the run reads the product list "
-                          "again when it starts, reads H&M slowly (about 45 pages an hour), and M&S makes up what "
-                          "H&M does not deliver.", 8, MUTED,
-                   wraplength=self.px(1100)).pack(side="bottom", anchor="w", pady=(6, 0))
+        foot = tk.Frame(outer, bg=BG)
+        foot.pack(side="bottom", anchor="w", pady=(6, 0))
+        self.label(foot, "How the list is used", 8, MUTED).pack(side="left")
+        self.info_icon(foot, NEW_PRODUCTS_FOOTNOTE, 9).pack(side="left", padx=(4, 0))
         body = tk.Frame(outer, bg=BG)
         body.pack(fill="both", expand=True, pady=(8, 0))
         # owner 2026-12-15: the category table is the Excel list (every department x category x brand of the
@@ -4094,8 +4232,8 @@ class NewProductRulesTab(_WidgetHelpers):
         chead = tk.Frame(body, bg=BG)
         chead.grid(row=0, column=0, sticky="ew")
         self.cat_title = self.label(chead, "Categories", 11, FG, True)
-        self.cat_title.pack(anchor="w")
-        self.label(chead, CATEGORY_LEGEND, 9, MUTED, wraplength=self.px(1120)).pack(anchor="w", pady=(1, 0))
+        self.cat_title.pack(side="left", anchor="w")
+        self.info_icon(chead, CATEGORY_LEGEND).pack(side="left", padx=(4, 0))   # task #429
         self.products_title = self.label(body, "Planned for the next run", 11, FG, True)
         self.products_title.grid(row=2, column=0, sticky="w", pady=(8, 0))
         self.table = None          # site_products.json's table (None until loaded)
@@ -4454,9 +4592,8 @@ class NewProductRulesTab(_WidgetHelpers):
                 f"{product_rules.sale_usd(cost):,.2f}" if isinstance(cost, (int, float)) else "?",
                 p.get("offers")), tags=(p.get("level"),))
             self._product_urls[iid] = p.get("url")
-        totals = planned_totals_text(self.plan)
-        self.products_title.configure(text=f"Planned for the next run: {totals}" if totals
-                                      else "Planned for the next run")
+        rules, errs = self._current_rules()
+        self.products_title.configure(text=planned_title_text(self.plan, 0 if errs else rules.get("daily_offers")))
 
     def _render_summary(self):
         rules, errs = self._current_rules()
@@ -4475,19 +4612,12 @@ class NewProductRulesTab(_WidgetHelpers):
         elif self.plan is None:
             text, color = "Planned: counting…", MUTED
         else:
-            t, n = self.plan["total"], len(self.plan["products"])
-            text, color = f"Planned: {t:,} offers from {n:,} products", STATUS["good"]
-            if t < daily:
-                text += f" -- only {t:,} of {daily:,} fit the settings"
-                color = STATUS["warning"]
+            text, key = planned_summary_text(self.plan["total"], len(self.plan["products"]), daily)
+            color = STATUS[key]
         self.summary_plan.configure(text=text, fg=color)
         notes = []
-        if self.quota:
-            limit, left = self.quota["limit"], self.quota["limit"] - self.quota["usage"]
-            note = (f"Ozon lets us create {limit:,} new offers a day · {left:,} left today, full again at 03:00 "
-                    "(the run uploads after that)")
-            if daily > limit:
-                note += f" · {daily:,} a day is over that limit: the run stops at {limit:,}"
+        note = ozon_limit_text(self.quota, daily)   # task #429: the long sentence is behind the 'ⓘ'
+        if note:
             notes.append(note)
         last = last_run_text(load_json(HERE / NEW_PRODUCTS_STATUS_FILE, {}) or {})
         if last:

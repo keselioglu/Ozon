@@ -795,6 +795,22 @@ medium / never, and "make a list of products and keep local so daily job doesnt 
   today and `last_run_text(new_products_status.json)`. The lower title is "Planned for the next run: N offers · M
   products (H&M a · M&S b)" (`planned_totals_text`). The Planned column shows every plan category (men's too), 0
   for a switched-on row that gets nothing that day, "not yet" for rows the job can't build.
+- **'i' icons, reserve, max sale price in USD** (task #429, owner 2026-12-18). The long explanations are behind
+  small clickable 'ⓘ' labels (`_WidgetHelpers.info_icon(parent, text)`: hand cursor, accent colour, a popup under
+  it, closed by a second click, a click on it or Escape; UI thread only; `set_info_text` changes it): the
+  `CATEGORY_LEGEND` next to "Categories", the footnote (`NEW_PRODUCTS_FOOTNOTE`, "How the list is used ⓘ"), the
+  field hints (`RULES_FIELD_HINTS`), the reserve explanation (`RESERVE_INFO`) and the Ozon-limit sentence
+  (`OZON_LIMIT_INFO`). Visible: the short Ozon limit ("Ozon limit 2,000 new offers a day · 1,500 left today",
+  `ozon_limit_text`), the last run line and `self.msg` (errors / Saved). The planned line shows the reserve
+  ("Planned: 2,000 offers from N products · + 2,000 reserve (100%)", `planned_summary_text`, from
+  `daily_plan.reserve_for(offers per day)` / `RESERVE_TEXT`) and the lower title adds "· reserve +N"
+  (`planned_title_text`). The max price field is **Max sale price ($)**: rule key `max_sale_usd` (same sale-price
+  scale as the min: cost x `TRY_TO_USD` 0.083, offline); `price_block` gives "sale price above max" when
+  `sale_usd(cost)` > it (was "cost above max" on `max_cost_try`). `load_rules` migrates a file with only
+  `max_cost_try` (8000 TL -> $664.0, `DEFAULT_MAX_SALE_USD`); `validate` wants a number >= 0, not below the min
+  (0 = no limit); `save_rules` writes `max_sale_usd` and still `max_cost_try` = round(max_sale_usd / 0.083) for
+  older readers; `max_sale_limit(rules)` also reads an old in-memory `max_cost_try`. The job's "Rules: ..." log
+  line prints "max sale $664.0".
 - **Table speed** (owner 2026-12-15: "there are some performance issues"): the category table is ONE `ttk.Treeview`
   (`cat_tree`, style `Cat.Treeview`), not a grid of ~3,500 widgets (tab build 1.1 s -> 0.1 s, data load 20 s -> 0.2 s,
   filter / search / sort 5-9 s -> under 50 ms). Priority: click the row's Priority cell (or right-click, or keys U / M /
