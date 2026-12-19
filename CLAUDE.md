@@ -1083,6 +1083,10 @@ been changed on Ozon.** The live listings change only on the owner's go.
   `fix_size_attribute.py` (the 2026-08 one-off that writes UK + 34) refuses to run without `--old-table`;
   `generate_size_chart_table.py` (attribute 13164, pushed by no job) still builds its Russian row by the old table:
   change it before the content job's size-table action is ever turned on.
+- **Where the rule is shown** (owner 2026-12-17: a rule change shows in the app and everywhere): the Size Charts
+  tab's note (`SIZE_CHART_NOTE`) and every chart's Russian size column; the Daily tasks "New products upload" card
+  gets `RU_SIZE_RULE_NOTE` from the moment `NEW_PRODUCTS_LIVE` is True (`planner_ui.ru_size_rule_note()`, nothing
+  before); `run_new_products.bat`'s header; the `why` of `ru-size-rules` in `health_checks.json`; this section.
 - Check `ru-size-rules`. Tests: `tests/test_ru_size_rules.py`, `tests/test_size_edit_push.py`.
 
 ## Claude model and AI spend (owner 2026-12-16)

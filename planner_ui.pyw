@@ -1261,6 +1261,10 @@ def build_task_sections(status, now=None):
             note, note_level = None, None
             if _fold(row.get("task_name")).replace("/", "\\").split("\\")[-1] == NEW_PRODUCTS_TASK:
                 metrics, note, note_level = new_products_metrics(st.get("new_products"))
+                ru_note = ru_size_rule_note()      # owner 2026-12-19: only once the size rules are live
+                if ru_note:
+                    note = f"{note}\n{ru_note}" if note else ru_note
+                    note_level = note_level or "muted"
             elif key == "fix_errors":  # not in TASK_METRIC_APPLIES: its own six metrics
                 metrics, note, note_level = fix_errors_metrics(
                     _as_dict(all_metrics.get("fix_errors")), today)
@@ -5025,6 +5029,24 @@ class ProductsTab(_WidgetHelpers):
 
 
 register_tab(TAB_PRODUCTS, ProductsTab)
+
+
+# The Russian size rule on the Daily tasks "New products upload" card (owner 2026-12-19; "put new logic in the
+# daily tasks and everywhere"). Shown only once the rule is live for new listings: ru_size_rules.NEW_PRODUCTS_LIVE.
+RU_SIZE_RULE_NOTE = ("Russian sizes (rule of {date}): each new listing gets the Russian size of its body measurement "
+                     "on Ozon's own size chart, per brand and category (the sizes on the Size Charts tab); the old "
+                     "one-table rule (XS 42, S 44, M 46 ...) is no longer used.")
+
+
+def ru_size_rule_note():
+    """The note for the new-products card, or "" while new listings still get the old sizes. Never raises."""
+    try:
+        import ru_size_rules
+        if ru_size_rules.NEW_PRODUCTS_LIVE:
+            return RU_SIZE_RULE_NOTE.format(date=ru_size_rules.RULES_DATE)
+    except Exception:
+        pass
+    return ""
 
 
 # --- Price Management (owner 2026-12-15) ------------------------------------------

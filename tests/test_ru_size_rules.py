@@ -581,6 +581,36 @@ def test_a_built_table_passes_the_check(tmp_path):
 
 # --- the old one-off -------------------------------------------------------------------------------------
 
+def _load_app(name="planner_ui_ru_sizes"):
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader(name, str(rr.HERE / "planner_ui.pyw"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def test_the_app_and_the_job_header_show_the_rule_once_it_is_live(monkeypatch):
+    """Owner 2026-12-17: a rule change shows on the Daily tasks card and everywhere. The size rule reaches new
+    listings with the switch, so the New products card shows it from that moment, not before."""
+    ui = _load_app()
+    status = {"today": "2026-12-20", "tasks": [{"name": "\\OzonSales_DailyNewProducts",
+                                                 "next_run": "21.12.2026 00:10:00"}],
+              "new_products": {"next_day": "2026-12-21", "next_plan": {"total": 10}, "reserve": 10,
+                               "quota": {"limit": 2000, "usage": 0}, "last": {}}}
+    assert rr.NEW_PRODUCTS_LIVE is False and ui.ru_size_rule_note() == ""
+    before = ui.build_task_sections(status)[0]
+    assert before["title"] == "New products upload" and "Russian sizes" not in (before["note"] or "")
+    monkeypatch.setattr(rr, "NEW_PRODUCTS_LIVE", True)
+    note = ui.build_task_sections(status)[0]["note"]
+    assert note.endswith(ui.RU_SIZE_RULE_NOTE.format(date=rr.RULES_DATE)) and rr.RULES_DATE in note
+    assert "Ozon's own size chart" in note and note.count("Russian sizes") == 1
+    # the Size Charts tab says what the charts show, and the job's launcher names the switch
+    assert "size rules you approved" in ui.SIZE_CHART_NOTE
+    bat = (rr.HERE / "run_new_products.bat").read_text(encoding="utf-8")
+    assert "ru_size_rules.NEW_PRODUCTS_LIVE" in bat and "run_new_products.py --product-list" in bat
+
+
 def test_the_old_size_fix_refuses_to_run(monkeypatch, capsys):
     """fix_size_attribute.py writes the old table (UK + 34) to live listings: retired by the rules."""
     import fix_size_attribute as old

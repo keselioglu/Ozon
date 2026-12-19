@@ -8,6 +8,9 @@ REM   4. translates, builds, and uploads after 03:00 (Ozon's day and its 2,000-o
 REM      waits for Ozon's import result, then sets stock for the new offers only.
 REM      Reserve 100% (owner 2026-12-18): a 2,000 day prepares 2,000 + 2,000 spare offers; spares only
 REM      complete the 2,000 (short categories, offers Ozon did not import), never more.
+REM      Russian sizes (owner 2026-12-19): once ru_size_rules.NEW_PRODUCTS_LIVE is True every new offer gets the
+REM      Russian size of the approved size rules (ru_size_rules.json: by body measurement on Ozon's own size
+REM      chart, per brand and category); until then the old table (XS 42, S 44, M 46 ..., UK + 34, EUR + 6).
 REM Numbers and priorities: new_product_rules.json (Ozon Sales app, New Product Adding). Plan 0 -> does nothing.
 REM Writes new_products_daily_YYYY-MM-DD.log, new_products_status.json, new_products_history.jsonl.
 cd /d "%~dp0"
