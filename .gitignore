@@ -133,3 +133,6 @@ review_merge_log.jsonl
 
 # Size charts (owner 2026-12-18): size_guides.py output (JPEGs, manifest, H&M guide cache, drawings)
 size_guides/
+# Russian sizes (owner 2026-12-19): what `python ru_size_rules.py` found on the live listings (the rules
+# ru_size_rules.json and the decision record ru_size_approved.json are in git)
+ru_size_plan.json

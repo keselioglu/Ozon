@@ -5422,7 +5422,9 @@ SIZE_CHART_COLUMNS = (("brand", "Brand", 46), ("gender", "Gender", 60), ("catego
 SIZE_CHART_GENDERS = {"women": "Women", "men": "Men"}
 SIZE_CHART_STATUS = {"awaiting_go": "waiting", "approved": "approved", "pushed": "on Ozon"}
 SIZE_CHART_NOTE = ("Nothing has been sent to Ozon. These charts wait for your go: then each one is added as the "
-                   "last photo of the live products of its brand, gender and category.")
+                   "last photo of the live products of its brand, gender and category. The Russian sizes shown "
+                   "are the size rules you approved on 19 Dec 2026; each product's own Russian size changes to "
+                   "them in the same edit that adds its chart.")
 SIZE_CHART_FOOTNOTE = ("Built by python size_guides.py (reads Ozon and H&M's size guide read-only, M&S from "
                        "marksandspencer.com.tr/size-chart). Reload reads the saved charts again. Double-click the "
                        "photo to open the full JPEG.")

@@ -917,15 +917,19 @@ go to add to products". **Built and shown only: nothing has been sent to Ozon.**
   (regular) figure (`drawing_crop` 0.5).
 - **Russian**: `size_guide_ru.TRANSLATIONS`, written by hand (no machine translation, no Claude call). A text
   without one is listed (`untranslated: ...`) and its chart is not drawn. Values use the Russian decimal comma.
-- **Russian sizes** (owner 2026-12-18: "add russian sizes for all size charts"): every size table gets a
-  "Российский размер" column right after its first column, by the **listings' own rules** (`ru_size_value`), so the
-  chart shows the Russian size the buyer picks on Ozon (attribute 4295): letters -> `ozon_mapping.LETTER_TO_RU_SIZE`
-  (XS 42, S 44, M 46 ..., men too; M&S XXXL / XXXXL = 3XL / 4XL), an EU number -> EU + 6 (= M&S UK + 34, hm_catalog's
-  numeric rule); socks are "universal" on Ozon, so their charts show "Российский размер обуви" = EU - 1. A block's
-  rule: M&S `MS_CHARTS` tables' `"ru": (rule, column)`, H&M `hm_ru_rule` (Beden letters / EUR / footwear). Kept as
-  `ru_sizes` in the manifest and shown in the app. Known: our listings give men's letters and H&M's letters the
-  women's M&S table (H&M M = EUR 40-42 -> 46; men's M = 46), lower than Russia's usual men's sizes; the charts follow
-  the listings, not the other way round.
+- **Russian sizes** (owner 2026-12-18: "add russian sizes for all size charts"; since 2026-12-19 by the approved
+  size rules, see "Russian sizes" below): every size table gets a "Российский размер" column right after its first
+  column. For a category sized by a body measure (tops, dresses, bottoms, underwear ...) the value is the size
+  rules' `ru` for that brand size (`apply_ru_rules` -> `ru_size_rules.chart_ru_column`, kept on the block as
+  `ru_values`; a size without a rule, H&M 3XS or M&S men's shirts 5XL, shows a dash), so the chart shows the Russian
+  size the buyer picks on Ozon (attribute 4295) once the size edit has run. Everything else keeps the old table
+  (`ru_size_value`): socks are "universal" on Ozon, so their charts show "Российский размер обуви" = EU - 1. A
+  block's rule: M&S `MS_CHARTS` tables' `"ru": (rule, column)`, H&M `hm_ru_rule` (Beden letters / EUR / footwear).
+  Kept as `ru_sizes` in the manifest and shown in the app; `ru_rules` (the rules' date) and `ru_rule_sizes`
+  ([[brand size, Russian size]]) are what the `ru-size-rules` check compares with the rules. Rebuilt 2026-12-19
+  with the rules: 79 charts (M&S 42, H&M 37; five categories went live since 12-18: M&S men Waistcoat, H&M men
+  Shirt / Top / Trousers, H&M women Waistcoat); the 12-18 charts are kept in
+  `size_guides/before_ru_rules_2026-12-19/`.
 - **M&S drawings** (owner: "for m&s we can use same icons body shapes as HM for relevant categories"): `MS_DRAWINGS`
   maps each M&S chart to H&M's women upper / full / lower or men upper / lower drawing, and each M&S step to the
   drawing's marker number (`step_numbers`; a step without a marker, the man's neck, gets a dot). M&S socks get none
@@ -967,16 +971,100 @@ go to add to products". **Built and shown only: nothing has been sent to Ozon.**
   1 year, then an unauthenticated HEAD/GET of the public URL (200 + right type) like Ozon's downloader. CLI
   `python media_storage.py --csv photos.csv [--dry-run]` (offer_id, file[, group]) prints offer_id, local_file,
   public_url, status. Live test: `MEDIA_LIVE_TEST=1 pytest tests/test_media_storage.py -k live`.
-- **Adding the charts to Ozon** `size_chart_push.py`: plan only by default (per-chart counts,
-  `size_chart_offers.csv`); `--upload` (charts to the bucket only); `--apply --offer-id X` / `--apply --limit N`
-  (at most 20% of the remaining daily_update). The chart goes LAST, the offer's own photos and main photo stay;
-  full record re-import with only `images` changed (`content_media.build_merged_import_item` +
-  `push_one_and_verify`). Log `size_chart_push_log.jsonl`; an offer logged verified with the same chart URL is
-  skipped (Ozon copies photos to ir.ozone.ru within minutes, so the record no longer shows our URL). 2026-12-19
-  plan: 27,595 offers can get a chart (752 legacy offer_ids, 7 with 15 photos, 125 categories without a chart
-  skipped). Test the same day: MS-T57009282-BEIGE-44 (sku 5755810452), copied by Ozon, no error, approved. The
-  rollout to the rest waits for the owner's go.
-- Check `size-charts`. Tests: `tests/test_size_guides.py`.
+- **The size edit** `size_chart_push.py` (plan only without `--apply`; nothing scheduled): since 2026-12-19 one
+  product edit carries the chart photo AND the listing's Russian size by the approved rules (see "Russian sizes").
+  `python size_chart_push.py` prints the plan and writes `size_edit_plan.csv` (every edit, in push order) and
+  `size_chart_offers.csv`; `--offer-id X` (the plan of X's whole Ozon page only); `--upload` (charts to the
+  bucket only); `--apply --offer-id X` (the test: that page); `--apply --limit N [--share PCT]` (whole pages; PCT
+  of the remaining daily_update, default 20, at most 90). **Every `--apply` refuses to start (exit 2, before any
+  read) while `ru_size_rules.NEW_PRODUCTS_LIVE` is False**: that switch is the owner's go, the one-page test
+  comes after it. The chart goes LAST, the offer's own photos and main photo stay; full record re-import with
+  only `images` and attribute 4295 changed (`content_media.build_merged_import_item` + `push_one_and_verify`;
+  verified = the chart is on the record and the size is the new one).
+  - **Whole pages, safe order** (`combined_plan`, `push_units`): a page's listings whose size changes go first,
+    per colour in `ru_size_rules.push_order` (no step makes two different brand sizes share a Russian size: the
+    biggest first when sizes go up), then its chart-only listings. A colour of a page waits whole (no chart, no
+    size) when one of its size changes can't be sent (an old-style offer id, a size Ozon does not list, no safe
+    order) or the rules hold it. A failed size edit makes the rest of that colour's size changes wait for the
+    next run. A listing that can't get a chart (15 photos, no chart for its category) still gets its size.
+  - **Log** `size_chart_push_log.jsonl` (+ `images_sent`, `page`, `ru_size`, `ru_before`, `ru_after`): an offer
+    logged verified with the same chart URL is skipped (Ozon copies photos to ir.ozone.ru within minutes, so the
+    record no longer shows our URL); one logged with ANOTHER chart URL (a rebuilt chart) gets the old copy
+    replaced (`old_chart_index`: the photo right after the ones it had at that push; a listing that has exactly
+    its photos from before that push again lost the chart since and gets the new one, `old_chart_gone`; photo
+    list changed in any other way -> skipped and reported, never two charts). A log line with `removal_verified`
+    (a chart taken off on purpose) cancels the listing's earlier pushes. A chart built before the size rules is
+    not used.
+  - Chart-only test 2026-12-19 11:25 (before the rules): MS-T57009282-BEIGE-44 (sku 5755810452), copied by Ozon,
+    no error, approved; that old-design chart was taken off again at 17:22 (the log's `removed_old_design_chart`
+    line), so **no listing carries a chart now**. Plan of 2026-12-19 17:34 (live data): 27,385 listings to edit
+    on 5,437 pages (12,356 with a size change on 3,493 pages; 15,029 chart only); waiting: colours on 102 pages
+    with old-style offer ids (383 size changes) and on 24 pages the rules hold (110 size changes, 337 charts); no
+    chart: 752 old-style ids, 7 with 15 photos. The rollout waits for the owner's go.
+- Checks `size-charts`, `ru-size-rules`. Tests: `tests/test_size_guides.py`, `tests/test_media_storage.py`,
+  `tests/test_size_edit_push.py`.
+
+## Russian sizes (`ru_size_rules.py`, owner 2026-12-19)
+
+Owner 2026-12-19, after the review page and list (`size_guides/ru_size_proposal.html` / `.xlsx`: Ozon's own size
+chart plus four other Russian tables per gender): "we will do all these changes but we will edit other things with
+the product same day to stay under edit limit. Record your suggestions and update size charts locally and be ready
+and inform all files to make changes live in Ozon". **Recorded, charts rebuilt, go-live path ready; nothing has
+been changed on Ozon.** The live listings change only on the owner's go.
+
+- **Why**: one table set every Russian size (attribute 4295): letters XS 42, S 44, M 46, L 48 ..., M&S UK + 34, H&M
+  EUR + 6, men too. It lists the big sizes too small: H&M XL (bust 107-119 cm) was 50, Ozon's own chart says 56;
+  men's L was 48, Ozon's says 52.
+- **Files**: `ru_size_approved.json` (in git, the decision record: the owner's words, the method, the 2026-12-18
+  counts, the 10 reference tables with their links, the 115 approved rows brand x gender x measure x brand size x
+  body range -> Russian size) -> `ru_size_build.py` -> `ru_size_rules.json` (in git, what the code reads: per size
+  chart `ms_<gender>_<category>` / `hm_...` each brand size's `{ru, ok, body, basis, ozon?, no_data?}` plus
+  `uncovered`) -> `ru_size_rules.py` (the rule, the plan, the push order, the charts' column, the new-listing
+  switch, the check). Gitignored: `ru_size_plan.json` / `.csv` (what `python ru_size_rules.py` found).
+- **Method** (`ru_size_build.py`): the brand's body range per size by the category's measure (bust = women's tops
+  and dresses, hips = women's bottoms, chest = men's tops, waist = men's bottoms; `UPPER` / `LOWER`; socks, bras,
+  tights have no rule). A reference table "accepts" a Russian size whose range overlaps the body by a third or
+  more of the narrower of the two; a table the body's middle is off does not vote; `ok` = the sizes more than half
+  of the voting tables accept. `ru` = the approved row's size (`basis` "approved"); for a brand size no listing had
+  on 12-18 the old size when it is in `ok` ("kept"), else the size Ozon's chart accepts ("ozon"), always rising
+  with the body. No rule (`uncovered`, a dash on the chart): a size we never list (H&M 3XS), a size under Russian
+  38, a body Ozon's chart does not reach (M&S men's shirts 5XL). 2026-12-19: 88 charts, 1,488 rows (approved
+  1,162, kept 75, ozon 251). Run it again when a chart is added or a brand changes its table (`--dry-run` prints
+  the differences), then `python size_guides.py --no-hm-read` and the check. H&M's rows come from the guides in
+  `size_guides/hm_guides.json` for the categories of the manifest, so run it on this PC.
+- **The rule for a live listing** (`decide`): its size stays when it is one of `ok` or already `ru`, else it
+  becomes `ru`; a row Ozon's chart does not cover (`no_data`: men's XS) and a size without a rule stay. A size its
+  own chart does not list takes the row the brand's other charts of the same gender and measure agree on. Two
+  brand sizes of one Ozon page and colour never share a Russian size: such a colour keeps all its sizes (`held`).
+  The owner's "your call" rows: M&S women's UK 6 stays 40, UK 8 stays 42, XS 42 -> 40. A chart row and a NEW
+  listing always get `ru`. `python ru_size_rules.py` = the plan from the live listings (read-only),
+  `--records FILE` from a saved list.
+- **Numbers**: the approved list (12-18 data): 11,797 of 25,378 listings change on 3,268 pages (10,182 up, 1,615
+  down). The rules file gives the same for 25,371 of them; 11 more change (7 listings freed on H&M swim-shorts
+  pages that an H&M 3XL without a rule had held, 4 H&M 3XL / 4XL bottoms through the other charts' row): 11,808.
+  On 12-19's live data 12,739 (new listings since), of which 12,356 can be sent now.
+- **Going live** (the owner's go; one product edit a listing, see "The size edit" above):
+  1. `ru_size_rules.NEW_PRODUCTS_LIVE = True`, commit + push: from that night the 00:10 job gives new listings the
+     rules' sizes (`run_new_products.pick_and_build` -> `apply_to_new_items`, before the variant clash check; a
+     no-op until then; never raises; a product whose sizes would collide keeps the old ones; log line `Russian
+     sizes by the rules of 2026-12-19: ...`, report `ru_sizes`). `size_chart_push.py --apply` (the one-page test
+     too) refuses to start before this; if the test in step 2 looks wrong, set it back to False the same day.
+  2. `python size_chart_push.py --upload` (the charts to the bucket), then the test on one page: `python
+     size_chart_push.py --apply --offer-id MS-T57009282-BEIGE-44` (6 listings; look at the page on ozon.ru).
+  3. Every day until the plan is empty: `python size_chart_push.py --apply --limit N --share PCT` (about 5 s a
+     listing; Ozon's daily_update is 5,000: at 20% about 29 days, at 80% about 8).
+  4. `python ru_size_rules.py --check` and `python size_chart_push.py` (the plan shrinks to the waiting pages).
+  Undo of a size: the same edit with the log's `ru_before`.
+- **Other edits in the same product edit**: `size_chart_push.push_row` builds ONE import item per listing from the
+  live record (`images`, `attr_overrides`); another approved change (a name, a description, an attribute) rides
+  along by adding it there, so a listing still costs one daily_update.
+- **Waiting / known limits**: listings with old-style offer ids (MARKS-, MARK-, MAR-, SML-, HM1-, 1-: 383 size
+  changes, 752 charts) are outside `content_media`'s checked edit; the 24 pages the rules hold; the men's reference
+  table was published next to a copy of Ozon's women's chart and is not confirmed on ozon.ru;
+  `fix_size_attribute.py` (the 2026-08 one-off that writes UK + 34) refuses to run without `--old-table`;
+  `generate_size_chart_table.py` (attribute 13164, pushed by no job) still builds its Russian row by the old table:
+  change it before the content job's size-table action is ever turned on.
+- Check `ru-size-rules`. Tests: `tests/test_ru_size_rules.py`, `tests/test_size_edit_push.py`.
 
 ## Claude model and AI spend (owner 2026-12-16)
 
@@ -1173,6 +1261,14 @@ What the Ozon checks cover:
   an unknown status, the build's `problems` (a category without a chart) or `untranslated`
   are not empty, or the Size Charts tab's helpers fail (or show no Russian sizes). Ends `Size charts OK` or `Size
   charts: N problem(s)`.
+- `ru-size-rules` (owner 2026-12-19, not pre_merge: it reads the built charts and the push log): `python
+  ru_size_rules.py --check` (read-only, no Ozon call). Fails when `ru_size_rules.json` is missing or not a rules
+  file, a row's Russian size is not an even number 38-80, a worked-out row ("kept") is not a size its tables
+  accept, a chart's sizes do not rise with the body, a row of `ru_size_approved.json` is changed or gone from the
+  rules, a size chart photo of a category with a body-size rule was built before the rules (`ru_rules` in the
+  manifest) or shows another Russian size than its rule (`ru_rule_sizes`), or `size_chart_push_log.jsonl` has
+  verified size changes while `ru_size_rules.NEW_PRODUCTS_LIVE` is False. No manifest is a note. Ends `Russian
+  size rules OK` or `Russian size rules: N problem(s)`.
 - `products-list` (task #400, not pre_merge: it reads live data): `health_products_check.py` (stdlib,
   read-only, no Ozon, M&S or H&M call, no writes; `--register PATH`, `--live-ids PATH`). Fails when
   `product_register.json` is missing or corrupt or its `built_at` is older than 26 h (or unreadable); when
@@ -2440,6 +2536,9 @@ duplicate check.
 
 ## Size handling
 
+- **Since 2026-12-19 the Russian size follows the approved size rules** (`ru_size_rules.py`, see "Russian
+  sizes"). `map_size_to_ozon()` / `hm_catalog.ru_size` below are the old table: a new listing is still built with
+  it, and `ru_size_rules.apply_to_new_items` replaces that size once `NEW_PRODUCTS_LIVE` is True.
 - `map_size_to_eu()` builds the offer_id's size token; `map_size_to_ozon()`
   builds the RU size *attribute* shown to buyers. These are deliberately
   separate — don't conflate them.

@@ -1,0 +1,6577 @@
+{
+ "version": 1,
+ "decision": {
+  "by": "owner",
+  "on": "2026-12-19",
+  "words": "we will do all these changes but we will edit other things with the product same day to stay under edit limit. Record your suggestions and update size charts locally and be ready and inform all files to make changes live in Ozon",
+  "means": [
+   "every proposed Russian size change is approved, men's too, with the suggested sizes for the 'your call' rows (M&S women's UK 6 stays 40, UK 8 stays 42, XS 42 -> 40)",
+   "nothing goes live on its own: a listing's size changes in the SAME product edit as its other changes (the size chart photo ...), to stay inside Ozon's daily edit limit",
+   "the size chart photos show these sizes"
+  ],
+  "reviewed": {
+   "page": "size_guides/ru_size_proposal.html",
+   "list": "size_guides/ru_size_proposal.xlsx"
+  }
+ },
+ "method": {
+  "overlap_share": 0.3334,
+  "text": [
+   "the brand's body range per category: bust (women's tops, dresses), hips (women's bottoms), chest (men's tops), waist (men's bottoms); a brand that gives one value per size runs to halfway to its neighbours",
+   "a table accepts a Russian size when its body range overlaps the brand size's by overlap_share or more of the narrower of the two; a table the brand size's middle is off does not vote",
+   "a listing's size stays when more than half of the voting tables accept it",
+   "otherwise it becomes the row's size: the size most listings of that body already show when the tables accept it, else the size Ozon's chart accepts that the most tables accept",
+   "Ozon's chart off for a body (men's XS): no change",
+   "two sizes of one Ozon page and colour never share a Russian size: such a page's changes are held"
+  ]
+ },
+ "snapshot": {
+  "date": "2026-12-18",
+  "live_listings": 26540,
+  "analysed": 25378,
+  "changes": 11797,
+  "up": 10182,
+  "down": 1615,
+  "pages": 3268,
+  "held_page_clash": 117,
+  "your_call": 1822,
+  "by_brand": {
+   "M&S women": {
+    "analysed": 12826,
+    "changes": 4281,
+    "your_call": 1813
+   },
+   "M&S men": {
+    "analysed": 3520,
+    "changes": 2761,
+    "your_call": 2
+   },
+   "H&M women": {
+    "analysed": 8251,
+    "changes": 4206,
+    "your_call": 7
+   },
+   "H&M men": {
+    "analysed": 781,
+    "changes": 549,
+    "your_call": 0
+   }
+  }
+ },
+ "sources": {
+  "women": [
+   {
+    "id": "ozon",
+    "name": "Ozon's chart",
+    "url": "https://xtkani.ru/tablica-razmerov-ozon/",
+    "note": "the chart Ozon shows on our product pages, from your screenshots; the link is a published copy",
+    "columns": [
+     "bust",
+     "waist",
+     "hips"
+    ],
+    "rows": [
+     [
+      36,
+      [
+       70.0,
+       75.0
+      ],
+      [
+       53.0,
+       57.0
+      ],
+      [
+       80.0,
+       82.0
+      ]
+     ],
+     [
+      38,
+      [
+       76.0,
+       80.0
+      ],
+      [
+       58.0,
+       62.0
+      ],
+      [
+       83.0,
+       86.0
+      ]
+     ],
+     [
+      40,
+      [
+       81.0,
+       83.0
+      ],
+      [
+       63.0,
+       65.0
+      ],
+      [
+       86.0,
+       88.0
+      ]
+     ],
+     [
+      42,
+      [
+       84.0,
+       87.0
+      ],
+      [
+       66.0,
+       69.0
+      ],
+      [
+       89.0,
+       93.0
+      ]
+     ],
+     [
+      44,
+      [
+       88.0,
+       92.0
+      ],
+      [
+       70.0,
+       74.0
+      ],
+      [
+       94.0,
+       98.0
+      ]
+     ],
+     [
+      46,
+      [
+       93.0,
+       97.0
+      ],
+      [
+       75.0,
+       78.0
+      ],
+      [
+       99.0,
+       102.0
+      ]
+     ],
+     [
+      48,
+      [
+       98.0,
+       100.0
+      ],
+      [
+       79.0,
+       82.0
+      ],
+      [
+       102.0,
+       104.0
+      ]
+     ],
+     [
+      50,
+      [
+       101.0,
+       104.0
+      ],
+      [
+       82.0,
+       86.0
+      ],
+      [
+       105.0,
+       108.0
+      ]
+     ],
+     [
+      52,
+      [
+       105.0,
+       107.0
+      ],
+      [
+       87.0,
+       95.0
+      ],
+      [
+       109.0,
+       113.0
+      ]
+     ],
+     [
+      54,
+      [
+       107.0,
+       110.0
+      ],
+      [
+       96.0,
+       102.0
+      ],
+      [
+       114.0,
+       118.0
+      ]
+     ],
+     [
+      56,
+      [
+       111.0,
+       116.0
+      ],
+      [
+       103.0,
+       106.0
+      ],
+      [
+       119.0,
+       122.0
+      ]
+     ],
+     [
+      58,
+      [
+       117.0,
+       121.0
+      ],
+      [
+       107.0,
+       110.0
+      ],
+      [
+       123.0,
+       126.0
+      ]
+     ],
+     [
+      60,
+      [
+       121.0,
+       123.0
+      ],
+      [
+       110.0,
+       112.0
+      ],
+      [
+       126.0,
+       129.0
+      ]
+     ],
+     [
+      62,
+      [
+       124.0,
+       127.0
+      ],
+      [
+       113.0,
+       115.0
+      ],
+      [
+       130.0,
+       133.0
+      ]
+     ],
+     [
+      64,
+      [
+       128.0,
+       131.0
+      ],
+      [
+       116.0,
+       118.0
+      ],
+      [
+       134.0,
+       137.0
+      ]
+     ],
+     [
+      66,
+      [
+       132.0,
+       135.0
+      ],
+      [
+       119.0,
+       122.0
+      ],
+      [
+       138.0,
+       141.0
+      ]
+     ],
+     [
+      68,
+      [
+       136.0,
+       139.0
+      ],
+      [
+       122.0,
+       125.0
+      ],
+      [
+       142.0,
+       145.0
+      ]
+     ],
+     [
+      70,
+      [
+       140.0,
+       144.0
+      ],
+      [
+       126.0,
+       129.0
+      ],
+      [
+       146.0,
+       149.0
+      ]
+     ],
+     [
+      72,
+      [
+       145.0,
+       148.0
+      ],
+      [
+       129.0,
+       132.0
+      ],
+      [
+       150.0,
+       153.0
+      ]
+     ],
+     [
+      74,
+      [
+       148.0,
+       151.0
+      ],
+      [
+       133.0,
+       136.0
+      ],
+      [
+       153.0,
+       157.0
+      ]
+     ],
+     [
+      76,
+      [
+       152.0,
+       155.0
+      ],
+      [
+       136.0,
+       137.0
+      ],
+      [
+       158.0,
+       161.0
+      ]
+     ],
+     [
+      78,
+      [
+       156.0,
+       159.0
+      ],
+      [
+       138.0,
+       141.0
+      ],
+      [
+       162.0,
+       165.0
+      ]
+     ],
+     [
+      80,
+      [
+       160.0,
+       163.0
+      ],
+      [
+       142.0,
+       144.0
+      ],
+      [
+       166.0,
+       169.0
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "skillbox",
+    "name": "Skillbox",
+    "url": "https://skillbox.ru/media/design/tablicy-razmerov-odezhdy-kak-opredelit-svoy-i-perevesti-s-m-l-xl-v-rossiyskuyu-setku/",
+    "note": "the classic Russian table, 4 cm a size (the same numbers on eliteclassic.ru)",
+    "columns": [
+     "bust",
+     "waist",
+     "hips"
+    ],
+    "rows": [
+     [
+      40,
+      [
+       78.0,
+       82.0
+      ],
+      [
+       60.0,
+       64.0
+      ],
+      [
+       84.0,
+       88.0
+      ]
+     ],
+     [
+      42,
+      [
+       82.0,
+       86.0
+      ],
+      [
+       64.0,
+       68.0
+      ],
+      [
+       88.0,
+       92.0
+      ]
+     ],
+     [
+      44,
+      [
+       86.0,
+       90.0
+      ],
+      [
+       68.0,
+       72.0
+      ],
+      [
+       92.0,
+       96.0
+      ]
+     ],
+     [
+      46,
+      [
+       90.0,
+       94.0
+      ],
+      [
+       72.0,
+       76.0
+      ],
+      [
+       96.0,
+       100.0
+      ]
+     ],
+     [
+      48,
+      [
+       94.0,
+       98.0
+      ],
+      [
+       76.0,
+       80.0
+      ],
+      [
+       100.0,
+       104.0
+      ]
+     ],
+     [
+      50,
+      [
+       98.0,
+       102.0
+      ],
+      [
+       80.0,
+       84.0
+      ],
+      [
+       104.0,
+       108.0
+      ]
+     ],
+     [
+      52,
+      [
+       102.0,
+       106.0
+      ],
+      [
+       84.0,
+       88.0
+      ],
+      [
+       108.0,
+       112.0
+      ]
+     ],
+     [
+      54,
+      [
+       106.0,
+       110.0
+      ],
+      [
+       88.0,
+       92.0
+      ],
+      [
+       112.0,
+       116.0
+      ]
+     ],
+     [
+      56,
+      [
+       110.0,
+       116.0
+      ],
+      [
+       92.0,
+       98.0
+      ],
+      [
+       116.0,
+       122.0
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "vesti",
+    "name": "Vesti.ru",
+    "url": "https://www.vesti.ru/vj/tablica-razmerov-odezhdy-kak-podobrat-veshch-po-merkam",
+    "note": "national news site's size guide",
+    "columns": [
+     "bust",
+     "waist",
+     "hips"
+    ],
+    "rows": [
+     [
+      38,
+      [
+       75.0,
+       79.0
+      ],
+      [
+       56.0,
+       60.0
+      ],
+      [
+       80.0,
+       85.0
+      ]
+     ],
+     [
+      40,
+      [
+       79.0,
+       82.0
+      ],
+      [
+       60.0,
+       65.0
+      ],
+      [
+       85.0,
+       90.0
+      ]
+     ],
+     [
+      42,
+      [
+       83.0,
+       85.0
+      ],
+      [
+       66.0,
+       69.0
+      ],
+      [
+       92.0,
+       95.0
+      ]
+     ],
+     [
+      44,
+      [
+       86.0,
+       89.0
+      ],
+      [
+       70.0,
+       73.0
+      ],
+      [
+       96.0,
+       98.0
+      ]
+     ],
+     [
+      46,
+      [
+       90.0,
+       93.0
+      ],
+      [
+       74.0,
+       77.0
+      ],
+      [
+       99.0,
+       101.0
+      ]
+     ],
+     [
+      48,
+      [
+       94.0,
+       97.0
+      ],
+      [
+       78.0,
+       81.0
+      ],
+      [
+       102.0,
+       104.0
+      ]
+     ],
+     [
+      50,
+      [
+       98.0,
+       102.0
+      ],
+      [
+       82.0,
+       85.0
+      ],
+      [
+       105.0,
+       108.0
+      ]
+     ],
+     [
+      52,
+      [
+       103.0,
+       107.0
+      ],
+      [
+       86.0,
+       90.0
+      ],
+      [
+       109.0,
+       112.0
+      ]
+     ],
+     [
+      54,
+      [
+       108.0,
+       112.0
+      ],
+      [
+       91.0,
+       95.0
+      ],
+      [
+       113.0,
+       116.0
+      ]
+     ],
+     [
+      56,
+      [
+       112.0,
+       119.0
+      ],
+      [
+       96.0,
+       102.0
+      ],
+      [
+       117.0,
+       121.0
+      ]
+     ],
+     [
+      58,
+      [
+       120.0,
+       125.0
+      ],
+      [
+       103.0,
+       108.0
+      ],
+      [
+       122.0,
+       126.0
+      ]
+     ],
+     [
+      60,
+      [
+       126.0,
+       132.0
+      ],
+      [
+       109.0,
+       115.0
+      ],
+      [
+       127.0,
+       130.0
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "teks",
+    "name": "Teks-plus",
+    "url": "https://www.teks-plus.ru/sizes",
+    "note": "clothing maker from Ivanovo, sizes 40-66",
+    "columns": [
+     "bust",
+     "waist",
+     "hips"
+    ],
+    "rows": [
+     [
+      40,
+      [
+       78.0,
+       82.0
+      ],
+      [
+       60.0,
+       65.0
+      ],
+      [
+       84.0,
+       90.0
+      ]
+     ],
+     [
+      42,
+      [
+       82.0,
+       86.0
+      ],
+      [
+       66.0,
+       69.0
+      ],
+      [
+       92.0,
+       95.0
+      ]
+     ],
+     [
+      44,
+      [
+       86.0,
+       90.0
+      ],
+      [
+       70.0,
+       73.0
+      ],
+      [
+       96.0,
+       98.0
+      ]
+     ],
+     [
+      46,
+      [
+       90.0,
+       94.0
+      ],
+      [
+       74.0,
+       77.0
+      ],
+      [
+       99.0,
+       101.0
+      ]
+     ],
+     [
+      48,
+      [
+       94.0,
+       98.0
+      ],
+      [
+       78.0,
+       81.0
+      ],
+      [
+       102.0,
+       104.0
+      ]
+     ],
+     [
+      50,
+      [
+       98.0,
+       102.0
+      ],
+      [
+       82.0,
+       85.0
+      ],
+      [
+       105.0,
+       108.0
+      ]
+     ],
+     [
+      52,
+      [
+       102.0,
+       106.0
+      ],
+      [
+       86.0,
+       90.0
+      ],
+      [
+       109.0,
+       112.0
+      ]
+     ],
+     [
+      54,
+      [
+       106.0,
+       110.0
+      ],
+      [
+       91.0,
+       95.0
+      ],
+      [
+       113.0,
+       116.0
+      ]
+     ],
+     [
+      56,
+      [
+       110.0,
+       114.0
+      ],
+      [
+       96.0,
+       102.0
+      ],
+      [
+       117.0,
+       121.0
+      ]
+     ],
+     [
+      58,
+      [
+       114.0,
+       118.0
+      ],
+      [
+       103.0,
+       108.0
+      ],
+      [
+       122.0,
+       126.0
+      ]
+     ],
+     [
+      60,
+      [
+       118.0,
+       122.0
+      ],
+      [
+       109.0,
+       114.0
+      ],
+      [
+       127.0,
+       132.0
+      ]
+     ],
+     [
+      62,
+      [
+       122.0,
+       126.0
+      ],
+      [
+       115.0,
+       121.0
+      ],
+      [
+       133.0,
+       138.0
+      ]
+     ],
+     [
+      64,
+      [
+       126.0,
+       130.0
+      ],
+      [
+       122.0,
+       128.0
+      ],
+      [
+       139.0,
+       144.0
+      ]
+     ],
+     [
+      66,
+      [
+       130.0,
+       134.0
+      ],
+      [
+       129.0,
+       134.0
+      ],
+      [
+       145.0,
+       150.0
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "fabrika",
+    "name": "Fabrika Meha",
+    "url": "https://fabrika-meha.ru/opredelit-razmer/",
+    "note": "\"universal size grid\", 5 cm a size from 46",
+    "columns": [
+     "bust",
+     "waist",
+     "hips"
+    ],
+    "rows": [
+     [
+      36,
+      [
+       72.0,
+       75.0
+      ],
+      [
+       49.0,
+       52.0
+      ],
+      [
+       79.0,
+       82.0
+      ]
+     ],
+     [
+      38,
+      [
+       75.0,
+       78.0
+      ],
+      [
+       53.0,
+       56.0
+      ],
+      [
+       82.0,
+       85.0
+      ]
+     ],
+     [
+      40,
+      [
+       78.0,
+       81.0
+      ],
+      [
+       57.0,
+       60.0
+      ],
+      [
+       85.0,
+       88.0
+      ]
+     ],
+     [
+      42,
+      [
+       82.0,
+       85.0
+      ],
+      [
+       61.0,
+       65.0
+      ],
+      [
+       88.0,
+       91.0
+      ]
+     ],
+     [
+      44,
+      [
+       86.0,
+       90.0
+      ],
+      [
+       66.0,
+       70.0
+      ],
+      [
+       92.0,
+       95.0
+      ]
+     ],
+     [
+      46,
+      [
+       91.0,
+       95.0
+      ],
+      [
+       71.0,
+       75.0
+      ],
+      [
+       96.0,
+       100.0
+      ]
+     ],
+     [
+      48,
+      [
+       96.0,
+       100.0
+      ],
+      [
+       76.0,
+       80.0
+      ],
+      [
+       101.0,
+       105.0
+      ]
+     ],
+     [
+      50,
+      [
+       101.0,
+       105.0
+      ],
+      [
+       81.0,
+       85.0
+      ],
+      [
+       106.0,
+       110.0
+      ]
+     ],
+     [
+      52,
+      [
+       106.0,
+       110.0
+      ],
+      [
+       86.0,
+       90.0
+      ],
+      [
+       111.0,
+       115.0
+      ]
+     ],
+     [
+      54,
+      [
+       111.0,
+       115.0
+      ],
+      [
+       91.0,
+       95.0
+      ],
+      [
+       116.0,
+       120.0
+      ]
+     ],
+     [
+      56,
+      [
+       116.0,
+       120.0
+      ],
+      [
+       96.0,
+       100.0
+      ],
+      [
+       121.0,
+       125.0
+      ]
+     ],
+     [
+      58,
+      [
+       121.0,
+       125.0
+      ],
+      [
+       101.0,
+       105.0
+      ],
+      [
+       126.0,
+       130.0
+      ]
+     ],
+     [
+      60,
+      [
+       126.0,
+       130.0
+      ],
+      [
+       106.0,
+       110.0
+      ],
+      [
+       131.0,
+       135.0
+      ]
+     ],
+     [
+      62,
+      [
+       131.0,
+       135.0
+      ],
+      [
+       111.0,
+       115.0
+      ],
+      [
+       136.0,
+       140.0
+      ]
+     ],
+     [
+      64,
+      [
+       136.0,
+       140.0
+      ],
+      [
+       116.0,
+       120.0
+      ],
+      [
+       141.0,
+       145.0
+      ]
+     ],
+     [
+      66,
+      [
+       141.0,
+       145.0
+      ],
+      [
+       121.0,
+       125.0
+      ],
+      [
+       146.0,
+       150.0
+      ]
+     ],
+     [
+      68,
+      [
+       146.0,
+       150.0
+      ],
+      [
+       126.0,
+       130.0
+      ],
+      [
+       151.0,
+       155.0
+      ]
+     ],
+     [
+      70,
+      [
+       151.0,
+       155.0
+      ],
+      [
+       131.0,
+       135.0
+      ],
+      [
+       156.0,
+       160.0
+      ]
+     ]
+    ]
+   }
+  ],
+  "men": [
+   {
+    "id": "ozon",
+    "name": "Ozon's chart (men, to confirm)",
+    "url": "https://xtkani.ru/tablica-razmerov-ozon/",
+    "note": "men's table published next to an exact copy of Ozon's women's chart; not confirmed on ozon.ru",
+    "columns": [
+     "chest",
+     "waist",
+     "hips"
+    ],
+    "rows": [
+     [
+      44,
+      [
+       88.0,
+       91.0
+      ],
+      [
+       78.0,
+       81.0
+      ],
+      [
+       94.0,
+       97.0
+      ]
+     ],
+     [
+      46,
+      [
+       92.0,
+       95.0
+      ],
+      [
+       82.0,
+       84.0
+      ],
+      [
+       98.0,
+       101.0
+      ]
+     ],
+     [
+      48,
+      [
+       96.0,
+       99.0
+      ],
+      [
+       85.0,
+       87.0
+      ],
+      [
+       102.0,
+       105.0
+      ]
+     ],
+     [
+      50,
+      [
+       100.0,
+       103.0
+      ],
+      [
+       88.0,
+       90.0
+      ],
+      [
+       106.0,
+       108.0
+      ]
+     ],
+     [
+      52,
+      [
+       104.0,
+       107.0
+      ],
+      [
+       91.0,
+       94.0
+      ],
+      [
+       109.0,
+       112.0
+      ]
+     ],
+     [
+      54,
+      [
+       108.0,
+       111.0
+      ],
+      [
+       95.0,
+       99.0
+      ],
+      [
+       112.0,
+       116.0
+      ]
+     ],
+     [
+      56,
+      [
+       112.0,
+       115.0
+      ],
+      [
+       100.0,
+       107.0
+      ],
+      [
+       116.0,
+       120.0
+      ]
+     ],
+     [
+      58,
+      [
+       116.0,
+       119.0
+      ],
+      [
+       107.0,
+       110.0
+      ],
+      [
+       121.0,
+       124.0
+      ]
+     ],
+     [
+      60,
+      [
+       120.0,
+       124.0
+      ],
+      [
+       111.0,
+       115.0
+      ],
+      [
+       124.0,
+       128.0
+      ]
+     ],
+     [
+      62,
+      [
+       125.0,
+       128.0
+      ],
+      [
+       116.0,
+       120.0
+      ],
+      [
+       129.0,
+       133.0
+      ]
+     ],
+     [
+      64,
+      [
+       128.0,
+       131.0
+      ],
+      [
+       121.0,
+       125.0
+      ],
+      [
+       133.0,
+       134.0
+      ]
+     ],
+     [
+      66,
+      [
+       132.0,
+       135.0
+      ],
+      [
+       126.0,
+       130.0
+      ],
+      [
+       134.0,
+       136.0
+      ]
+     ],
+     [
+      68,
+      [
+       136.0,
+       139.0
+      ],
+      [
+       131.0,
+       136.0
+      ],
+      [
+       137.0,
+       140.0
+      ]
+     ],
+     [
+      70,
+      [
+       140.0,
+       143.0
+      ],
+      [
+       137.0,
+       140.0
+      ],
+      [
+       141.0,
+       145.0
+      ]
+     ],
+     [
+      72,
+      [
+       144.0,
+       147.0
+      ],
+      [
+       141.0,
+       144.0
+      ],
+      [
+       145.0,
+       148.0
+      ]
+     ],
+     [
+      74,
+      [
+       148.0,
+       151.0
+      ],
+      [
+       145.0,
+       148.0
+      ],
+      [
+       149.0,
+       152.0
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "skillbox",
+    "name": "Skillbox",
+    "url": "https://skillbox.ru/media/design/tablicy-razmerov-odezhdy-kak-opredelit-svoy-i-perevesti-s-m-l-xl-v-rossiyskuyu-setku/",
+    "note": "the classic Russian table, 4 cm a size",
+    "columns": [
+     "chest",
+     "waist",
+     "hips"
+    ],
+    "rows": [
+     [
+      44,
+      [
+       88.0,
+       92.0
+      ],
+      [
+       76.0,
+       80.0
+      ],
+      [
+       90.0,
+       94.0
+      ]
+     ],
+     [
+      46,
+      [
+       92.0,
+       96.0
+      ],
+      [
+       80.0,
+       84.0
+      ],
+      [
+       94.0,
+       98.0
+      ]
+     ],
+     [
+      48,
+      [
+       96.0,
+       100.0
+      ],
+      [
+       84.0,
+       88.0
+      ],
+      [
+       98.0,
+       102.0
+      ]
+     ],
+     [
+      50,
+      [
+       100.0,
+       104.0
+      ],
+      [
+       88.0,
+       92.0
+      ],
+      [
+       102.0,
+       106.0
+      ]
+     ],
+     [
+      52,
+      [
+       104.0,
+       108.0
+      ],
+      [
+       92.0,
+       96.0
+      ],
+      [
+       106.0,
+       110.0
+      ]
+     ],
+     [
+      54,
+      [
+       108.0,
+       112.0
+      ],
+      [
+       96.0,
+       100.0
+      ],
+      [
+       110.0,
+       114.0
+      ]
+     ],
+     [
+      56,
+      [
+       112.0,
+       116.0
+      ],
+      [
+       100.0,
+       104.0
+      ],
+      [
+       114.0,
+       118.0
+      ]
+     ],
+     [
+      58,
+      [
+       116.0,
+       120.0
+      ],
+      [
+       104.0,
+       108.0
+      ],
+      [
+       118.0,
+       122.0
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "invoka",
+    "name": "Invoka",
+    "url": "https://invoka.ru/tablica-razmerov-muzhskoy-odezhdy",
+    "note": "men's clothing shop, chest and waist",
+    "columns": [
+     "chest",
+     "waist",
+     "hips"
+    ],
+    "rows": [
+     [
+      44,
+      [
+       86.0,
+       90.0
+      ],
+      [
+       70.0,
+       76.0
+      ],
+      null
+     ],
+     [
+      46,
+      [
+       90.0,
+       94.0
+      ],
+      [
+       76.0,
+       82.0
+      ],
+      null
+     ],
+     [
+      48,
+      [
+       94.0,
+       98.0
+      ],
+      [
+       82.0,
+       88.0
+      ],
+      null
+     ],
+     [
+      50,
+      [
+       98.0,
+       102.0
+      ],
+      [
+       88.0,
+       94.0
+      ],
+      null
+     ],
+     [
+      52,
+      [
+       102.0,
+       106.0
+      ],
+      [
+       94.0,
+       100.0
+      ],
+      null
+     ],
+     [
+      54,
+      [
+       106.0,
+       110.0
+      ],
+      [
+       100.0,
+       106.0
+      ],
+      null
+     ],
+     [
+      56,
+      [
+       110.0,
+       114.0
+      ],
+      [
+       106.0,
+       112.0
+      ],
+      null
+     ],
+     [
+      58,
+      [
+       114.0,
+       118.0
+      ],
+      [
+       112.0,
+       118.0
+      ],
+      null
+     ],
+     [
+      60,
+      [
+       118.0,
+       122.0
+      ],
+      [
+       118.0,
+       124.0
+      ],
+      null
+     ],
+     [
+      62,
+      [
+       122.0,
+       126.0
+      ],
+      [
+       124.0,
+       130.0
+      ],
+      null
+     ]
+    ]
+   },
+   {
+    "id": "gozha",
+    "name": "Gozha",
+    "url": "https://gozha.store/blog/tpost/tablitsa-razmerov-muzhskoy-odezhdy",
+    "note": "men's clothing shop",
+    "columns": [
+     "chest",
+     "waist",
+     "hips"
+    ],
+    "rows": [
+     [
+      44,
+      [
+       84.0,
+       89.0
+      ],
+      [
+       70.0,
+       75.0
+      ],
+      [
+       88.0,
+       92.0
+      ]
+     ],
+     [
+      46,
+      [
+       90.0,
+       95.0
+      ],
+      [
+       76.0,
+       81.0
+      ],
+      [
+       93.0,
+       97.0
+      ]
+     ],
+     [
+      48,
+      [
+       96.0,
+       100.0
+      ],
+      [
+       82.0,
+       86.0
+      ],
+      [
+       98.0,
+       102.0
+      ]
+     ],
+     [
+      50,
+      [
+       101.0,
+       105.0
+      ],
+      [
+       87.0,
+       92.0
+      ],
+      [
+       103.0,
+       107.0
+      ]
+     ],
+     [
+      52,
+      [
+       106.0,
+       110.0
+      ],
+      [
+       93.0,
+       98.0
+      ],
+      [
+       108.0,
+       112.0
+      ]
+     ],
+     [
+      54,
+      [
+       111.0,
+       116.0
+      ],
+      [
+       99.0,
+       104.0
+      ],
+      [
+       113.0,
+       117.0
+      ]
+     ],
+     [
+      56,
+      [
+       117.0,
+       122.0
+      ],
+      [
+       105.0,
+       110.0
+      ],
+      [
+       118.0,
+       122.0
+      ]
+     ],
+     [
+      58,
+      [
+       123.0,
+       128.0
+      ],
+      [
+       111.0,
+       117.0
+      ],
+      [
+       123.0,
+       127.0
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "baby",
+    "name": "Baby.ru",
+    "url": "https://www.baby.ru/articles/stil/razmer-muzhskoy-odezhdy/",
+    "note": "\"grid of standard Russian sizes\", men",
+    "columns": [
+     "chest",
+     "waist",
+     "hips"
+    ],
+    "rows": [
+     [
+      42,
+      [
+       82.0,
+       85.0
+      ],
+      [
+       62.0,
+       67.0
+      ],
+      [
+       87.0,
+       90.0
+      ]
+     ],
+     [
+      44,
+      [
+       86.0,
+       89.0
+      ],
+      [
+       68.0,
+       72.0
+      ],
+      [
+       91.0,
+       94.0
+      ]
+     ],
+     [
+      46,
+      [
+       90.0,
+       93.0
+      ],
+      [
+       73.0,
+       78.0
+      ],
+      [
+       95.0,
+       98.0
+      ]
+     ],
+     [
+      48,
+      [
+       94.0,
+       97.0
+      ],
+      [
+       79.0,
+       84.0
+      ],
+      [
+       99.0,
+       102.0
+      ]
+     ],
+     [
+      50,
+      [
+       98.0,
+       101.0
+      ],
+      [
+       85.0,
+       90.0
+      ],
+      [
+       103.0,
+       106.0
+      ]
+     ],
+     [
+      52,
+      [
+       102.0,
+       105.0
+      ],
+      [
+       91.0,
+       96.0
+      ],
+      [
+       107.0,
+       109.0
+      ]
+     ],
+     [
+      54,
+      [
+       106.0,
+       109.0
+      ],
+      [
+       97.0,
+       102.0
+      ],
+      [
+       110.0,
+       113.0
+      ]
+     ],
+     [
+      56,
+      [
+       110.0,
+       113.0
+      ],
+      [
+       103.0,
+       108.0
+      ],
+      [
+       114.0,
+       117.0
+      ]
+     ],
+     [
+      58,
+      [
+       114.0,
+       117.0
+      ],
+      [
+       109.0,
+       114.0
+      ],
+      [
+       118.0,
+       121.0
+      ]
+     ],
+     [
+      60,
+      [
+       118.0,
+       121.0
+      ],
+      [
+       115.0,
+       119.0
+      ],
+      [
+       122.0,
+       125.0
+      ]
+     ],
+     [
+      62,
+      [
+       122.0,
+       125.0
+      ],
+      [
+       120.0,
+       122.0
+      ],
+      [
+       126.0,
+       129.0
+      ]
+     ],
+     [
+      64,
+      [
+       126.0,
+       129.0
+      ],
+      [
+       123.0,
+       125.0
+      ],
+      [
+       130.0,
+       132.0
+      ]
+     ],
+     [
+      66,
+      [
+       130.0,
+       133.0
+      ],
+      [
+       126.0,
+       129.0
+      ],
+      [
+       133.0,
+       134.0
+      ]
+     ],
+     [
+      68,
+      [
+       134.0,
+       137.0
+      ],
+      [
+       130.0,
+       134.0
+      ],
+      [
+       135.0,
+       137.0
+      ]
+     ],
+     [
+      70,
+      [
+       138.0,
+       141.0
+      ],
+      [
+       135.0,
+       138.0
+      ],
+      [
+       138.0,
+       139.0
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "rows": [
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "XS",
+   "body": [
+    76.0,
+    80.0
+   ],
+   "ru": 40,
+   "ozon": 38,
+   "no_data": false,
+   "now": [
+    [
+     42,
+     299
+    ]
+   ],
+   "listings": 299,
+   "changes": 298,
+   "held": 1,
+   "your_call": 299,
+   "tables_accept": [
+    "38",
+    "40",
+    "38",
+    "40",
+    "38/40"
+   ],
+   "categories": [
+    "Blouse",
+    "Down Jacket",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Sweater",
+    "T-Shirt",
+    "Tank Top",
+    "Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "S",
+   "body": [
+    80.0,
+    89.5
+   ],
+   "ru": 44,
+   "ozon": 42,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     344
+    ],
+    [
+     42,
+     2
+    ]
+   ],
+   "listings": 346,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "40/42/44",
+    "40/42/44",
+    "40/42/44",
+    "40/42/44",
+    "40/42/44"
+   ],
+   "categories": [
+    "Blouse",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Sweater",
+    "T-Shirt",
+    "Tank Top",
+    "Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "M",
+   "body": [
+    89.5,
+    99.75
+   ],
+   "ru": 46,
+   "ozon": 46,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     333
+    ]
+   ],
+   "listings": 333,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44/46/48",
+    "46/48/50",
+    "46/48/50",
+    "46/48/50",
+    "46/48"
+   ],
+   "categories": [
+    "Blouse",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Sweater",
+    "T-Shirt",
+    "Tank Top",
+    "Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "L",
+   "body": [
+    99.75,
+    111.0
+   ],
+   "ru": 52,
+   "ozon": 52,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     325
+    ],
+    [
+     50,
+     2
+    ]
+   ],
+   "listings": 327,
+   "changes": 324,
+   "held": 1,
+   "your_call": 1,
+   "tables_accept": [
+    "50/52/54",
+    "50/52/54",
+    "50/52/54",
+    "50/52/54",
+    "50/52"
+   ],
+   "categories": [
+    "Blouse",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Sweater",
+    "T-Shirt",
+    "Tank Top",
+    "Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "XL",
+   "body": [
+    111.0,
+    123.0
+   ],
+   "ru": 58,
+   "ozon": 58,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     236
+    ],
+    [
+     54,
+     1
+    ]
+   ],
+   "listings": 237,
+   "changes": 236,
+   "held": 1,
+   "your_call": 1,
+   "tables_accept": [
+    "56/58/60",
+    "—",
+    "56/58",
+    "56/58/60",
+    "54/56/58"
+   ],
+   "categories": [
+    "Blouse",
+    "Coat",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Sweater",
+    "T-Shirt",
+    "Tank Top",
+    "Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "XXL",
+   "body": [
+    123.0,
+    129.0
+   ],
+   "ru": 62,
+   "ozon": 62,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     38
+    ]
+   ],
+   "listings": 38,
+   "changes": 38,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "62/64",
+    "—",
+    "58/60",
+    "62/64",
+    "58/60"
+   ],
+   "categories": [
+    "Jacket",
+    "Nightgown",
+    "Pajama"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "UK 6",
+   "body": [
+    76.0,
+    80.0
+   ],
+   "ru": 40,
+   "ozon": 38,
+   "no_data": false,
+   "now": [
+    [
+     40,
+     871
+    ]
+   ],
+   "listings": 871,
+   "changes": 0,
+   "held": 0,
+   "your_call": 852,
+   "tables_accept": [
+    "38",
+    "40",
+    "38",
+    "40",
+    "38/40"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Cardigan",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top",
+    "Waistcoat"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "UK 8",
+   "body": [
+    80.0,
+    84.5
+   ],
+   "ru": 42,
+   "ozon": 40,
+   "no_data": false,
+   "now": [
+    [
+     42,
+     680
+    ]
+   ],
+   "listings": 680,
+   "changes": 0,
+   "held": 0,
+   "your_call": 660,
+   "tables_accept": [
+    "40",
+    "40/42",
+    "40/42",
+    "40/42",
+    "40/42"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Cardigan",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Parka",
+    "Shirt",
+    "Sweater",
+    "T-Shirt",
+    "Tank Top",
+    "Top",
+    "Waistcoat"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "UK 10",
+   "body": [
+    84.5,
+    89.5
+   ],
+   "ru": 44,
+   "ozon": 44,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     619
+    ]
+   ],
+   "listings": 619,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "42/44",
+    "42/44",
+    "44",
+    "42/44",
+    "44"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Cardigan",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Parka",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top",
+    "Waistcoat"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "UK 12",
+   "body": [
+    89.5,
+    94.5
+   ],
+   "ru": 46,
+   "ozon": 46,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     643
+    ]
+   ],
+   "listings": 643,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44/46",
+    "46",
+    "46",
+    "46",
+    "46"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Cardigan",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Parka",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top",
+    "Waistcoat"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "UK 14",
+   "body": [
+    94.5,
+    99.75
+   ],
+   "ru": 48,
+   "ozon": 48,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     601
+    ]
+   ],
+   "listings": 601,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "46/48",
+    "48/50",
+    "48/50",
+    "48/50",
+    "48"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Cardigan",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Parka",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top",
+    "Waistcoat"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "UK 16",
+   "body": [
+    99.75,
+    105.25
+   ],
+   "ru": 50,
+   "ozon": 50,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     504
+    ]
+   ],
+   "listings": 504,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "50",
+    "50/52",
+    "50/52",
+    "50/52",
+    "50"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Cardigan",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Parka",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top",
+    "Waistcoat"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "UK 18",
+   "body": [
+    105.25,
+    111.0
+   ],
+   "ru": 52,
+   "ozon": 54,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     501
+    ]
+   ],
+   "listings": 501,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "52/54",
+    "54",
+    "52/54",
+    "54",
+    "52"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Cardigan",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Parka",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top",
+    "Waistcoat"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "UK 20",
+   "body": [
+    111.0,
+    117.0
+   ],
+   "ru": 56,
+   "ozon": 56,
+   "no_data": false,
+   "now": [
+    [
+     54,
+     420
+    ]
+   ],
+   "listings": 420,
+   "changes": 399,
+   "held": 21,
+   "your_call": 0,
+   "tables_accept": [
+    "56",
+    "56",
+    "56",
+    "56/58",
+    "54"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Cardigan",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Parka",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top",
+    "Waistcoat"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "UK 22",
+   "body": [
+    117.0,
+    123.0
+   ],
+   "ru": 58,
+   "ozon": 58,
+   "no_data": false,
+   "now": [
+    [
+     56,
+     355
+    ]
+   ],
+   "listings": 355,
+   "changes": 334,
+   "held": 21,
+   "your_call": 0,
+   "tables_accept": [
+    "58/60",
+    "—",
+    "56/58",
+    "60",
+    "56/58"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Cardigan",
+    "Coat",
+    "Down Jacket",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Parka",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top",
+    "Waistcoat"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "bust",
+   "size": "UK 24",
+   "body": [
+    123.0,
+    129.0
+   ],
+   "ru": 62,
+   "ozon": 62,
+   "no_data": false,
+   "now": [
+    [
+     58,
+     146
+    ]
+   ],
+   "listings": 146,
+   "changes": 125,
+   "held": 21,
+   "your_call": 0,
+   "tables_accept": [
+    "62/64",
+    "—",
+    "58/60",
+    "62/64",
+    "58/60"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Cardigan",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Shirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "XS",
+   "body": [
+    84.0,
+    88.0
+   ],
+   "ru": 40,
+   "ozon": 40,
+   "no_data": false,
+   "now": [
+    [
+     42,
+     60
+    ],
+    [
+     48,
+     1
+    ]
+   ],
+   "listings": 61,
+   "changes": 53,
+   "held": 8,
+   "your_call": 0,
+   "tables_accept": [
+    "38/40",
+    "40",
+    "40",
+    "40",
+    "40"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "S",
+   "body": [
+    88.0,
+    97.5
+   ],
+   "ru": 44,
+   "ozon": 42,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     102
+    ],
+    [
+     42,
+     4
+    ]
+   ],
+   "listings": 106,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "42/44",
+    "42/44/46",
+    "40/42/44",
+    "40/42/44",
+    "42/44/46"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "M",
+   "body": [
+    97.5,
+    107.5
+   ],
+   "ru": 46,
+   "ozon": 48,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     114
+    ],
+    [
+     52,
+     2
+    ]
+   ],
+   "listings": 116,
+   "changes": 2,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "46/48/50",
+    "46/48/50",
+    "46/48/50",
+    "46/48/50",
+    "46/48/50"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "L",
+   "body": [
+    107.5,
+    118.0
+   ],
+   "ru": 52,
+   "ozon": 52,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     102
+    ],
+    [
+     54,
+     3
+    ],
+    [
+     50,
+     3
+    ]
+   ],
+   "listings": 108,
+   "changes": 99,
+   "held": 6,
+   "your_call": 0,
+   "tables_accept": [
+    "52/54",
+    "52/54",
+    "52/54",
+    "52/54",
+    "50/52/54"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "XL",
+   "body": [
+    118.0,
+    130.0
+   ],
+   "ru": 58,
+   "ozon": 58,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     58
+    ],
+    [
+     54,
+     2
+    ],
+    [
+     56,
+     1
+    ]
+   ],
+   "listings": 61,
+   "changes": 52,
+   "held": 8,
+   "your_call": 0,
+   "tables_accept": [
+    "56/58/60",
+    "—",
+    "56/58/60",
+    "56/58/60",
+    "54/56/58"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "XXL",
+   "body": [
+    130.0,
+    136.0
+   ],
+   "ru": 62,
+   "ozon": 62,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     1
+    ]
+   ],
+   "listings": 1,
+   "changes": 1,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "62/64",
+    "—",
+    "—",
+    "60/62",
+    "60"
+   ],
+   "categories": [
+    "Underwear"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 6",
+   "body": [
+    84.0,
+    88.0
+   ],
+   "ru": 40,
+   "ozon": 40,
+   "no_data": false,
+   "now": [
+    [
+     40,
+     672
+    ]
+   ],
+   "listings": 672,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "38/40",
+    "40",
+    "40",
+    "40",
+    "40"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underskirt",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 8",
+   "body": [
+    88.0,
+    92.5
+   ],
+   "ru": 42,
+   "ozon": 42,
+   "no_data": false,
+   "now": [
+    [
+     42,
+     626
+    ]
+   ],
+   "listings": 626,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "42",
+    "42",
+    "40",
+    "40",
+    "42"
+   ],
+   "categories": [
+    "Shapewear",
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underskirt",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 10",
+   "body": [
+    92.5,
+    97.5
+   ],
+   "ru": 44,
+   "ozon": 44,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     573
+    ]
+   ],
+   "listings": 573,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44",
+    "44/46",
+    "42/44",
+    "42/44",
+    "44/46"
+   ],
+   "categories": [
+    "Shapewear",
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underskirt",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 12",
+   "body": [
+    97.5,
+    102.5
+   ],
+   "ru": 46,
+   "ozon": 46,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     601
+    ]
+   ],
+   "listings": 601,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "46",
+    "46/48",
+    "46",
+    "46",
+    "46/48"
+   ],
+   "categories": [
+    "Shapewear",
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underskirt",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 14",
+   "body": [
+    102.5,
+    107.5
+   ],
+   "ru": 48,
+   "ozon": 50,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     611
+    ],
+    [
+     50,
+     10
+    ]
+   ],
+   "listings": 621,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "48/50",
+    "48/50",
+    "48/50",
+    "48/50",
+    "48/50"
+   ],
+   "categories": [
+    "Shapewear",
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underskirt",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 16",
+   "body": [
+    107.5,
+    112.5
+   ],
+   "ru": 52,
+   "ozon": 52,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     584
+    ],
+    [
+     52,
+     10
+    ]
+   ],
+   "listings": 594,
+   "changes": 581,
+   "held": 3,
+   "your_call": 0,
+   "tables_accept": [
+    "52",
+    "52",
+    "52",
+    "52",
+    "50/52"
+   ],
+   "categories": [
+    "Shapewear",
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underskirt",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 18",
+   "body": [
+    112.5,
+    118.0
+   ],
+   "ru": 54,
+   "ozon": 54,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     532
+    ],
+    [
+     54,
+     7
+    ]
+   ],
+   "listings": 539,
+   "changes": 529,
+   "held": 3,
+   "your_call": 0,
+   "tables_accept": [
+    "54",
+    "54/56",
+    "54",
+    "54",
+    "52/54"
+   ],
+   "categories": [
+    "Shapewear",
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underskirt",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 20",
+   "body": [
+    118.0,
+    124.0
+   ],
+   "ru": 56,
+   "ozon": 56,
+   "no_data": false,
+   "now": [
+    [
+     54,
+     463
+    ],
+    [
+     56,
+     5
+    ]
+   ],
+   "listings": 468,
+   "changes": 460,
+   "held": 3,
+   "your_call": 0,
+   "tables_accept": [
+    "56/58",
+    "56",
+    "56/58",
+    "56/58",
+    "54/56"
+   ],
+   "categories": [
+    "Shapewear",
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underskirt",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 22",
+   "body": [
+    124.0,
+    130.0
+   ],
+   "ru": 58,
+   "ozon": 58,
+   "no_data": false,
+   "now": [
+    [
+     56,
+     409
+    ],
+    [
+     60,
+     4
+    ]
+   ],
+   "listings": 413,
+   "changes": 406,
+   "held": 3,
+   "your_call": 0,
+   "tables_accept": [
+    "58/60",
+    "—",
+    "58/60",
+    "58/60",
+    "58"
+   ],
+   "categories": [
+    "Shapewear",
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underskirt",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 24",
+   "body": [
+    130.0,
+    136.0
+   ],
+   "ru": 62,
+   "ozon": 62,
+   "no_data": false,
+   "now": [
+    [
+     58,
+     286
+    ]
+   ],
+   "listings": 286,
+   "changes": 284,
+   "held": 2,
+   "your_call": 0,
+   "tables_accept": [
+    "62/64",
+    "—",
+    "—",
+    "60/62",
+    "60"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 26",
+   "body": [
+    136.0,
+    142.0
+   ],
+   "ru": 64,
+   "ozon": 64,
+   "no_data": false,
+   "now": [
+    [
+     60,
+     33
+    ]
+   ],
+   "listings": 33,
+   "changes": 33,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "64/66",
+    "—",
+    "—",
+    "62/64",
+    "62"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "women",
+   "measure": "hips",
+   "size": "UK 28",
+   "body": [
+    142.0,
+    148.0
+   ],
+   "ru": 68,
+   "ozon": 68,
+   "no_data": false,
+   "now": [
+    [
+     62,
+     27
+    ]
+   ],
+   "listings": 27,
+   "changes": 27,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "68/70",
+    "—",
+    "—",
+    "64/66",
+    "64/66"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "XS",
+   "body": [
+    80.5,
+    86.5
+   ],
+   "ru": 42,
+   "ozon": null,
+   "no_data": true,
+   "now": [
+    [
+     42,
+     8
+    ]
+   ],
+   "listings": 8,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "—",
+    "—",
+    "—",
+    "44",
+    "42"
+   ],
+   "categories": [
+    "Pajama",
+    "T-Shirt",
+    "Tank Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "S",
+   "body": [
+    83.5,
+    93.5
+   ],
+   "ru": 44,
+   "ozon": 44,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     24
+    ]
+   ],
+   "listings": 24,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44/46",
+    "44/46",
+    "44/46",
+    "44/46",
+    "42/44/46"
+   ],
+   "categories": [
+    "Shirt"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "S",
+   "body": [
+    86.5,
+    95.5
+   ],
+   "ru": 44,
+   "ozon": 44,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     480
+    ]
+   ],
+   "listings": 480,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44/46",
+    "44/46",
+    "44/46/48",
+    "44/46",
+    "44/46/48"
+   ],
+   "categories": [
+    "Coat",
+    "Down Jacket",
+    "Hoodie",
+    "Jacket",
+    "Pajama",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "M",
+   "body": [
+    93.5,
+    104.5
+   ],
+   "ru": 48,
+   "ozon": 48,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     28
+    ]
+   ],
+   "listings": 28,
+   "changes": 28,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "46/48/50",
+    "46/48/50",
+    "48/50/52",
+    "48/50",
+    "48/50/52"
+   ],
+   "categories": [
+    "Shirt"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "M",
+   "body": [
+    95.5,
+    103.0
+   ],
+   "ru": 48,
+   "ozon": 48,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     422
+    ]
+   ],
+   "listings": 422,
+   "changes": 422,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "48/50",
+    "48/50",
+    "48/50",
+    "48/50",
+    "48/50/52"
+   ],
+   "categories": [
+    "Coat",
+    "Down Jacket",
+    "Hoodie",
+    "Jacket",
+    "Pajama",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "L",
+   "body": [
+    103.0,
+    110.5
+   ],
+   "ru": 52,
+   "ozon": 52,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     391
+    ],
+    [
+     46,
+     3
+    ]
+   ],
+   "listings": 394,
+   "changes": 394,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "52/54",
+    "52/54",
+    "52/54",
+    "50/52",
+    "52/54"
+   ],
+   "categories": [
+    "Coat",
+    "Down Jacket",
+    "Hoodie",
+    "Jacket",
+    "Pajama",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "L",
+   "body": [
+    104.5,
+    114.5
+   ],
+   "ru": 54,
+   "ozon": 54,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     26
+    ]
+   ],
+   "listings": 26,
+   "changes": 26,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "52/54/56",
+    "52/54/56",
+    "52/54/56",
+    "52/54",
+    "54/56"
+   ],
+   "categories": [
+    "Shirt"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "XL",
+   "body": [
+    110.5,
+    118.0
+   ],
+   "ru": 56,
+   "ozon": 56,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     403
+    ],
+    [
+     48,
+     3
+    ]
+   ],
+   "listings": 406,
+   "changes": 406,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "56/58",
+    "54/56/58",
+    "56/58",
+    "54",
+    "56/58"
+   ],
+   "categories": [
+    "Coat",
+    "Down Jacket",
+    "Hoodie",
+    "Jacket",
+    "Pajama",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "XL",
+   "body": [
+    114.5,
+    119.5
+   ],
+   "ru": 58,
+   "ozon": 58,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     27
+    ]
+   ],
+   "listings": 27,
+   "changes": 27,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "58",
+    "56/58",
+    "58/60",
+    "54/56",
+    "58/60"
+   ],
+   "categories": [
+    "Shirt"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "XXL",
+   "body": [
+    118.0,
+    125.5
+   ],
+   "ru": 60,
+   "ozon": 60,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     435
+    ],
+    [
+     50,
+     3
+    ]
+   ],
+   "listings": 438,
+   "changes": 438,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "58/60",
+    "—",
+    "60/62",
+    "56/58",
+    "60/62"
+   ],
+   "categories": [
+    "Coat",
+    "Down Jacket",
+    "Hoodie",
+    "Jacket",
+    "Pajama",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt",
+    "Tank Top",
+    "Top"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "XXL",
+   "body": [
+    119.5,
+    129.5
+   ],
+   "ru": 60,
+   "ozon": 60,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     26
+    ]
+   ],
+   "listings": 26,
+   "changes": 26,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "60/62/64",
+    "—",
+    "60/62",
+    "56/58",
+    "60/62/64"
+   ],
+   "categories": [
+    "Shirt"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "chest",
+   "size": "3XL",
+   "body": [
+    125.5,
+    132.0
+   ],
+   "ru": 64,
+   "ozon": 64,
+   "no_data": false,
+   "now": [
+    [
+     54,
+     1
+    ]
+   ],
+   "listings": 1,
+   "changes": 1,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "62/64",
+    "—",
+    "—",
+    "—",
+    "64/66"
+   ],
+   "categories": [
+    "Pajama"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "XS",
+   "body": [
+    64.0,
+    73.0
+   ],
+   "ru": 42,
+   "ozon": null,
+   "no_data": true,
+   "now": [
+    [
+     42,
+     6
+    ]
+   ],
+   "listings": 6,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "—",
+    "—",
+    "—",
+    "—",
+    "42/44"
+   ],
+   "categories": [
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "XS",
+   "body": [
+    70.5,
+    75.5
+   ],
+   "ru": 42,
+   "ozon": null,
+   "no_data": true,
+   "now": [
+    [
+     42,
+     2
+    ]
+   ],
+   "listings": 2,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "—",
+    "—",
+    "44",
+    "44",
+    "44/46"
+   ],
+   "categories": [
+    "Underwear"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "S",
+   "body": [
+    73.0,
+    83.5
+   ],
+   "ru": 44,
+   "ozon": 46,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     17
+    ]
+   ],
+   "listings": 17,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44/46",
+    "44/46",
+    "44/46",
+    "44/46/48",
+    "46/48"
+   ],
+   "categories": [
+    "Shorts",
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "S",
+   "body": [
+    75.5,
+    82.5
+   ],
+   "ru": 44,
+   "ozon": 44,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     214
+    ]
+   ],
+   "listings": 214,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44",
+    "44/46",
+    "46",
+    "46",
+    "46/48"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "M",
+   "body": [
+    82.5,
+    90.0
+   ],
+   "ru": 48,
+   "ozon": 48,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     233
+    ]
+   ],
+   "listings": 233,
+   "changes": 233,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "46/48/50",
+    "46/48/50",
+    "48",
+    "48/50",
+    "50"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "M",
+   "body": [
+    83.5,
+    88.5
+   ],
+   "ru": 48,
+   "ozon": 48,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     20
+    ]
+   ],
+   "listings": 20,
+   "changes": 20,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "48",
+    "48",
+    "48",
+    "48/50",
+    "50"
+   ],
+   "categories": [
+    "Shorts",
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "L",
+   "body": [
+    88.5,
+    99.5
+   ],
+   "ru": 52,
+   "ozon": 52,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     21
+    ]
+   ],
+   "listings": 21,
+   "changes": 21,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "50/52/54",
+    "50/52/54",
+    "50/52",
+    "50/52",
+    "52/54"
+   ],
+   "categories": [
+    "Shorts",
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "L",
+   "body": [
+    90.0,
+    98.0
+   ],
+   "ru": 52,
+   "ozon": 52,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     232
+    ]
+   ],
+   "listings": 232,
+   "changes": 230,
+   "held": 2,
+   "your_call": 0,
+   "tables_accept": [
+    "52/54",
+    "50/52/54",
+    "50/52",
+    "50/52",
+    "52"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "XL",
+   "body": [
+    98.0,
+    105.5
+   ],
+   "ru": 56,
+   "ozon": 56,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     217
+    ]
+   ],
+   "listings": 217,
+   "changes": 215,
+   "held": 2,
+   "your_call": 0,
+   "tables_accept": [
+    "56",
+    "54/56/58",
+    "54",
+    "54",
+    "54/56"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "XL",
+   "body": [
+    99.5,
+    104.5
+   ],
+   "ru": 56,
+   "ozon": 56,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     19
+    ]
+   ],
+   "listings": 19,
+   "changes": 19,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "56",
+    "56",
+    "54",
+    "54",
+    "54/56"
+   ],
+   "categories": [
+    "Shorts",
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "XXL",
+   "body": [
+    104.5,
+    114.5
+   ],
+   "ru": 58,
+   "ozon": 58,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     19
+    ]
+   ],
+   "listings": 19,
+   "changes": 19,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "58/60",
+    "—",
+    "56/58",
+    "56/58",
+    "56/58"
+   ],
+   "categories": [
+    "Shorts",
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "XXL",
+   "body": [
+    105.5,
+    113.0
+   ],
+   "ru": 58,
+   "ozon": 58,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     215
+    ]
+   ],
+   "listings": 215,
+   "changes": 214,
+   "held": 1,
+   "your_call": 0,
+   "tables_accept": [
+    "58/60",
+    "—",
+    "56",
+    "56/58",
+    "56/58"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "3XL",
+   "body": [
+    113.0,
+    119.5
+   ],
+   "ru": 60,
+   "ozon": 60,
+   "no_data": false,
+   "now": [
+    [
+     54,
+     24
+    ]
+   ],
+   "listings": 24,
+   "changes": 21,
+   "held": 3,
+   "your_call": 2,
+   "tables_accept": [
+    "60/62",
+    "—",
+    "58",
+    "58",
+    "60"
+   ],
+   "categories": [
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "M&S",
+   "gender": "men",
+   "measure": "waist",
+   "size": "4XL",
+   "body": [
+    119.5,
+    125.5
+   ],
+   "ru": 64,
+   "ozon": 64,
+   "no_data": false,
+   "now": [
+    [
+     56,
+     1
+    ]
+   ],
+   "listings": 1,
+   "changes": 1,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "64",
+    "—",
+    "60",
+    "—",
+    "62/64"
+   ],
+   "categories": [
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "XXS",
+   "body": [
+    75.0,
+    78.0
+   ],
+   "ru": 38,
+   "ozon": 38,
+   "no_data": false,
+   "now": [
+    [
+     40,
+     163
+    ]
+   ],
+   "listings": 163,
+   "changes": 163,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "38",
+    "—",
+    "38",
+    "—",
+    "38"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Bodysuit",
+    "Clothing Set",
+    "Coat",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "Swimwear",
+    "T-Shirt",
+    "Top",
+    "Windbreaker"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "XS",
+   "body": [
+    78.0,
+    82.0
+   ],
+   "ru": 40,
+   "ozon": 40,
+   "no_data": false,
+   "now": [
+    [
+     42,
+     1061
+    ]
+   ],
+   "listings": 1061,
+   "changes": 1061,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "38/40",
+    "40",
+    "40",
+    "40",
+    "40"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Bodysuit",
+    "Clothing Set",
+    "Coat",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Poncho",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "Swimwear",
+    "T-Shirt",
+    "Top",
+    "Windbreaker"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "S",
+   "body": [
+    82.0,
+    90.0
+   ],
+   "ru": 44,
+   "ozon": 42,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     1122
+    ]
+   ],
+   "listings": 1122,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "40/42/44",
+    "42/44",
+    "42/44",
+    "42/44",
+    "42/44"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Bodysuit",
+    "Clothing Set",
+    "Coat",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Poncho",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "Swimwear",
+    "T-Shirt",
+    "Top",
+    "Windbreaker"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "M",
+   "body": [
+    90.0,
+    98.0
+   ],
+   "ru": 46,
+   "ozon": 46,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     1100
+    ]
+   ],
+   "listings": 1100,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44/46",
+    "46/48",
+    "46/48",
+    "46/48",
+    "46/48"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Bodysuit",
+    "Clothing Set",
+    "Coat",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Poncho",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "Swimwear",
+    "T-Shirt",
+    "Top",
+    "Windbreaker"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "L",
+   "body": [
+    98.0,
+    107.0
+   ],
+   "ru": 50,
+   "ozon": 50,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     1035
+    ]
+   ],
+   "listings": 1035,
+   "changes": 1035,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "48/50/52",
+    "50/52",
+    "50/52",
+    "50/52",
+    "48/50"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Bodysuit",
+    "Clothing Set",
+    "Coat",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "Swimwear",
+    "T-Shirt",
+    "Top",
+    "Windbreaker"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "XL",
+   "body": [
+    107.0,
+    119.0
+   ],
+   "ru": 56,
+   "ozon": 56,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     726
+    ]
+   ],
+   "listings": 726,
+   "changes": 726,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "54/56/58",
+    "54/56",
+    "54/56",
+    "54/56/58",
+    "52/54/56"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Bodysuit",
+    "Clothing Set",
+    "Coat",
+    "Dress",
+    "Jacket",
+    "Nightgown",
+    "Pajama",
+    "Shirt",
+    "Sweater",
+    "Sweatshirt",
+    "Swimwear",
+    "T-Shirt",
+    "Top",
+    "Windbreaker"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "XXL",
+   "body": [
+    119.0,
+    131.0
+   ],
+   "ru": 60,
+   "ozon": 60,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     156
+    ]
+   ],
+   "listings": 156,
+   "changes": 156,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "58/60/62/64",
+    "—",
+    "58/60",
+    "60/62/64",
+    "58/60"
+   ],
+   "categories": [
+    "Blazer",
+    "Blouse",
+    "Clothing Set",
+    "Coat",
+    "Dress",
+    "Jacket",
+    "Shirt",
+    "Sweatshirt",
+    "Swimwear",
+    "T-Shirt",
+    "Top",
+    "Windbreaker"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "3XL",
+   "body": [
+    131.0,
+    143.0
+   ],
+   "ru": 66,
+   "ozon": 66,
+   "no_data": false,
+   "now": [
+    [
+     54,
+     5
+    ]
+   ],
+   "listings": 5,
+   "changes": 5,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "66/68/70",
+    "—",
+    "—",
+    "—",
+    "62/64/66"
+   ],
+   "categories": [
+    "Dress",
+    "Shirt",
+    "Swimwear"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "4XL",
+   "body": [
+    143.0,
+    155.0
+   ],
+   "ru": 74,
+   "ozon": 74,
+   "no_data": false,
+   "now": [
+    [
+     56,
+     4
+    ]
+   ],
+   "listings": 4,
+   "changes": 4,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "72/74/76",
+    "—",
+    "—",
+    "—",
+    "66/68/70"
+   ],
+   "categories": [
+    "Dress",
+    "Shirt"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "EUR 34",
+   "body": [
+    78.0,
+    82.0
+   ],
+   "ru": 40,
+   "ozon": 38,
+   "no_data": false,
+   "now": [
+    [
+     40,
+     6
+    ]
+   ],
+   "listings": 6,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "38/40",
+    "40",
+    "40",
+    "40",
+    "40"
+   ],
+   "categories": [
+    "Coat",
+    "Dress",
+    "Jacket"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "EUR 36",
+   "body": [
+    82.0,
+    86.0
+   ],
+   "ru": 42,
+   "ozon": 40,
+   "no_data": false,
+   "now": [
+    [
+     42,
+     6
+    ]
+   ],
+   "listings": 6,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "40/42",
+    "42",
+    "42",
+    "42",
+    "42"
+   ],
+   "categories": [
+    "Coat",
+    "Dress",
+    "Jacket"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "EUR 38",
+   "body": [
+    86.0,
+    90.0
+   ],
+   "ru": 44,
+   "ozon": 42,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     7
+    ]
+   ],
+   "listings": 7,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "42/44",
+    "44",
+    "44",
+    "44",
+    "44"
+   ],
+   "categories": [
+    "Coat",
+    "Dress",
+    "Jacket"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "EUR 40",
+   "body": [
+    90.0,
+    94.0
+   ],
+   "ru": 46,
+   "ozon": 44,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     6
+    ]
+   ],
+   "listings": 6,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44/46",
+    "46",
+    "46",
+    "46",
+    "46"
+   ],
+   "categories": [
+    "Coat",
+    "Dress",
+    "Jacket"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "EUR 42",
+   "body": [
+    94.0,
+    98.0
+   ],
+   "ru": 48,
+   "ozon": 46,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     7
+    ]
+   ],
+   "listings": 7,
+   "changes": 0,
+   "held": 0,
+   "your_call": 7,
+   "tables_accept": [
+    "46",
+    "48",
+    "48",
+    "48",
+    "46/48"
+   ],
+   "categories": [
+    "Coat",
+    "Dress",
+    "Jacket"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "EUR 44",
+   "body": [
+    98.0,
+    102.5
+   ],
+   "ru": 50,
+   "ozon": 50,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     5
+    ]
+   ],
+   "listings": 5,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "48/50",
+    "50",
+    "50",
+    "50",
+    "48/50"
+   ],
+   "categories": [
+    "Coat",
+    "Dress",
+    "Jacket"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "EUR 46",
+   "body": [
+    102.5,
+    107.0
+   ],
+   "ru": 52,
+   "ozon": 52,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     3
+    ]
+   ],
+   "listings": 3,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "50/52",
+    "52",
+    "52",
+    "52",
+    "50"
+   ],
+   "categories": [
+    "Coat",
+    "Dress"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "bust",
+   "size": "EUR 50",
+   "body": [
+    113.0,
+    119.0
+   ],
+   "ru": 56,
+   "ozon": 56,
+   "no_data": false,
+   "now": [
+    [
+     56,
+     1
+    ]
+   ],
+   "listings": 1,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "56/58",
+    "56",
+    "56",
+    "58",
+    "54/56"
+   ],
+   "categories": [
+    "Coat"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "XXS",
+   "body": [
+    82.0,
+    86.0
+   ],
+   "ru": 38,
+   "ozon": 38,
+   "no_data": false,
+   "now": [
+    [
+     40,
+     40
+    ]
+   ],
+   "listings": 40,
+   "changes": 38,
+   "held": 2,
+   "your_call": 0,
+   "tables_accept": [
+    "38",
+    "40",
+    "38",
+    "40",
+    "38"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Swim Shorts",
+    "Trousers",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "XS",
+   "body": [
+    86.0,
+    90.0
+   ],
+   "ru": 42,
+   "ozon": 40,
+   "no_data": false,
+   "now": [
+    [
+     42,
+     449
+    ]
+   ],
+   "listings": 449,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "40/42",
+    "40/42",
+    "40",
+    "40",
+    "40/42"
+   ],
+   "categories": [
+    "Leggings",
+    "Shorts",
+    "Skirt",
+    "Swim Shorts",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "S",
+   "body": [
+    90.0,
+    97.5
+   ],
+   "ru": 44,
+   "ozon": 44,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     479
+    ]
+   ],
+   "listings": 479,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "42/44",
+    "42/44/46",
+    "42/44",
+    "42/44",
+    "42/44/46"
+   ],
+   "categories": [
+    "Leggings",
+    "Shorts",
+    "Skirt",
+    "Swim Shorts",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "M",
+   "body": [
+    97.5,
+    103.5
+   ],
+   "ru": 46,
+   "ozon": 46,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     492
+    ]
+   ],
+   "listings": 492,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "46/48",
+    "46/48",
+    "46/48",
+    "46/48",
+    "46/48"
+   ],
+   "categories": [
+    "Leggings",
+    "Shorts",
+    "Skirt",
+    "Swim Shorts",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "L",
+   "body": [
+    103.5,
+    110.5
+   ],
+   "ru": 50,
+   "ozon": 50,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     488
+    ]
+   ],
+   "listings": 488,
+   "changes": 486,
+   "held": 2,
+   "your_call": 0,
+   "tables_accept": [
+    "48/50/52",
+    "50/52",
+    "50/52",
+    "50/52",
+    "48/50"
+   ],
+   "categories": [
+    "Leggings",
+    "Shorts",
+    "Skirt",
+    "Swim Shorts",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "XL",
+   "body": [
+    110.5,
+    120.5
+   ],
+   "ru": 54,
+   "ozon": 54,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     446
+    ]
+   ],
+   "listings": 446,
+   "changes": 444,
+   "held": 2,
+   "your_call": 0,
+   "tables_accept": [
+    "52/54/56",
+    "52/54/56",
+    "52/54/56",
+    "52/54/56",
+    "52/54"
+   ],
+   "categories": [
+    "Leggings",
+    "Shorts",
+    "Skirt",
+    "Swim Shorts",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "XXL",
+   "body": [
+    120.5,
+    131.0
+   ],
+   "ru": 58,
+   "ozon": 58,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     69
+    ]
+   ],
+   "listings": 69,
+   "changes": 68,
+   "held": 1,
+   "your_call": 0,
+   "tables_accept": [
+    "56/58/60/62",
+    "—",
+    "58/60",
+    "58/60",
+    "56/58"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Swim Shorts",
+    "Trousers",
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "3XL",
+   "body": [
+    131.0,
+    143.0
+   ],
+   "ru": 64,
+   "ozon": 64,
+   "no_data": false,
+   "now": [
+    [
+     54,
+     10
+    ]
+   ],
+   "listings": 10,
+   "changes": 10,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "62/64/66/68",
+    "—",
+    "—",
+    "62/64",
+    "60/62/64"
+   ],
+   "categories": [
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "4XL",
+   "body": [
+    143.0,
+    155.0
+   ],
+   "ru": 68,
+   "ozon": 68,
+   "no_data": false,
+   "now": [
+    [
+     56,
+     10
+    ]
+   ],
+   "listings": 10,
+   "changes": 10,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "68/70/72/74",
+    "—",
+    "—",
+    "66",
+    "64/66/68"
+   ],
+   "categories": [
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 32",
+   "body": [
+    82.0,
+    86.0
+   ],
+   "ru": 38,
+   "ozon": 38,
+   "no_data": false,
+   "now": [
+    [
+     38,
+     9
+    ]
+   ],
+   "listings": 9,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "38",
+    "40",
+    "38",
+    "40",
+    "38"
+   ],
+   "categories": [
+    "Skirt",
+    "Trousers",
+    "Underwear"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 34",
+   "body": [
+    86.0,
+    90.0
+   ],
+   "ru": 40,
+   "ozon": 40,
+   "no_data": false,
+   "now": [
+    [
+     40,
+     47
+    ]
+   ],
+   "listings": 47,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "40/42",
+    "40/42",
+    "40",
+    "40",
+    "40/42"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underwear"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 36",
+   "body": [
+    90.0,
+    94.0
+   ],
+   "ru": 42,
+   "ozon": 42,
+   "no_data": false,
+   "now": [
+    [
+     42,
+     46
+    ]
+   ],
+   "listings": 46,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "42",
+    "42/44",
+    "42",
+    "42",
+    "42/44"
+   ],
+   "categories": [
+    "Skirt",
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 36",
+   "body": [
+    90.0,
+    93.75
+   ],
+   "ru": 42,
+   "ozon": 42,
+   "no_data": false,
+   "now": [
+    [
+     42,
+     3
+    ]
+   ],
+   "listings": 3,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "42",
+    "42/44",
+    "42",
+    "42",
+    "42/44"
+   ],
+   "categories": [
+    "Shorts",
+    "Underwear"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 38",
+   "body": [
+    93.75,
+    97.5
+   ],
+   "ru": 44,
+   "ozon": 44,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     3
+    ]
+   ],
+   "listings": 3,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44",
+    "44/46",
+    "42/44",
+    "42/44",
+    "44/46"
+   ],
+   "categories": [
+    "Shorts",
+    "Underwear"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 38",
+   "body": [
+    94.0,
+    97.5
+   ],
+   "ru": 44,
+   "ozon": 44,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     47
+    ]
+   ],
+   "listings": 47,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44",
+    "44/46",
+    "42/44",
+    "42/44",
+    "44/46"
+   ],
+   "categories": [
+    "Skirt",
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 40",
+   "body": [
+    97.5,
+    100.5
+   ],
+   "ru": 46,
+   "ozon": 46,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     48
+    ]
+   ],
+   "listings": 48,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "46",
+    "46",
+    "46",
+    "46",
+    "46"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Trousers",
+    "Underwear"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 42",
+   "body": [
+    100.5,
+    103.5
+   ],
+   "ru": 48,
+   "ozon": 48,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     47
+    ]
+   ],
+   "listings": 47,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "46/48",
+    "48",
+    "48",
+    "48",
+    "48"
+   ],
+   "categories": [
+    "Shorts",
+    "Skirt",
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 44",
+   "body": [
+    103.5,
+    106.5
+   ],
+   "ru": 50,
+   "ozon": 50,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     27
+    ]
+   ],
+   "listings": 27,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "48/50",
+    "50",
+    "50",
+    "50",
+    "48"
+   ],
+   "categories": [
+    "Skirt",
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 44",
+   "body": [
+    103.5,
+    107.0
+   ],
+   "ru": 50,
+   "ozon": 50,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     2
+    ]
+   ],
+   "listings": 2,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "48/50",
+    "50",
+    "50",
+    "50",
+    "48/50"
+   ],
+   "categories": [
+    "Shorts",
+    "Underwear"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 46",
+   "body": [
+    106.5,
+    110.5
+   ],
+   "ru": 52,
+   "ozon": 52,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     26
+    ]
+   ],
+   "listings": 26,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "50/52",
+    "50/52",
+    "50/52",
+    "50/52",
+    "50"
+   ],
+   "categories": [
+    "Skirt",
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 46",
+   "body": [
+    107.0,
+    110.5
+   ],
+   "ru": 52,
+   "ozon": 52,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     1
+    ]
+   ],
+   "listings": 1,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "50/52",
+    "52",
+    "50/52",
+    "50/52",
+    "50"
+   ],
+   "categories": [
+    "Underwear"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 48",
+   "body": [
+    110.5,
+    115.5
+   ],
+   "ru": 54,
+   "ozon": 54,
+   "no_data": false,
+   "now": [
+    [
+     54,
+     24
+    ]
+   ],
+   "listings": 24,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "52/54",
+    "52/54",
+    "52/54",
+    "52/54",
+    "52"
+   ],
+   "categories": [
+    "Skirt",
+    "Trousers",
+    "Underwear"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 50",
+   "body": [
+    115.5,
+    120.5
+   ],
+   "ru": 56,
+   "ozon": 56,
+   "no_data": false,
+   "now": [
+    [
+     56,
+     22
+    ]
+   ],
+   "listings": 22,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "54/56",
+    "56",
+    "56",
+    "56",
+    "54"
+   ],
+   "categories": [
+    "Skirt",
+    "Trousers",
+    "Underwear"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 52",
+   "body": [
+    120.5,
+    125.5
+   ],
+   "ru": 58,
+   "ozon": 58,
+   "no_data": false,
+   "now": [
+    [
+     58,
+     2
+    ]
+   ],
+   "listings": 2,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "56/58",
+    "—",
+    "58",
+    "58",
+    "56"
+   ],
+   "categories": [
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "women",
+   "measure": "hips",
+   "size": "EUR 54",
+   "body": [
+    125.5,
+    131.0
+   ],
+   "ru": 60,
+   "ozon": 60,
+   "no_data": false,
+   "now": [
+    [
+     60,
+     1
+    ]
+   ],
+   "listings": 1,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "60/62",
+    "—",
+    "60",
+    "60",
+    "58"
+   ],
+   "categories": [
+    "Trousers"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "chest",
+   "size": "XS",
+   "body": [
+    78.0,
+    86.0
+   ],
+   "ru": 42,
+   "ozon": null,
+   "no_data": true,
+   "now": [
+    [
+     42,
+     29
+    ]
+   ],
+   "listings": 29,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "—",
+    "—",
+    "—",
+    "—",
+    "42"
+   ],
+   "categories": [
+    "Hoodie",
+    "Jacket",
+    "Pajama",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "chest",
+   "size": "S",
+   "body": [
+    86.0,
+    94.0
+   ],
+   "ru": 44,
+   "ozon": 44,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     39
+    ]
+   ],
+   "listings": 39,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44/46",
+    "44/46",
+    "44/46",
+    "44/46",
+    "44/46"
+   ],
+   "categories": [
+    "Hoodie",
+    "Jacket",
+    "Pajama",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "chest",
+   "size": "M",
+   "body": [
+    94.0,
+    102.0
+   ],
+   "ru": 48,
+   "ozon": 48,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     34
+    ]
+   ],
+   "listings": 34,
+   "changes": 34,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "46/48/50",
+    "46/48/50",
+    "48/50",
+    "48",
+    "48/50"
+   ],
+   "categories": [
+    "Hoodie",
+    "Jacket",
+    "Pajama",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "chest",
+   "size": "L",
+   "body": [
+    102.0,
+    110.0
+   ],
+   "ru": 52,
+   "ozon": 52,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     32
+    ]
+   ],
+   "listings": 32,
+   "changes": 32,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "50/52/54",
+    "50/52/54",
+    "52/54",
+    "50/52",
+    "52/54"
+   ],
+   "categories": [
+    "Hoodie",
+    "Jacket",
+    "Pajama",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "chest",
+   "size": "XL",
+   "body": [
+    110.0,
+    118.0
+   ],
+   "ru": 56,
+   "ozon": 56,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     31
+    ]
+   ],
+   "listings": 31,
+   "changes": 31,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "54/56/58",
+    "54/56/58",
+    "56/58",
+    "54",
+    "56/58"
+   ],
+   "categories": [
+    "Hoodie",
+    "Pajama",
+    "Sweater",
+    "Sweatshirt",
+    "T-Shirt"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "chest",
+   "size": "XXL",
+   "body": [
+    118.0,
+    126.0
+   ],
+   "ru": 60,
+   "ozon": 60,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     15
+    ]
+   ],
+   "listings": 15,
+   "changes": 15,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "58/60/62",
+    "—",
+    "60/62",
+    "56/58",
+    "60/62"
+   ],
+   "categories": [
+    "Pajama",
+    "T-Shirt"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "waist",
+   "size": "XS",
+   "body": [
+    66.0,
+    74.0
+   ],
+   "ru": 42,
+   "ozon": null,
+   "no_data": true,
+   "now": [
+    [
+     42,
+     61
+    ]
+   ],
+   "listings": 61,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "—",
+    "—",
+    "44",
+    "44",
+    "44"
+   ],
+   "categories": [
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "waist",
+   "size": "S",
+   "body": [
+    74.0,
+    82.0
+   ],
+   "ru": 44,
+   "ozon": 44,
+   "no_data": false,
+   "now": [
+    [
+     44,
+     103
+    ]
+   ],
+   "listings": 103,
+   "changes": 0,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "44",
+    "44/46",
+    "46",
+    "46",
+    "46/48"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "waist",
+   "size": "M",
+   "body": [
+    82.0,
+    90.0
+   ],
+   "ru": 48,
+   "ozon": 48,
+   "no_data": false,
+   "now": [
+    [
+     46,
+     109
+    ]
+   ],
+   "listings": 109,
+   "changes": 109,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "46/48/50",
+    "46/48/50",
+    "48",
+    "48/50",
+    "48/50"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "waist",
+   "size": "L",
+   "body": [
+    90.0,
+    98.5
+   ],
+   "ru": 52,
+   "ozon": 52,
+   "no_data": false,
+   "now": [
+    [
+     48,
+     110
+    ]
+   ],
+   "listings": 110,
+   "changes": 110,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "52/54",
+    "50/52/54",
+    "50/52",
+    "50/52",
+    "52"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "waist",
+   "size": "XL",
+   "body": [
+    98.5,
+    107.5
+   ],
+   "ru": 56,
+   "ozon": 56,
+   "no_data": false,
+   "now": [
+    [
+     50,
+     113
+    ]
+   ],
+   "listings": 113,
+   "changes": 113,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "56",
+    "54/56/58",
+    "54",
+    "54/56",
+    "54/56"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "waist",
+   "size": "XXL",
+   "body": [
+    107.5,
+    116.5
+   ],
+   "ru": 58,
+   "ozon": 58,
+   "no_data": false,
+   "now": [
+    [
+     52,
+     104
+    ]
+   ],
+   "listings": 104,
+   "changes": 104,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "58/60",
+    "—",
+    "56/58",
+    "56/58",
+    "58/60"
+   ],
+   "categories": [
+    "Underwear",
+    "Underwear Set"
+   ]
+  },
+  {
+   "brand": "H&M",
+   "gender": "men",
+   "measure": "waist",
+   "size": "3XL",
+   "body": [
+    116.5,
+    125.5
+   ],
+   "ru": 64,
+   "ozon": 64,
+   "no_data": false,
+   "now": [
+    [
+     54,
+     1
+    ]
+   ],
+   "listings": 1,
+   "changes": 1,
+   "held": 0,
+   "your_call": 0,
+   "tables_accept": [
+    "62/64",
+    "—",
+    "60",
+    "—",
+    "60/62/64"
+   ],
+   "categories": [
+    "Underwear Set"
+   ]
+  }
+ ]
+}

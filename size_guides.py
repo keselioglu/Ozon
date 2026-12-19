@@ -17,10 +17,12 @@ This step only BUILDS the charts: nothing is sent to Ozon. Adding them to the pr
      category; the guide most of them share is used. Cached in size_guides/hm_guides.json for HM_CACHE_DAYS.
   4. Every Turkish text -> Russian through size_guide_ru.TRANSLATIONS (written and checked by hand, no machine
      translation); a text without a translation is listed and its chart is not drawn. Every size table gets a
-     "Российский размер" column (owner 2026-12-18 "add russian sizes for all size charts") by the listings' own
-     rules (ru_size_value), so the chart shows the Russian size the buyer picks on Ozon; socks the Russian shoe
-     size. M&S charts get H&M's body drawings (owner: "for m&s we can use same icons body shapes as HM"), each
-     M&S step numbered like the drawing's marker (MS_DRAWINGS).
+     "Российский размер" column (owner 2026-12-18 "add russian sizes for all size charts"): the Russian size of
+     the size rules the owner approved on 2026-12-19 (ru_size_rules.json, apply_ru_rules: the size each brand size
+     gets on Ozon, by the body measurement on Ozon's own size chart), so the chart shows the Russian size the
+     buyer picks on Ozon; socks the Russian shoe size (ru_size_value). M&S charts get H&M's body drawings (owner:
+     "for m&s we can use same icons body shapes as HM"), each M&S step numbered like the drawing's marker
+     (MS_DRAWINGS).
   5. size_guide_image.render() -> size_guides/<key>.jpg (1200 x 1600, 3:4 like Ozon's clothing photos), with the
      brand's logo on top (size_guide_assets/) and "Таблица размеров коллекции <brand>" under it. A product photo
      has no small text (owner 2026-12-18): photo_chart keeps only the step titles and no notes, tables of the same
@@ -333,7 +335,7 @@ MS_CHART_FOR = {
     },
     "men": {
         **{c: "m_tops" for c in ("T-Shirt", "Top", "Sweater", "Sweatshirt", "Hoodie", "Cardigan", "Tank Top",
-                                 "Polo", "Jacket", "Coat", "Down Jacket", "Parka", "Windbreaker")},
+                                 "Polo", "Jacket", "Coat", "Down Jacket", "Parka", "Windbreaker", "Waistcoat")},
         "Shirt": "m_shirts", "Trousers": "m_trousers", "Jeans": "m_trousers", "Shorts": "m_bottoms",
         "Underwear": "m_underwear", "Underwear Set": "m_underwear", "Pajama": "m_nightwear",
         "Socks": "m_socks",
@@ -371,7 +373,13 @@ def ms_chart(spec_key, tables):
 
 
 # --- Russian sizes (owner 2026-12-18: "add russian sizes for all size charts") --------------------------------
-# The listings' own rules, so a chart's Russian size is the one the buyer picks on Ozon (attribute 4295):
+# A chart's Russian size is the one the buyer picks on Ozon (attribute 4295).
+# Owner 2026-12-19 ("we will do all these changes ... update size charts locally"): for every category sized by a
+# body measure (tops, dresses, bottoms, underwear ...) that is the size of the approved size rules,
+# ru_size_rules.json: apply_ru_rules() puts it on the block as "ru_values", one per row, and ru_sizes() shows it.
+# The live listings get the same sizes in the product edit that adds the chart (size_chart_push.py).
+# The old table below (ru_size_value) is what the listings carried before, and stays for what has no body-size
+# rule:
 #   letter: ozon_mapping.LETTER_TO_RU_SIZE (XXS 40, XS 42, S 44, M 46, L 48, XL 50, XXL 52, 3XL 54 ...), men too
 #           (upload_to_ozon / hm_catalog.ru_size); M&S's XXXL / XXXXL are 3XL / 4XL;
 #   eu:     EU + 6 (M&S "36 (UK 8)" = UK + 34 = 42, hm_catalog's numeric rule: H&M "38" = 44);
@@ -407,16 +415,40 @@ def ru_size_value(value, rule):
 
 
 def ru_sizes(block):
-    """[(source size, Russian size)] for a block's rows (header left out), or [] when it has no "ru" rule. Pure."""
+    """[(source size, Russian size)] for a block's rows (header left out), or [] when it has no "ru" rule. The
+    Russian size is the block's "ru_values" (the approved size rules, apply_ru_rules) when it has them, else the
+    old table's (ru_size_value). Pure."""
     spec = block.get("ru")
     if not spec:
         return []
     rule, col = spec
+    given = block.get("ru_values")
     out = []
-    for r in block["rows"][1:]:
+    for i, r in enumerate(block["rows"][1:]):
         src = r[col] if col < len(r) else ""
-        out.append((r[0], ru_size_value(src, rule)))
+        out.append((r[0], (given[i] if i < len(given) else None) if given is not None
+                    else ru_size_value(src, rule)))
     return out
+
+
+def apply_ru_rules(brand, gender, label, chart, rules=None):
+    """Owner 2026-12-19: the chart's Russian sizes are the approved size rules' (ru_size_rules.json), not the old
+    table's. Sets "ru_values" on every size table of the chart (in place) and returns (pairs, problems): pairs =
+    [[brand size, Russian size]] the photo shows (kept in the manifest as ru_rule_sizes, compared with the rules by
+    the ru-size-rules check), problems = texts for the build. A category without a body-size rule (socks) is left
+    as it is: ([], []). `rules`: the rules table (default: the file)."""
+    import ru_size_rules as rr
+    pairs, problems = [], []
+    for b in chart["blocks"]:
+        col = rr.chart_ru_column(brand, gender, label, b.get("ru"), b["rows"], rules)
+        if col is None:
+            continue
+        b["ru_values"] = col["values"]
+        pairs += [p for p in col["pairs"] if p not in pairs]
+        if col["missing"]:
+            problems.append(f"{brand} {gender} {label}: no Russian size rule for {', '.join(col['missing'][:6])} "
+                            "(run python ru_size_build.py)")
+    return pairs, problems
 
 
 def with_ru_column(block, rows):
@@ -778,6 +810,9 @@ def build_entry(brand, gender, label, chart, offers, prior=None, now=None):
         "articles": chart.get("articles"), "drawing": chart.get("drawing"),
         "ru_sizes": chart_ru_sizes(chart),
     }
+    if chart.get("ru_rules"):     # apply_ru_rules ran: the rules' date and what the photo shows per brand size
+        entry["ru_rules"] = chart["ru_rules"]
+        entry["ru_rule_sizes"] = chart.get("ru_rule_sizes") or []
     if prior and prior.get("status") and prior["status"] != STATUS_AWAITING:
         entry["status"] = prior["status"]
         for k in ("approved_at", "pushed_at"):
@@ -1040,8 +1075,20 @@ def main(argv=None):
            "charts": {k: v for k, v in old["charts"].items()
                       if args.brand and v.get("brand") != args.brand}}
     drawn = 0
+    try:      # owner 2026-12-19: the Russian sizes of the approved size rules
+        import ru_size_rules
+        rules = ru_size_rules.load_table()
+    except Exception as e:
+        rules = None
+        problems.append(f"Russian size rules not readable ({type(e).__name__}: {e}): the charts show the old "
+                        "table's sizes (run python ru_size_build.py)")
     for (brand, gender, label), (c, offers) in sorted(charts.items()):
         key = chart_key(brand, gender, label)
+        if rules is not None:
+            pairs, rule_problems = apply_ru_rules(brand, gender, label, c, rules)
+            problems.extend(rule_problems)
+            if pairs:
+                c["ru_rules"], c["ru_rule_sizes"] = rules.get("rules_date"), pairs
         try:
             entry = build_entry(brand, gender, label, c, offers, old["charts"].get(key))
         except ru.Untranslated as e:

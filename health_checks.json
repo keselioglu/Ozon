@@ -317,6 +317,13 @@
    "timeout_s": 120
   },
   {
+   "id": "ru-size-rules",
+   "name": "Russian sizes follow the approved rules (charts, new listings, go-live)",
+   "why": "Owner 2026-12-19: every listing's Russian size (Ozon attribute 4295) is to follow the size rules the owner approved (Ozon's own size chart per brand and category, ru_size_approved.json -> ru_size_rules.json), changed on the live listings in the same product edit as the size chart photo (size_chart_push.py). A buyer picks the Russian size on Ozon: a wrong one is a return. Read-only, no Ozon call. Fails when the rules file is missing or broken, a rule is not an even size 38-80, is not a size its reference tables accept, or does not rise with the body, an approved row is no longer what the rules give, a size chart photo was built before the rules or shows another Russian size than its rule, or live listings already carry the new sizes while new listings still get the old ones (ru_size_rules.NEW_PRODUCTS_LIVE False).",
+   "run": "python ru_size_rules.py --check",
+   "timeout_s": 120
+  },
+  {
    "id": "products-list",
    "name": "Products list (Products tab) is fresh and complete",
    "why": "The owner's Products tab and later daily jobs work from this one list (task #400, 2026-12-14): every live M&S product page and H&M colour article with its last stock check. Fails when product_register.json is missing, corrupt or older than 26 h, when a brand with live offers has no rows or its row count is more than 10% off its live products, or when the tab's helpers fail.",

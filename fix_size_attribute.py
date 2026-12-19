@@ -29,6 +29,11 @@ else unchanged except the size attribute.
 This is NOT part of daily_run.py — a live catalog correction of this scale
 is always a deliberate, by-hand action, run once. Every correction is logged
 to fixed_size_attribute_log.jsonl (gitignored) before the API call.
+
+RETIRED 2026-12-19 (owner): a listing's Russian size now follows the approved
+rules in ru_size_rules.py (Ozon's own size chart, per brand and category), not
+the UK + 34 table this script writes. Running it would set thousands of
+listings back to the old sizes, so main() refuses unless --old-table is given.
 """
 import json
 import sys
@@ -216,7 +221,15 @@ def build_corrected_item(record, correct_dict_id, price_info):
     }
 
 
-def main():
+RETIRED = ("Not run. Since 2026-12-19 a listing's Russian size follows ru_size_rules.py (the rules the owner "
+           "approved); this one-off writes the old table (UK + 34) and would undo them. See CLAUDE.md, "
+           "\"Russian sizes\". (--old-table runs it anyway.)")
+
+
+def main(argv=None):
+    if "--old-table" not in (sys.argv[1:] if argv is None else argv):
+        print(RETIRED)
+        return 2
     print("Finding live MS-* offer_ids with a numeric size...")
     offer_ids = find_live_ms_numeric_size_offer_ids()
     print(f"{len(offer_ids)} candidate(s) found.\n")
@@ -271,4 +284,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

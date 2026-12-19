@@ -1385,6 +1385,7 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
     time (Translations; report["translations"]); the products are still built one by one, in this order.
     -> (chosen, spares), both lists of (brand, label, items, source)."""
     import hm_catalog as hc
+    import ru_size_rules
     import upload_to_ozon as u
     import variant_aspects as va
     from upload_to_ozon import find_existing_offer_ids
@@ -1434,6 +1435,10 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
             why = None if items else "no image/colour/size"
         if why:
             return None, why
+        # Russian sizes by the rules of 2026-12-19 (ru_size_rules.py): a no-op until the owner's go
+        # (ru_size_rules.NEW_PRODUCTS_LIVE); never raises, never drops an offer. Before the clash check below,
+        # which compares the Russian sizes.
+        ru_size_rules.apply_to_new_items(items, log=log)
         if find_existing_offer_ids(it["offer_id"] for it in items):
             return None, "offer_id already exists on Ozon"
         ids = [it["offer_id"] for it in items]
@@ -1537,6 +1542,11 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
     log(f"Translations: {tr.get('generated', 0)} generated (up to {tr.get('workers', 1)} at a time), "
         f"{tr.get('failed', 0)} failed, {tr.get('ahead_unused', 0)} translated ahead but not built "
         f"(kept for a later run)")
+    ru_line = ru_size_rules.new_items_line()
+    if ru_line:     # only once the rules are live for new listings
+        report["ru_sizes"] = {k: ru_size_rules.NEW_ITEM_STATS[k]
+                              for k in ("offers", "changed", "products_held", "errors")}
+        log(ru_line)
     return chosen, spares
 
 
@@ -2004,7 +2014,7 @@ def rejected_after_import(offer_ids):
 PRELOAD = ("margin_pricing", "ozon_client", "upload_to_ozon", "catalog_status", "warehouse_routing",
            "ozon_translations", "refresh_hm_stock", "hm_site", "hm_chrome_lock", "auto_translate",
            "content_text", "content_facts", "variant_aspects", "ms_listing", "product_rules", "hm_catalog",
-           "hm_inventory", "site_categories", "site_products")
+           "hm_inventory", "site_categories", "site_products", "ru_size_rules", "size_guides")
 
 
 def preload_modules(names=PRELOAD):
