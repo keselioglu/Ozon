@@ -12,6 +12,8 @@ taken before the price push would put the old price back. So:
 - improve_content.py / improve_content_hm.py (not in a dry run) hold it per group, from the group's price
   read to its last push, waiting at most CONTENT_PRICE_LOCK_WAIT_S (45 min); on a timeout they push nothing
   more that run.
+- size_chart_push.py --apply (the size edit, owner 2026-12-19) holds it per Ozon page, from the page's price
+  read to its last edit, with the same wait; on a timeout it pushes nothing more that run.
 
 The file is {"pid", "name", "started", "started_ts"} (hm_chrome_lock's format and stale rules: dead pid,
 taken before the last boot, older than 3 h -> taken over). Helpers never raise. Stdlib only.

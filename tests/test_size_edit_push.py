@@ -3,6 +3,7 @@ rules go out in ONE product edit, whole Ozon pages in a safe order; an older cha
 Ozon, the bucket and the rules file are faked: nothing reaches the network. (The chart-only basics are in
 tests/test_media_storage.py.)"""
 import json
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -295,6 +296,164 @@ def test_the_edit_plan_file_lists_every_edit_in_push_order(units, tmp_path):
     assert lines[3] == "1,100,MS-T2-NAVY-XS,ms_men_t_shirt,,,," and lines[5] == "3,500,HM-0123456789-L,,,L,48,50"
     scp.write_offers_csv(scp.flat(got), tmp_path / "offers.csv")
     assert len((tmp_path / "offers.csv").read_text(encoding="utf-8").splitlines()) == 1 + 4   # rows with a chart
+
+
+# --- nothing is sent from an old read -----------------------------------------------------------------------
+
+def test_a_page_is_read_and_planned_again_just_before_its_push(units, charts, tmp_path, monkeypatch):
+    """A run lasts hours and an import replaces the whole record: what another job changed since the plan (here a
+    new name) must be in the edit, not undone by it."""
+    got, _report, _skips = units
+    page_ids = {100: ["MS-T2-NAVY-XS", "MS-T2-NAVY-M", "MS-T2-NAVY-L", "MS-T2-GREY-L", "MARKS-T2-GREY-M"]}
+    now = {r["offer_id"]: {**r, "name": "renamed since the plan"} for r in RECORDS}
+    asked = []
+
+    def fetch(ids_, api_call=None):
+        asked.append(list(ids_))
+        return {o: now[o] for o in ids_ if o in now}
+    monkeypatch.setattr(cm, "fetch_attributes", fetch)
+
+    def replan(recs):
+        return scp.combined_plan(recs, scp.plan(recs, charts, tmp_path, BASE, rules_date=DATE)[0], TABLE,
+                                 lookup=lookup)[0]
+    rows = scp.refresh_page(got[0], page_ids, replan)
+    assert asked == [page_ids[100]]                                  # every listing of the page, not only the edited
+    assert ids(rows) == ["MS-T2-NAVY-L", "MS-T2-NAVY-M", "MS-T2-NAVY-XS"]
+    assert all(r["record"]["name"] == "renamed since the plan" for r in rows)
+    # M already carries 48 now (someone did it): only what is still to do
+    now["MS-T2-NAVY-M"] = rec("MS-T2-NAVY-M", 48, "M")
+    assert [(r["offer_id"], bool(r["ru"])) for r in scp.refresh_page(got[0], page_ids, replan)] == [
+        ("MS-T2-NAVY-L", True), ("MS-T2-NAVY-XS", False), ("MS-T2-NAVY-M", False)]
+    # a listing archived since, or moved to another page: the page waits
+    gone = now.pop("MS-T2-GREY-L")
+    assert scp.refresh_page(got[0], page_ids, replan) is None
+    now["MS-T2-GREY-L"] = {**gone, "model_info": {"model_id": 777}}
+    assert scp.refresh_page(got[0], page_ids, replan) is None
+    now["MS-T2-GREY-L"] = gone
+    assert scp.refresh_page(got[0], page_ids, lambda recs: []) == []          # nothing left to do
+    # a page the plan knew only through its rows
+    assert ids(scp.refresh_page(got[1], {}, replan)) == ["MS-T9-RED-40"] and asked[-1] == ["MS-T9-RED-40"]
+
+
+def test_each_page_is_pushed_under_the_price_lock_from_a_fresh_read(units, pushing, monkeypatch, capsys):
+    got, _report, _skips = units
+    urls = {r["file"]: PREFIX + "abc.jpg" for u in got for r in u if r["file"]}
+    steps, price_reads = [], []
+    monkeypatch.setattr(cm, "fetch_prices", lambda ids_, api_call=None: price_reads.append(list(ids_)) or {
+        o: {"price": "12", "currency_code": "USD", "vat": "0"} for o in ids_})
+
+    def refresh(unit):
+        steps.append("read " + unit[0]["offer_id"])
+        if unit[0]["offer_id"] == "MS-T9-RED-40":
+            raise OSError("Ozon did not answer")
+        if unit[0]["offer_id"] == "HM-0123456789-L":
+            return None
+        return [{**r, "record": {**r["record"], "name": "fresh"}} for r in unit[:2]]
+    lock = (lambda: steps.append("lock") or True, lambda: steps.append("release"))
+    ok, failed, waited = scp.push_units(got, urls, BASE, no_api, budget=10, log_path=pushing["log"],
+                                        push_fn=pushing["push_fn"], refresh=refresh, lock=lock)
+    assert (ok, failed, waited) == (2, 0, 2)                         # two pages waited (one listing each)
+    assert steps == ["lock", "read MS-T2-NAVY-L", "release", "lock", "read MS-T9-RED-40", "release",
+                     "lock", "read HM-0123456789-L", "release"]
+    assert price_reads == [["MS-T2-NAVY-L", "MS-T2-NAVY-M"]]         # per page, after its fresh read
+    assert [(i["offer_id"], i["name"], i["price"]) for i in pushing["sent"]] == [
+        ("MS-T2-NAVY-L", "fresh", "12"), ("MS-T2-NAVY-M", "fresh", "12")]
+    assert "old_price" not in pushing["sent"][0]                     # none live: none invented
+    out = capsys.readouterr().out
+    assert "2 edit(s) now (the plan had 3)" in out and "not read (OSError: Ozon did not answer)" in out
+    assert scp.WAIT_CHANGED in out
+
+
+def test_the_run_stops_when_the_price_job_keeps_the_lock(units, pushing, capsys):
+    got, _report, _skips = units
+    urls = {r["file"]: PREFIX + "abc.jpg" for u in got for r in u if r["file"]}
+    takes = iter([True, False])
+    released = []
+    ok, failed, waited = scp.push_units(got, urls, BASE, no_api, budget=10, log_path=pushing["log"],
+                                        push_fn=pushing["push_fn"],
+                                        lock=(lambda: next(takes), lambda: released.append(1)))
+    assert (ok, failed, waited) == (3, 0, 2) and len(released) == 1  # the first page went, the other two wait
+    assert "no more size edits this run" in capsys.readouterr().out
+
+
+def test_a_page_with_more_edits_than_room_or_a_chart_not_uploaded_waits(units, pushing, capsys):
+    got, _report, _skips = units
+    urls = {r["file"]: PREFIX + "abc.jpg" for u in got for r in u if r["file"]}
+    grown = lambda unit: unit + unit                                               # noqa: E731
+    assert scp.push_units(got[1:2], urls, BASE, no_api, budget=1, log_path=pushing["log"],
+                          push_fn=pushing["push_fn"], refresh=grown) == (0, 0, 1)
+    assert scp.push_units(got[1:2], {}, BASE, no_api, budget=5, log_path=pushing["log"],
+                          push_fn=pushing["push_fn"]) == (0, 0, 1)
+    out = capsys.readouterr().out
+    assert "no room left in today's edits" in out and "not in the bucket yet" in out and not pushing["sent"]
+
+
+def test_the_price_lock_is_the_one_the_price_job_uses(tmp_path):
+    import price_push_lock
+    assert str(tmp_path) in price_push_lock.LOCK_FILE                # conftest: never the live lock
+    assert scp.take_price_lock(wait_s=0) is True
+    assert json.loads(open(price_push_lock.LOCK_FILE, encoding="utf-8").read())["name"] == "size_chart_push"
+    assert scp.take_price_lock(wait_s=0) is False                    # held: the wait is over at once
+    scp.release_price_lock()
+    assert scp.take_price_lock(wait_s=0) is True
+    scp.release_price_lock()
+
+
+def test_a_push_in_the_morning_jobs_hours_gets_a_note():
+    from datetime import datetime
+    assert "after 10:00" in scp.morning_note(datetime(2026, 12, 20, 6, 30))
+    assert scp.morning_note(datetime(2026, 12, 20, 10, 0)) == "" and scp.morning_note(datetime(2026, 12, 20, 4, 59)) == ""
+
+
+def test_the_command_end_to_end_with_ozon_faked(charts, pushing, tmp_path, monkeypatch, capsys):
+    """--apply --limit after the go: plan from the first read, then each page from its own fresh read, under the
+    lock, into the log; the plan files are written; nothing here reaches Ozon, the bucket or the live log."""
+    import media_storage
+    import ozon_client
+    import price_push_lock
+    monkeypatch.setattr(rr, "NEW_PRODUCTS_LIVE", True)
+    monkeypatch.setattr(rr, "load_table", lambda path=None: TABLE)
+    monkeypatch.setattr(rr, "value_id_for", lambda size, type_id, known: lookup(size, type_id))
+    monkeypatch.setattr(media_storage, "require_yandex", lambda: type("S", (), {"PUBLIC_BASE_URL": BASE}))
+    monkeypatch.setattr(sg, "load_manifest", lambda path=None: {"charts": charts})
+    monkeypatch.setattr(sg, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(sg, "read_live_records", lambda call: [dict(r) for r in RECORDS])
+    monkeypatch.setattr(ozon_client, "call", lambda path, body: {"daily_update": {"limit": 5000, "usage": 0}})
+    monkeypatch.setattr(scp, "upload_charts", lambda rows: {r["file"]: scp.chart_url(Path(r["file"]), BASE)
+                                                            for r in rows if r["file"]})
+    monkeypatch.setattr(scp, "PUSH_LOG", pushing["log"])
+    monkeypatch.setattr(scp, "EDIT_PLAN_CSV", tmp_path / "plan.csv")
+    monkeypatch.setattr(scp, "OFFERS_CSV", tmp_path / "offers.csv")
+    monkeypatch.setattr(cm, "fetch_attributes", lambda ids_, api_call=None: {
+        r["offer_id"]: {**r, "name": "fresh"} for r in RECORDS if r["offer_id"] in ids_})
+    monkeypatch.setattr(cm, "push_one_and_verify", pushing["push_fn"])
+    assert scp.main(["--apply", "--limit", "4", "--share", "50"]) == 0
+    out = capsys.readouterr().out
+    assert "5 listing(s) to edit on 3 Ozon page(s)" in out
+    assert "Done. Size edit: 4 listing(s) updated and verified, 0 failed, 0 waiting" in out
+    sent = pushing["sent"]
+    assert [i["offer_id"] for i in sent] == ["MS-T2-NAVY-L", "MS-T2-NAVY-M", "MS-T2-NAVY-XS", "MS-T9-RED-40"]
+    assert all(i["name"] == "fresh" and i["old_price"] == "15" for i in sent)      # the fresh record, the live price
+    assert sent[0]["images"][-1].startswith(PREFIX) and len(sent[0]["images"]) == 2
+    assert [a["values"][0]["value"] for a in sent[0]["attributes"] if a["id"] == 4295] == ["52"]
+    assert len(pushing["log"].read_text(encoding="utf-8").splitlines()) == 4
+    assert (tmp_path / "plan.csv").is_file() and (tmp_path / "offers.csv").is_file()
+    assert not Path(price_push_lock.LOCK_FILE).exists()             # released after the last page
+    # the same command the next day: Ozon shows the new sizes and its own copy of the chart (no URL of ours),
+    # the log knows which listings have their chart -> only the page that did not fit is left
+    pushing["sent"].clear()
+    with_chart = ("https://ir.ozone.ru/a.jpg", "https://ir.ozone.ru/copy-of-chart.jpg")
+    after = {"MS-T2-NAVY-L": rec("MS-T2-NAVY-L", 52, "L", images=with_chart),
+             "MS-T2-NAVY-M": rec("MS-T2-NAVY-M", 48, "M", images=with_chart),
+             "MS-T2-NAVY-XS": rec("MS-T2-NAVY-XS", 42, "XS", images=with_chart),
+             "MS-T9-RED-40": rec("MS-T9-RED-40", 46, "40 (UK 12)", 1, "Женский", 400, "red", images=with_chart)}
+    live = [after.get(r["offer_id"], r) for r in RECORDS]
+    monkeypatch.setattr(sg, "read_live_records", lambda call: [dict(r) for r in live])
+    monkeypatch.setattr(cm, "fetch_attributes", lambda ids_, api_call=None: {
+        r["offer_id"]: r for r in live if r["offer_id"] in ids_})
+    assert scp.main(["--apply", "--limit", "4"]) == 0
+    assert [i["offer_id"] for i in pushing["sent"]] == ["HM-0123456789-L"]
+    assert "1 listing(s) to edit on 1 Ozon page(s)" in capsys.readouterr().out
 
 
 # --- the go-live guard --------------------------------------------------------------------------------------

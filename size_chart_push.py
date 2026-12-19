@@ -31,6 +31,16 @@ only `images` and attribute 4295 changed (content_media.build_merged_import_item
 it (content_media.push_one_and_verify): the chart is on the record and the Russian size is the new one.
 /v1/product/pictures/import is obsolete ("code 9").
 
+A run lasts hours (about 5 s a listing), so nothing is sent from the run's first read: just before a page is
+pushed its listings are read again and the page is planned again from that read (refresh_page), under the
+price-push lock of task #432 (price_push.lock, from the page's price read to its last edit; the price job
+still pushing after 45 min ends the run). An edit therefore carries the listing's record, price and crossed-out
+price of that minute, and never undoes what another job changed since the plan (a description, a price step, a
+page merge). A page that is no longer the planned one (a listing gone or moved) waits for the next run.
+Other jobs re-import listings from their own reads too (05:00-10:00: lookalike merge, error fixer, content
+job): an edit made while one of them holds an older read can be undone by it and then shows in the next plan
+again, so run this after 10:00.
+
 Skipped for the chart (reported): no chart for its category, a chart built before the size rules, already 15
 photos (Ozon's limit, main photo counted), offer id outside the scope. A listing that can't get a chart still
 gets its size.
@@ -80,6 +90,8 @@ RU_SIZE_ATTR = 4295
 
 SKIP_OLD_CHART = "an older size chart on it can't be told apart (its photos changed since)"
 SKIP_OLD_RULES = "its chart was built before the size rules (run python size_guides.py --no-hm-read)"
+WAIT_CHANGED = "its page is not the one the plan read any more (a listing gone or moved) - next run"
+MORNING_JOBS = (5, 10)      # 05:00-10:00: price job, lookalike merge, error fixer, content job
 WAIT_SCOPE = "a listing of the page has an old-style offer id the checked edit can't send"
 WAIT_NO_ID = "Ozon's size list does not have the new Russian size"
 WAIT_ORDER = "no order of edits keeps the page's sizes apart"
@@ -469,31 +481,118 @@ def push(rows, urls, base_url, api_call, budget, log_path=PUSH_LOG, push_fn=None
     return ok, failed
 
 
-def push_units(units, urls, base_url, api_call, budget, log_path=PUSH_LOG, push_fn=None):
+def refresh_page(unit, page_ids, replan, api_call=None):
+    """The page's rows planned again from a read made NOW. A run lasts hours and Ozon's import replaces the whole
+    record, so an edit built from the run's first read would undo what another job changed on the listing since
+    (a description, a price step, a page merge). `page_ids` {page: [every live offer id of it at the plan]},
+    `replan(records) -> units`. -> the rows to push (none: nothing is left to do), or None when the page is not
+    the planned one any more: a listing gone (archived), or moved to another page."""
+    import content_media as cm
+    page = unit_key(unit[0]["record"])
+    ids = list(page_ids.get(page) or [r["offer_id"] for r in unit])
+    fresh = cm.fetch_attributes(ids, api_call=api_call)
+    records = [fresh[o] for o in ids if o in fresh]
+    if len(records) != len(ids) or any(unit_key(r) != page for r in records):
+        return None
+    units = replan(records)
+    if len(units) > 1:
+        return None
+    return units[0] if units else []
+
+
+def take_price_lock(wait_s=None, **kw):
+    """Task #432's price-push lock for one page, from its price read to its last edit: an edit never carries a
+    price the price job is about to change. -> True when taken (also when the lock file can't be used at all);
+    False when the price job still held it after the wait (45 min)."""
+    import price_push_lock as ppl
+    got, _ = ppl.hold_for_prices(
+        "size_chart_push", ppl.CONTENT_PRICE_LOCK_WAIT_S if wait_s is None else wait_s,
+        waiting_text=lambda i: f"  waiting for the price job's push (lock since {ppl._since(i)})", **kw)
+    return got
+
+
+def release_price_lock():
+    import price_push_lock as ppl
+    ppl.release()
+
+
+def morning_note(now=None):
+    """One line when a push starts while the morning jobs run, else ""."""
+    hour = (now or datetime.now()).hour
+    if MORNING_JOBS[0] <= hour < MORNING_JOBS[1]:
+        return ("Note: 05:00-10:00 the lookalike merge, the error fixer and the content job re-import listings from "
+                "their own earlier reads and can undo an edit made now (it then shows in the next plan again). "
+                "Best run after 10:00.")
+    return ""
+
+
+def _ready(unit, urls, refresh, room, api_call):
+    """The page's rows and their live prices, read just now -> (rows, prices, ""), or (None, None, why the page
+    waits). A read that fails (Ozon, the network) makes the page wait; the run goes on."""
+    import content_media as cm
+    try:
+        rows = refresh(unit) if refresh else unit
+        if rows is None:
+            return None, None, WAIT_CHANGED
+        if any(r.get("file") and r["file"] not in urls for r in rows):
+            return None, None, "a chart of it is not in the bucket yet - next run"
+        if len(rows) > room:
+            return None, None, "no room left in today's edits - next run"
+        return rows, (cm.fetch_prices([r["offer_id"] for r in rows], api_call=api_call) if rows else {}), ""
+    except Exception as e:
+        return None, None, f"not read ({type(e).__name__}: {str(e)[:120]}) - next run"
+
+
+def push_units(units, urls, base_url, api_call, budget, log_path=PUSH_LOG, push_fn=None, refresh=None, lock=None):
     """Pushes whole pages (take_units: never part of one) inside `budget` edits, one listing at a time, each
-    verified by a re-read. When a size change fails, the other size changes of its page and colour wait for the
-    next run: their order counted on it. -> (ok, failed, waited)."""
+    verified by a re-read. Per page: `lock` = (take, release), the price-push lock, held from the page's price
+    read to its last edit (take() False = the price job is still pushing: no more edits this run), and
+    `refresh(unit)` = the page's rows planned again from a read made just now (refresh_page; None = the page
+    changed, it waits), so no edit carries a record or a price from the start of the run. Without them (tests,
+    a caller that just read) the rows are pushed as given. When a size change fails, the other size changes of
+    its page and colour wait for the next run: their order counted on it. A log line that can't be written
+    stops the run (the log is how the next run knows a listing has its chart). -> (ok, failed, waited)."""
     import content_media as cm
     push_fn = push_fn or cm.push_one_and_verify
-    todo = take_units(units, budget)
-    prices = cm.fetch_prices([r["offer_id"] for r in flat(todo)], api_call=api_call)
-    ok = failed = waited = 0
-    for unit in todo:
-        broken = set()
-        for r in unit:
-            ru = r.get("ru")
-            if ru and ru["group"] in broken:
-                waited += 1
-                print(f"  WAIT {r['offer_id']}: an earlier edit of its page failed - next run")
+    ok = failed = waited = used = 0
+    stopped = False
+    for unit in take_units(units, budget):
+        name = f"page of {unit[0]['offer_id']}"
+        if stopped:
+            waited += len(unit)
+            continue
+        if lock and not lock[0]():
+            print("Price job still pushing after the wait - no more size edits this run")
+            stopped = True
+            waited += len(unit)
+            continue
+        try:
+            rows, prices, why = _ready(unit, urls, refresh, budget - used, api_call)
+            if rows is None:
+                print(f"  WAIT {name}: {why}")
+                waited += len(unit)
                 continue
-            entry = push_row(r, urls[r["file"]] if r.get("file") else None, base_url, prices.get(r["offer_id"]),
-                             api_call, push_fn)
-            ok += entry["verified"]
-            failed += not entry["verified"]
-            if ru and not entry["verified"]:
-                broken.add(ru["group"])
-            _say(entry, r)
-            _write(entry, log_path)
+            if len(rows) != len(unit):
+                print(f"  {name}: {len(rows)} edit(s) now (the plan had {len(unit)})")
+            used += len(rows)
+            broken = set()
+            for r in rows:
+                ru = r.get("ru")
+                if ru and ru["group"] in broken:
+                    waited += 1
+                    print(f"  WAIT {r['offer_id']}: an earlier edit of its page failed - next run")
+                    continue
+                entry = push_row(r, urls[r["file"]] if r.get("file") else None, base_url,
+                                 prices.get(r["offer_id"]), api_call, push_fn)
+                ok += entry["verified"]
+                failed += not entry["verified"]
+                if ru and not entry["verified"]:
+                    broken.add(ru["group"])
+                _say(entry, r)
+                _write(entry, log_path)
+        finally:
+            if lock:
+                lock[1]()
     return ok, failed, waited
 
 
@@ -552,6 +651,8 @@ def main(argv=None):
     print(f"{len(charts)} chart(s) in {sg.MANIFEST.name}, size rules of {table.get('rules_date')}. Reading live "
           "offers from Ozon (read-only)...")
     records = sg.read_live_records(call)
+    known = rr.value_ids(records)                    # the size ids the live listings carry (before any filter)
+    lookup = lambda size, type_id: rr.value_id_for(size, type_id, known)   # noqa: E731
     if a.offer_id:
         want = set(a.offer_id)
         missing = want - {r.get("offer_id") for r in records}
@@ -559,9 +660,17 @@ def main(argv=None):
             print(f"Not live on Ozon: {', '.join(sorted(missing))}")
         pages = {unit_key(r) for r in records if r.get("offer_id") in want}
         records = [r for r in records if unit_key(r) in pages]
-    rows, skips = plan(records, charts, sg.OUT_DIR, store.PUBLIC_BASE_URL, done=pushed_before(),
-                       last=last_chart_pushes(), rules_date=table.get("rules_date"))
-    units, report = combined_plan(records, rows, table)
+    done, last = pushed_before(PUSH_LOG), last_chart_pushes(PUSH_LOG)
+
+    def chart_rows(recs):
+        return plan(recs, charts, sg.OUT_DIR, store.PUBLIC_BASE_URL, done=done, last=last,
+                    rules_date=table.get("rules_date"))
+
+    rows, skips = chart_rows(records)
+    units, report = combined_plan(records, rows, table, lookup=lookup)
+    page_ids = defaultdict(list)                     # every live listing of a page: its fresh read before the push
+    for r in records:
+        page_ids[unit_key(r)].append(r.get("offer_id"))
     try:
         budget = allowed_updates(call("/v4/product/info/limit", {}), share)
     except Exception as e:
@@ -571,8 +680,8 @@ def main(argv=None):
         print(line)
     todo = take_units(units, a.limit) if a.limit else units
     if not a.offer_id:                  # a one-page run does not replace the full plan's files
-        write_edit_plan(units)
-        write_offers_csv(flat(units))
+        write_edit_plan(units, EDIT_PLAN_CSV)
+        write_offers_csv(flat(units), OFFERS_CSV)
         print(f"Wrote {EDIT_PLAN_CSV.name} (every edit, in push order) and {OFFERS_CSV.name}.")
     else:
         for r in flat(todo):
@@ -596,7 +705,14 @@ def main(argv=None):
     fits = take_units(todo, budget)
     if len(fits) < len(todo):
         print(f"Only {len(flat(fits)):,} of {len(flat(todo)):,} listing(s) fit today's allowance of {budget:,}.")
-    ok, failed, waited = push_units(todo, urls, store.PUBLIC_BASE_URL, call, budget)
+    note = morning_note()
+    if note:
+        print(note)
+    ok, failed, waited = push_units(
+        todo, urls, store.PUBLIC_BASE_URL, call, budget, log_path=PUSH_LOG,
+        lock=(take_price_lock, release_price_lock),
+        refresh=lambda unit: refresh_page(
+            unit, page_ids, lambda recs: combined_plan(recs, chart_rows(recs)[0], table, lookup=lookup)[0], call))
     print(f"Done. Size edit: {ok} listing(s) updated and verified, {failed} failed, {waited} waiting for the next "
           f"run (log {PUSH_LOG.name}).")
     return 1 if failed else 0

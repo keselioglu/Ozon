@@ -987,6 +987,15 @@ go to add to products". **Built and shown only: nothing has been sent to Ozon.**
     size) when one of its size changes can't be sent (an old-style offer id, a size Ozon does not list, no safe
     order) or the rules hold it. A failed size edit makes the rest of that colour's size changes wait for the
     next run. A listing that can't get a chart (15 photos, no chart for its category) still gets its size.
+  - **Nothing is sent from an old read** (`refresh_page`, `push_units`): a run lasts hours (about 5 s a listing)
+    and the import replaces the whole record, so just before a page is pushed its listings are read again and the
+    page is planned again from that read, under the price-push lock (`price_push.lock`, task #432: from the
+    page's price read to its last edit; the price job still pushing after 45 min ends the run, "no more size
+    edits this run"). An edit carries the record, the price and the crossed-out price of that minute, so it never
+    undoes what another job changed since the plan (a description, a price step, a page merge). A page with a
+    listing gone or moved, or that can't be read, waits (`WAIT page of ...`). **Run it after 10:00**: 05:00-10:00
+    the lookalike merge, the error fixer and the content job re-import listings from their own reads and can undo
+    an edit made in between (the run prints a note then; such a listing shows in the next plan again).
   - **Log** `size_chart_push_log.jsonl` (+ `images_sent`, `page`, `ru_size`, `ru_before`, `ru_after`): an offer
     logged verified with the same chart URL is skipped (Ozon copies photos to ir.ozone.ru within minutes, so the
     record no longer shows our URL); one logged with ANOTHER chart URL (a rebuilt chart) gets the old copy
@@ -1051,8 +1060,10 @@ been changed on Ozon.** The live listings change only on the owner's go.
      too) refuses to start before this; if the test in step 2 looks wrong, set it back to False the same day.
   2. `python size_chart_push.py --upload` (the charts to the bucket), then the test on one page: `python
      size_chart_push.py --apply --offer-id MS-T57009282-BEIGE-44` (6 listings; look at the page on ozon.ru).
-  3. Every day until the plan is empty: `python size_chart_push.py --apply --limit N --share PCT` (about 5 s a
-     listing; Ozon's daily_update is 5,000: at 20% about 29 days, at 80% about 8).
+  3. A small first batch the same day (`--apply --limit 50`); the next morning these listings are still for
+     sale and `price-verify` is green. Then every day until the plan is empty, after 10:00: `python
+     size_chart_push.py --apply --limit N --share PCT` (about 5 s a listing; Ozon's daily_update is 5,000: at 20%
+     about 29 days, at 80% about 8).
   4. `python ru_size_rules.py --check` and `python size_chart_push.py` (the plan shrinks to the waiting pages).
   Undo of a size: the same edit with the log's `ru_before`.
 - **Other edits in the same product edit**: `size_chart_push.push_row` builds ONE import item per listing from the
@@ -2442,8 +2453,10 @@ written (released in a `finally`, also when a push raises). It waits at most `PR
 a content group in flight; still held -> "Price push lock held by <name> (pid N, since HH:MM) for 10 min - pushing
 anyway" and the push goes ahead (prices never wait longer). A dry run never takes it. The content jobs hold it per
 group (see "Crossed-out price kept" under Content rating), so no content import is built from a price read taken
-just before the price job changes the price. The error fixer and the lookalike merge don't take it (they run
-before the push and re-send the live old_price). A lock file that can't be used at all is one line and the job goes
+just before the price job changes the price. The size edit (`size_chart_push.py --apply`, owner 2026-12-19) holds
+it per Ozon page, from the page's price read to its last edit, with the content jobs' wait (`take_price_lock`).
+The error fixer and the lookalike merge don't take it (they run before the push and re-send the live
+old_price). A lock file that can't be used at all is one line and the job goes
 on without it.
 
 **Days per step: 7 / 5 / 5, last step 2.5x** (owner 2026-12-17: "first price 4x; if elastic not available: 7 days
