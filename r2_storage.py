@@ -82,7 +82,9 @@ def client():
     extra = {}
     if PROVIDER == "s3":  # Yandex: path-style https://storage.yandexcloud.net/<bucket>/<key>, SigV4
         from botocore.config import Config
-        extra["config"] = Config(signature_version="s3v4", s3={"addressing_style": "path"})
+        extra["config"] = Config(signature_version="s3v4", s3={"addressing_style": "path"},
+                                 retries={"max_attempts": 5, "mode": "standard"},  # backoff on network errors
+                                 connect_timeout=10, read_timeout=60)
     return boto3.client("s3", endpoint_url=ENDPOINT, aws_access_key_id=KEY_ID,
                         aws_secret_access_key=SECRET, region_name=REGION, **extra)
 

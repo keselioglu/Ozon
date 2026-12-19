@@ -957,9 +957,25 @@ go to add to products". **Built and shown only: nothing has been sent to Ozon.**
   the selected chart's photo (double-click opens the JPEG) and next to it its Russian sizes ("XS → 42 · S → 44",
   `size_chart_ru_line`) and every Turkish -> Russian text, the line
   "Nothing has been sent to Ozon ...". View only: Reload reads the manifest on a worker thread.
-- **After the go** (not built): Ozon takes image URLs only, so the JPEGs need a public host Ozon can download from
-  in Russia: the Yandex `MEDIA_S3_*` keys (`r2_storage.py`; r2.dev is blocked there). Ozon allows 15 images a
-  product (6 live offers already have 15).
+- **Photo hosting** (owner 2026-12-19): Yandex Object Storage, `MEDIA_S3_*` in `.env` (names in `.env.example`;
+  values never printed, logged or committed). `r2_storage.client()` uses path-style + SigV4 + retries for it; no
+  ACL (the bucket makes objects public itself, listing restricted, service account storage.editor only; never
+  list the bucket or change its settings). `media_storage.py`: `check_image` (Ozon's rules from docs.ozon.ru,
+  read 2026-12-19: JPEG/PNG/HEIC/WEBP, <= 10 MB, 200x200..4320x7680, clothing >= 900x1200, 3:4 a note),
+  `upload_photo(path, offer_id)` -> `products/<offer_id>/<sha16>.<ext>`, `upload_shared_photo(path, group)` ->
+  `shared/<group>/<sha16>.<ext>` (one copy for many offers), HEAD before upload, Content-Type + Cache-Control
+  1 year, then an unauthenticated HEAD/GET of the public URL (200 + right type) like Ozon's downloader. CLI
+  `python media_storage.py --csv photos.csv [--dry-run]` (offer_id, file[, group]) prints offer_id, local_file,
+  public_url, status. Live test: `MEDIA_LIVE_TEST=1 pytest tests/test_media_storage.py -k live`.
+- **Adding the charts to Ozon** `size_chart_push.py`: plan only by default (per-chart counts,
+  `size_chart_offers.csv`); `--upload` (charts to the bucket only); `--apply --offer-id X` / `--apply --limit N`
+  (at most 20% of the remaining daily_update). The chart goes LAST, the offer's own photos and main photo stay;
+  full record re-import with only `images` changed (`content_media.build_merged_import_item` +
+  `push_one_and_verify`). Log `size_chart_push_log.jsonl`; an offer logged verified with the same chart URL is
+  skipped (Ozon copies photos to ir.ozone.ru within minutes, so the record no longer shows our URL). 2026-12-19
+  plan: 27,595 offers can get a chart (752 legacy offer_ids, 7 with 15 photos, 125 categories without a chart
+  skipped). Test the same day: MS-T57009282-BEIGE-44 (sku 5755810452), copied by Ozon, no error, approved. The
+  rollout to the rest waits for the owner's go.
 - Check `size-charts`. Tests: `tests/test_size_guides.py`.
 
 ## Claude model and AI spend (owner 2026-12-16)
