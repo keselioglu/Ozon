@@ -127,6 +127,22 @@ def test_a_chart_built_before_the_size_rules_is_not_used(tmp_path, charts):
     assert len(scp.plan(records, charts, tmp_path, BASE)[0]) == 2     # the old call (no rules date) is unchanged
 
 
+def test_a_childrens_product_filed_as_adult_gets_no_adult_chart(tmp_path, charts):
+    """2026-12-19: about 200 live listings carry sizes in months / years (M&S baby and kids' wear filed as
+    women's / men's). The size rules leave them alone; an adult size chart on them would be wrong."""
+    baby = rec("MS-T78002644D-BLUEMIX-18-24Ay", 52, "18-24 Ay (UK 18-24)", 1, "Женский", 600, "blue")
+    kid = rec("MS-T87005201N-GREEN-34", 40, "6-7 Yaş (UK 6-7 Y)", page=700)
+    by_id = rec("MS-T71007011N-CREAMMIX-0-6Ay", 40, "", 1, "Женский", 800, "cream")
+    adult = rec("MS-T9-RED-40", 46, "40 (UK 12)", 1, "Женский", 400, "red")
+    assert [scp.kids_size(r) for r in (baby, kid, by_id, adult, RECORDS[1], {})] == [True, True, True, False,
+                                                                                    False, False]
+    assert not scp.kids_size(rec("MS-T1-MAYA-M", 46, "M")) and not scp.kids_size(rec("MS-T1-GRAY-44", 50, "44"))
+    rows, skips = scp.plan([baby, kid, by_id, adult], charts, tmp_path, BASE, rules_date=DATE)
+    assert [r["offer_id"] for r in rows] == ["MS-T9-RED-40"] and skips == {scp.SKIP_KIDS: 3}
+    got, report = scp.combined_plan([baby, kid, by_id, adult], rows, TABLE, lookup=lookup)
+    assert [ids(u) for u in got] == [["MS-T9-RED-40"]] and report["sizes"] == 0      # no size change for them either
+
+
 # --- an older chart is replaced, not doubled ----------------------------------------------------------------
 
 def test_the_old_charts_place_is_found_from_the_log():

@@ -42,8 +42,10 @@ job): an edit made while one of them holds an older read can be undone by it and
 again, so run this after 10:00.
 
 Skipped for the chart (reported): no chart for its category, a chart built before the size rules, already 15
-photos (Ozon's limit, main photo counted), offer id outside the scope. A listing that can't get a chart still
-gets its size.
+photos (Ozon's limit, main photo counted), offer id outside the scope, and a listing whose own size is an age
+("18-24 Ay", "7-8 Yaş": about 200 children's and baby products are filed as adult clothing; an adult size chart
+would be wrong on them, and the size rules leave them alone too). A listing that can't get a chart still gets
+its size.
 
   python size_chart_push.py                       plan only: what would change, size_edit_plan.csv (every edit)
                                                   and size_chart_offers.csv (media_storage.py --csv input)
@@ -69,6 +71,7 @@ size: the same edit with ru_before.
 import argparse
 import csv
 import json
+import re
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -90,6 +93,7 @@ RU_SIZE_ATTR = 4295
 
 SKIP_OLD_CHART = "an older size chart on it can't be told apart (its photos changed since)"
 SKIP_OLD_RULES = "its chart was built before the size rules (run python size_guides.py --no-hm-read)"
+SKIP_KIDS = "its size is an age in months / years (a children's product filed as adult): no adult chart"
 WAIT_CHANGED = "its page is not the one the plan read any more (a listing gone or moved) - next run"
 MORNING_JOBS = (5, 10)      # 05:00-10:00: price job, lookalike merge, error fixer, content job
 WAIT_SCOPE = "a listing of the page has an old-style offer id the checked edit can't send"
@@ -189,6 +193,21 @@ def old_chart_gone(record, entry, base_url):
     return kept is not None and [u for u in record.get("images") or [] if u] == kept
 
 
+KIDS_SIZE_RE = re.compile(r"\b(ay|yaş)\b", re.I)          # M&S: "18-24 Ay (UK 18-24)", "7-8 Yaş (UK 7-8 Y)"
+KIDS_TOKEN_RE = re.compile(r"\d(ay|yaş)$", re.I)           # the offer id's size token: "...-18-24Ay", "...-7-8Yaş"
+
+
+def kids_size(record):
+    """True when the listing's own size is an age in months (Ay) or years (Yaş): a children's product, whatever
+    category it was filed under. Read from the maker size (9533), else from the offer id's last part."""
+    maker = ""
+    for a in record.get("attributes") or []:
+        if a.get("id") == 9533 and a.get("values"):
+            maker = str(a["values"][0].get("value") or "")
+    token = str(record.get("offer_id") or "").rsplit("-", 1)[-1]
+    return bool(KIDS_SIZE_RE.search(maker) or KIDS_TOKEN_RE.search(token))
+
+
 def chart_url(path, base_url):
     import media_storage
     return media_storage.public_url(media_storage.shared_key(path, GROUP), base_url)
@@ -218,6 +237,9 @@ def plan(records, charts, chart_dir, base_url, done=frozenset(), last=None, rule
             if rr.measure_for(entry.get("gender"), entry.get("category")):
                 skips[SKIP_OLD_RULES] += 1
                 continue
+        if kids_size(r):
+            skips[SKIP_KIDS] += 1
+            continue
         try:
             cm.require_content_offer_id(oid)
         except ValueError:

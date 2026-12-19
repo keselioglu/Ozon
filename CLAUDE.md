@@ -1006,10 +1006,16 @@ go to add to products". **Built and shown only: nothing has been sent to Ozon.**
     not used.
   - Chart-only test 2026-12-19 11:25 (before the rules): MS-T57009282-BEIGE-44 (sku 5755810452), copied by Ozon,
     no error, approved; that old-design chart was taken off again at 17:22 (the log's `removed_old_design_chart`
-    line), so **no listing carries a chart now**. Plan of 2026-12-19 17:34 (live data): 27,385 listings to edit
-    on 5,437 pages (12,356 with a size change on 3,493 pages; 15,029 chart only); waiting: colours on 102 pages
+    line), so **no listing carries a chart now**. Plan of 2026-12-19 17:52 (live data): 27,035 listings to edit
+    on 5,165 pages (12,356 with a size change on 3,493 pages; 14,679 chart only); waiting: colours on 102 pages
     with old-style offer ids (383 size changes) and on 24 pages the rules hold (110 size changes, 337 charts); no
-    chart: 752 old-style ids, 7 with 15 photos. The rollout waits for the owner's go.
+    chart: 752 old-style ids, 350 children's sizes, 7 with 15 photos. The rollout waits for the owner's go.
+  - **No adult chart on a children's product** (`kids_size`, skip reason `SKIP_KIDS`): a listing whose own size
+    is an age in months or years (maker size "18-24 Ay", "7-8 Yaş", or the offer id's last part) gets no chart;
+    the size rules leave it alone too (its size is not readable). 2026-12-19: 350 such live listings, M&S baby
+    (article T78...) and kids' wear filed as women's / men's clothing with adult Russian sizes (40 / 46 / 52 for
+    6-9 / 12-18 / 18-24 months); 27 of them were created by the 12-19 new products run. What to do with these
+    listings (and the job's kids detection, which misses them) is the owner's decision; not changed here.
 - Checks `size-charts`, `ru-size-rules`. Tests: `tests/test_size_guides.py`, `tests/test_media_storage.py`,
   `tests/test_size_edit_push.py`.
 
@@ -1063,14 +1069,16 @@ been changed on Ozon.** The live listings change only on the owner's go.
   3. A small first batch the same day (`--apply --limit 50`); the next morning these listings are still for
      sale and `price-verify` is green. Then every day until the plan is empty, after 10:00: `python
      size_chart_push.py --apply --limit N --share PCT` (about 5 s a listing; Ozon's daily_update is 5,000: at 20%
-     about 29 days, at 80% about 8).
+     about 28 days, at 80% about 7).
   4. `python ru_size_rules.py --check` and `python size_chart_push.py` (the plan shrinks to the waiting pages).
   Undo of a size: the same edit with the log's `ru_before`.
 - **Other edits in the same product edit**: `size_chart_push.push_row` builds ONE import item per listing from the
   live record (`images`, `attr_overrides`); another approved change (a name, a description, an attribute) rides
   along by adding it there, so a listing still costs one daily_update.
 - **Waiting / known limits**: listings with old-style offer ids (MARKS-, MARK-, MAR-, SML-, HM1-, 1-: 383 size
-  changes, 752 charts) are outside `content_media`'s checked edit; the 24 pages the rules hold; the men's reference
+  changes, 752 charts) are outside `content_media`'s checked edit; the 24 pages the rules hold; children's
+  products filed as adult (350 listings with a size in months / years: no chart, no size change; M&S men's
+  collar-size shirts, "16 (UK 16)", about a dozen, keep their size too); the men's reference
   table was published next to a copy of Ozon's women's chart and is not confirmed on ozon.ru;
   `fix_size_attribute.py` (the 2026-08 one-off that writes UK + 34) refuses to run without `--old-table`;
   `generate_size_chart_table.py` (attribute 13164, pushed by no job) still builds its Russian row by the old table:
