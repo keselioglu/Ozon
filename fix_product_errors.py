@@ -214,7 +214,8 @@ def attr_value(record, aid):
 
 
 def build_item(record, price_info, *, package=None, description=None, drop_hashtags=False):
-    """/v3/product/import item rebuilt from the live record with only the given changes."""
+    """/v3/product/import item rebuilt from the live record with only the given changes.
+    The live crossed-out price (price_info["old_price"]) is sent again when present (task #432)."""
     attributes = []
     for a in record.get("attributes", []):
         if a["id"] == ATTR_HASHTAGS and drop_hashtags:
@@ -233,6 +234,9 @@ def build_item(record, price_info, *, package=None, description=None, drop_hasht
         "depth": record.get("depth"), "width": record.get("width"), "height": record.get("height"),
         "dimension_unit": record.get("dimension_unit"),
     }
+    old = price_info.get("old_price")
+    if old not in (None, "") and str(old).strip():
+        item["old_price"] = str(old)
     for k in ("complex_attributes", "images360", "color_image", "barcode"):
         if record.get(k):
             item[k] = record[k]

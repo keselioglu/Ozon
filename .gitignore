@@ -105,6 +105,8 @@ ms_stock_last_run.json.tmp
 hm_rolling_state.json
 hm_rolling_state.json.tmp
 hm_rolling.lock
+# task #432: the price job / content jobs price-push lock
+price_push.lock
 hm_rolling_stock_*.log
 # lookalike_merge.py (task #407): photo verdict cache and the daily log (its log/history are *.jsonl)
 lookalike_verdicts.json

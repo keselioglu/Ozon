@@ -72,7 +72,7 @@ def build_corrected_item(record, new_hashtags, new_description, price_info):
         else:
             attributes.append(attr)
 
-    return {
+    item = {
         "offer_id": record["offer_id"],
         "name": record["name"],
         "description_category_id": record["description_category_id"],
@@ -90,6 +90,9 @@ def build_corrected_item(record, new_hashtags, new_description, price_info):
         "height": record.get("height"),
         "dimension_unit": record.get("dimension_unit"),
     }
+    if price_info.get("old_price"):
+        item["old_price"] = str(price_info["old_price"])  # else Ozon sets the crossed-out price to 0 (task #432)
+    return item
 
 
 def main():

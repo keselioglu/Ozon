@@ -636,3 +636,55 @@ def test_hm_cost_times_date_only_rows_count_from_midnight(tmp_path):
 
 def test_conftest_keeps_tests_off_the_live_cost_file():
     assert margin_pricing.hm_cost_times() == {}
+
+
+# --- task #432: price_push.lock around the push -----------------------------------------------------------
+
+def test_apply_holds_the_price_push_lock_during_the_push_and_releases_it(env, monkeypatch):
+    import os
+    import price_push_lock as ppl
+    tmp_path, state, sent = env
+    seen = []
+    real = dpu.call
+
+    def call(endpoint, payload=None):
+        info = ppl.__dict__["_hcl"].read_lock(ppl.LOCK_FILE)
+        seen.append((info or {}).get("pid"))
+        return real(endpoint, payload)
+    monkeypatch.setattr(dpu, "call", call)
+    assert _run(monkeypatch, "--apply") == 0
+    assert seen and set(seen) == {os.getpid()}
+    assert not os.path.exists(ppl.LOCK_FILE)
+
+
+def test_price_push_lock_released_when_the_push_raises(env, monkeypatch):
+    import os
+    import price_push_lock as ppl
+
+    def boom(endpoint, payload=None):
+        assert os.path.exists(ppl.LOCK_FILE)
+        raise RuntimeError("Ozon down")
+    monkeypatch.setattr(dpu, "call", boom)
+    with pytest.raises(RuntimeError):
+        _run(monkeypatch, "--apply")
+    assert not os.path.exists(ppl.LOCK_FILE)
+
+
+def test_dry_run_never_takes_the_price_push_lock(env, monkeypatch):
+    import os
+    import price_push_lock as ppl
+    monkeypatch.setattr(ppl, "hold_for_prices", lambda *a, **k: pytest.fail("lock taken in a dry run"))
+    _run(monkeypatch)
+    assert not os.path.exists(ppl.LOCK_FILE)
+
+
+def test_price_job_pushes_anyway_after_waiting_10_min(env, monkeypatch, capsys):
+    import price_push_lock as ppl
+    tmp_path, state, sent = env
+    monkeypatch.setattr(ppl, "hold_for_prices",
+                        lambda name, wait_s, **k: (False, {"name": "improve_content", "pid": 4242,
+                                                           "started": "2026-12-19T07:31:05"}))
+    assert _run(monkeypatch, "--apply") == 0
+    out = capsys.readouterr().out
+    assert "Price push lock held by improve_content (pid 4242, since 07:31) for 10 min - pushing anyway" in out
+    assert sorted(u["offer_id"] for u in sent) == sorted(MS_IDS + HM_IDS)

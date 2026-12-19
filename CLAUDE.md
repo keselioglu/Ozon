@@ -2147,6 +2147,22 @@ re-confirming which behavior is wanted.
     corrected R, articles without H&M facts G.` before the unchanged Done line (`content-descriptions` reads
     it; no new health check). Until the first 02:00 run with this code there is no `hm_product_facts.json`
     and the H&M part picks nothing.
+- **Crossed-out price kept (task #432)**: a `/v3/product/import` item without `old_price` makes Ozon set the
+  crossed-out price to 0 (min_price stays). 2026-12-19 the 05:00 price job ran late (push 07:24-07:41) and the
+  07:30 content job's imports (07:34-07:41) left 45 M&S offers at old price 0 (`price-verify` failed); on earlier
+  days ~100 offers a day lost it unnoticed after the check, until the next 05:00 push. Rule for every job that
+  re-imports a live product: send the live crossed-out price again. `content_media.fetch_prices()` adds
+  `"old_price"` (string) only when Ozon's `price.old_price` is above `price.price` (`live_old_price()`; 0, equal,
+  lower, missing or bad -> no key); `build_merged_import_item()` (M&S / H&M content), `fix_product_errors.build_item()`
+  (error fixer, `fix_variant_conflicts.make_item`, lookalike merge) and `push_hashtag_fixes.build_corrected_item()`
+  copy it when the price info has one, never invent one. Lookalike's only-8292 assertion still holds. Plus the
+  price-push lock (see "Daily price job"): a content group holds `price_push.lock` from its price read to its last
+  push (not in a dry run), waiting at most `CONTENT_PRICE_LOCK_WAIT_S` (45 min, a line "  waiting for the price
+  job's push (lock since HH:MM)" every 5 min); still held -> "Price job still pushing after 45 min - no more
+  content pushes this run", the group returns `price_locked`, the run stops pushing and ends normally
+  (Descriptions and Done lines, exit code unchanged). Tests: `tests/test_keep_crossed_out_price.py` and the
+  task #432 tests in `tests/test_improve_content.py`, `tests/test_improve_content_hm.py`,
+  `tests/test_daily_price_update_hm.py`.
 - **Safety brake**: if yesterday's verified batch lost more than `BATCH_DROP_STOP` (2.0) rating points on
   average, the run pushes nothing and exits 2 (the health check reports it). `--only-offers FILE` (a
   deliberate, listed repair) is exempt and ignores the cooldown. The H&M part has its own brake over its own
@@ -2321,6 +2337,18 @@ problem(s) ...` (exit 0 / 1; 2 = no plan for today or a read error). `price_veri
 per problem, not-priced offers per reason), `price_verify_history.jsonl` (`date, at, priced, checked, gone,
 campaign_planned, campaign_in, kinds, not_priced, not_priced_reasons, problem_<type>, problems`). Check
 `price-verify`. Tests: `tests/test_elastic_campaign.py`.
+
+**Price-push lock** (task #432, `price_push_lock.py`, gitignored `price_push.lock`, hm_chrome_lock's file format
+and stale rules: dead pid, taken before the last boot, older than 3 h -> taken over, "Price push lock: taking over a
+stale lock ..."). `daily_price_update.py --apply` takes it just before the first brand's push
+(`take_price_push_lock()`) and holds it through the campaign entries and the follow-up until `price_plan.json` is
+written (released in a `finally`, also when a push raises). It waits at most `PRICE_JOB_LOCK_WAIT_S` (10 min) for
+a content group in flight; still held -> "Price push lock held by <name> (pid N, since HH:MM) for 10 min - pushing
+anyway" and the push goes ahead (prices never wait longer). A dry run never takes it. The content jobs hold it per
+group (see "Crossed-out price kept" under Content rating), so no content import is built from a price read taken
+just before the price job changes the price. The error fixer and the lookalike merge don't take it (they run
+before the push and re-send the live old_price). A lock file that can't be used at all is one line and the job goes
+on without it.
 
 **Days per step: 7 / 5 / 5, last step 2.5x** (owner 2026-12-17: "first price 4x; if elastic not available: 7 days
 not sold 3x, 7+5 days 2.7x, 7+5+5 days 2.5x stays there"; `STEP_DAYS_BY_STAGE`, `step_days(stage, on_elastic)`,

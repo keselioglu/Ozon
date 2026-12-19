@@ -1,5 +1,6 @@
 """Offline tests for improve_content.py -- Ozon, R2, ffmpeg and Claude are mocked."""
 import json
+import os
 import re
 from datetime import date
 
@@ -7,6 +8,7 @@ import pytest
 
 import content_media as cm
 import improve_content as ic
+import price_push_lock
 
 TODAY = date(2026, 11, 24)
 
@@ -955,3 +957,96 @@ def test_fetch_page_facts_states_cache_pause_and_cap(monkeypatch):
 
 def test_conftest_stub_means_no_network():
     assert ic.fetch_page_facts("https://www.marksandspencer.com.tr/x/", "T1") == (None, "unreadable")
+
+
+# --- task #432: the crossed-out price is re-sent, and the price-push lock ---------------------------------
+
+_REAL_HOLD = price_push_lock.hold_for_prices
+
+class OldPriceOzon(FakeOzon):
+    """FakeOzon whose /v5/product/info/prices also gives a crossed-out price."""
+
+    def __call__(self, path, payload=None):
+        if path == "/v5/product/info/prices":
+            self.calls.append(path)
+            return {"items": [{"offer_id": o, "price": {"price": "150.5", "old_price": "418.81",
+                                                         "currency_code": "USD", "vat": "0"}}
+                              for o in payload["filter"]["offer_id"]]}
+        return super().__call__(path, payload)
+
+
+def test_content_push_sends_the_live_old_price(env, monkeypatch):
+    """2026-12-19: 45 M&S offers lost their crossed-out price because the content import left old_price out."""
+    api = OldPriceOzon()
+    _text_only_snapshot(env)
+    _facts_page(monkeypatch)
+    _label(monkeypatch)
+    monkeypatch.setattr(ct, "build_annotation", lambda *a, **k: (NEW_TEXT, None))
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    ic.run(env["args"]("--only", "annotation"), api_call=api, today=TODAY, products_rows=ROWS)
+    assert env["calls"]["push"]
+    for item in env["calls"]["push"]:
+        assert item["price"] == "150.5" and item["old_price"] == "418.81"
+
+
+def test_content_waits_for_the_price_job_lock_then_pushes(env, monkeypatch, capsys):
+    import price_push_lock as ppl
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    _facts_page(monkeypatch)
+    _label(monkeypatch)
+    monkeypatch.setattr(ct, "build_annotation", lambda *a, **k: (NEW_TEXT, None))
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    with open(ppl.LOCK_FILE, "w", encoding="utf-8") as f:     # the price job (another live pid) holds it
+        json.dump({"pid": 999999, "name": "daily_price_update", "started": "2026-12-19T07:24:00",
+                   "started_ts": __import__("time").time()}, f)
+    t = {"now": 0.0}
+
+    def sleep(s):
+        t["now"] += s
+        if t["now"] >= 120:           # the price job ends after 2 min
+            os.remove(ppl.LOCK_FILE)
+    monkeypatch.setattr(ic.price_push_lock, "hold_for_prices",
+                        lambda name, wait_s, **k: _REAL_HOLD(name, wait_s, sleep=sleep, clock=lambda: t["now"],
+                                                             alive=lambda pid: True, **k))
+    ic.run(env["args"]("--only", "annotation"), api_call=api, today=TODAY, products_rows=ROWS)
+    out = capsys.readouterr().out
+    assert "waiting for the price job's push (lock since 07:24)" in out
+    assert env["calls"]["push"] and not os.path.exists(ppl.LOCK_FILE)     # released after each group
+
+
+def test_content_stops_pushing_when_the_price_job_keeps_the_lock(env, monkeypatch, capsys):
+    import price_push_lock as ppl
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    _facts_page(monkeypatch)
+    _label(monkeypatch)
+    monkeypatch.setattr(ct, "build_annotation", lambda *a, **k: (NEW_TEXT, None))
+    monkeypatch.setattr(cm, "push_one_and_verify", _push_ok(env["calls"]))
+    with open(ppl.LOCK_FILE, "w", encoding="utf-8") as f:
+        json.dump({"pid": 999999, "name": "daily_price_update", "started": "2026-12-19T07:24:00",
+                   "started_ts": __import__("time").time()}, f)
+    t = {"now": 0.0}
+
+    def sleep(s):
+        t["now"] += s
+    monkeypatch.setattr(ic.price_push_lock, "hold_for_prices",
+                        lambda name, wait_s, **k: _REAL_HOLD(name, wait_s, sleep=sleep, clock=lambda: t["now"],
+                                                             alive=lambda pid: True, **k))
+    stats = ic.run(env["args"]("--only", "annotation"), api_call=api, today=TODAY, products_rows=ROWS)
+    out = capsys.readouterr().out
+    assert env["calls"]["push"] == [] and stats["annotation"] == 0
+    assert out.count("Price job still pushing after 45 min - no more content pushes this run") == 1
+    assert "Descriptions (M&S): candidates" in out and out.rstrip().splitlines()[-1].startswith("Done.")
+    assert os.path.exists(ppl.LOCK_FILE)                                  # the price job's lock left alone
+
+
+def test_content_dry_run_never_touches_the_lock(env, monkeypatch):
+    import price_push_lock as ppl
+    api = FakeOzon()
+    _text_only_snapshot(env)
+    _facts_page(monkeypatch)
+    monkeypatch.setattr(ic.price_push_lock, "hold_for_prices", lambda *a, **k: pytest.fail("lock in a dry run"))
+    ic.run(env["args"]("--only", "annotation", "--dry-run"), api_call=api, today=TODAY, products_rows=ROWS)
+    assert not os.path.exists(ppl.LOCK_FILE)
+

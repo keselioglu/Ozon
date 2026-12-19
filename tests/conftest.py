@@ -46,6 +46,16 @@ def _no_real_keep_list(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_price_push_lock(monkeypatch, tmp_path):
+    """Task #432: the price job and the content jobs share price_push.lock; tests must not touch the live one."""
+    try:
+        import price_push_lock
+    except Exception:
+        return
+    monkeypatch.setattr(price_push_lock, "LOCK_FILE", str(tmp_path / "price_push.lock"))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_ai_usage_log(monkeypatch, tmp_path):
     """ai_usage.record() appends to ai_usage.jsonl after every Claude call; tests must not write the live log."""
     try:

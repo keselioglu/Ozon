@@ -129,6 +129,7 @@ if sys.platform == "win32":
 import elastic_campaign as ec  # owner 2026-12-15: Elastic Boosting campaign price rule
 import margin_pricing  # load_hm_costs / todays_hm_cost_offer_ids / hm_cost_times via the module (tests patch them)
 import product_register  # the H&M stock cycle (task #401): an H&M cost may be cycle + 12 h old
+import price_push_lock  # task #432: no content price read just before this push
 from margin_pricing import HM_RE, fetch_usd_try_rate, get_real_stock, load_ms_prices, PRICE_HISTORY_FILE
 from ozon_client import call
 from set_margin_floor_prices import fetch_all_prices
@@ -617,6 +618,17 @@ def load_json(path):
         return {}
 
 
+def take_price_push_lock(wait_s=None, **kw):
+    """Takes price_push.lock for the push (task #432), waiting at most PRICE_JOB_LOCK_WAIT_S (10 min) for a
+    content group in flight; still held -> one line and the push goes ahead anyway. -> True when taken."""
+    wait_s = price_push_lock.PRICE_JOB_LOCK_WAIT_S if wait_s is None else wait_s
+    got, info = price_push_lock.hold_for_prices("daily_price_update", wait_s, **kw)
+    if not got:
+        print(f"Price push lock held by {price_push_lock.describe(info)} for {int(wait_s // 60)} min "
+              f"- pushing anyway")
+    return got
+
+
 def _push(updates, errors=None):
     """Send updates in batches of BATCH_SIZE. Returns (ok, failed, failed_ids). errors (optional dict) gets
     offer_id -> Ozon's message for each refused offer."""
@@ -976,82 +988,88 @@ def main():
         print("\nNothing pushed: every brand was skipped.")
         return exit_code
 
-    by_brand = {}
-    plan_offers = {}
-    for b in BRANDS:
-        if b not in push_brands:
-            why = (f"{b} skipped today: {skipped_brands[b]}" if b in skipped_brands
-                   else f"{b} not pushed (--exclude-hm)")
-            for i in live[b]:
-                not_priced[i["offer_id"]] = why
-    for b in push_brands:
-        updates = plan[b]["updates"]
-        if updates:
-            print(f"\nPushing {len(updates):,} {b} update(s) in batches of {BATCH_SIZE}...")
-        ok, failed, failed_ids = _push(updates)
-        cres = None
-        if camp and plan[b]["campaign"]:
-            items = [(pid, price) for pid, oid, price, _ in plan[b]["campaign"] if pid and oid not in failed_ids]
-            print(f"Entering {len(items):,} {b} product(s) in the Elastic Boosting campaign at their price...")
-            cres = ec.push(call, camp["id"], items)
-            print(f"  campaign: sent {cres['sent']:,}, newly entered {cres['active']:,}, already at that price "
-                  f"{cres['no_change']:,}, removed by Ozon {cres['deactivated']:,}, rejected {len(cres['rejected']):,}")
-            for pid, reason in list(cres["rejected"].items())[:5]:
-                print(f"  REJECTED product {pid}: {reason}")
-        plan[b]["cres"] = cres
-        # Only remember ladder changes Ozon actually accepted; failures retry tomorrow.
-        for oid, entry in plan[b]["pending"].items():
-            if oid not in failed_ids:
-                ladder[oid] = entry
-        # Metrics only: accepted offers whose price / campaign limit really changed
-        # (every offer is re-pushed daily, so pushed_ok alone isn't "updated").
-        changed = plan[b]["changed"]
-        by_brand[b] = {"fresh_share": round(fresh_share[b], 3), "needed_update": len(updates),
-                       "pushed_ok": ok, "push_failed": failed,
-                       "price_changed_ok": sum(1 for o, (pc, _) in changed.items() if pc and o not in failed_ids),
-                       "limit_changed_ok": sum(1 for o, (_, lc) in changed.items() if lc and o not in failed_ids),
-                       **plan[b]["s"]}
-        if plan[b].get("start") is not None:
-            by_brand[b]["ladder_start"] = dict(plan[b]["start"])   # additive: H&M start day only (planned counts)
-        if b == "H&M":
-            by_brand[b]["cost_max_age_hours"] = hm_max_age          # additive (task #401)
-        if plan[b].get("c") is not None:                            # additive (owner 2026-12-15)
-            by_brand[b]["elastic"] = {**plan[b]["c"], **({k: (len(v) if isinstance(v, (dict, list)) else v)
-                                                         for k, v in (cres or {}).items()})}
-        # price_plan.json: what was sent per offer, for price_verify.py
-        rejected = (cres or {}).get("rejected") or {}
-        removed = set((cres or {}).get("deactivated_ids") or [])
-        for oid, row in plan[b]["planned"].items():
-            if oid in failed_ids:
-                not_priced[oid] = "Ozon refused the price push"
-                continue
-            row = dict(row)
-            if row["product_id"] in rejected:
-                row["campaign_rejected"] = rejected[row["product_id"]]
-            if row["product_id"] in removed:
-                row["campaign_removed"] = True
-            plan_offers[oid] = row
-        for oid, why in plan[b]["skipped"].items():
-            not_priced[oid] = why
-    # Task #414: the campaign is read once more after the push; planned products Ozon left out get the rule
-    # again on the range Ozon shows now (once). price_plan.json below then holds what was finally sent.
-    followup = None
-    if camp:
-        try:
-            followup = campaign_followup(camp, plan, push_brands, plan_offers, reader=read_campaign_after_push,
-                                         sleep=_sleep, created_reader=fetch_created_dates)
-        except Exception as e:  # noqa: BLE001 - never stops the job: the plan is still written
-            print(f"Campaign follow-up failed ({_one_line(e)}) - price_verify.py will report what is missing")
-    for b, rec_b in by_brand.items():
-        if "elastic" in rec_b:                                       # additive (task #414)
-            rec_b["elastic"]["followup"] = (followup or {}).get(b)
-    with open(LADDER_FILE, "w", encoding="utf-8") as f:
-        json.dump(ladder, f)
-    with open(PLAN_FILE + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({"date": today, "built_at": datetime.now().isoformat(timespec="seconds"),
-                   "campaign": {"id": camp["id"], "title": camp.get("title")} if camp else None,
-                   "offers": plan_offers, "not_priced": not_priced}, f, ensure_ascii=False)
-    os.replace(PLAN_FILE + ".tmp", PLAN_FILE)
+    # Task #432: hold price_push.lock from the first push until price_plan.json is written, so the content
+    # job never reads a price just before this push (its import would put the old price back).
+    take_price_push_lock()
+    try:
+        by_brand = {}
+        plan_offers = {}
+        for b in BRANDS:
+            if b not in push_brands:
+                why = (f"{b} skipped today: {skipped_brands[b]}" if b in skipped_brands
+                       else f"{b} not pushed (--exclude-hm)")
+                for i in live[b]:
+                    not_priced[i["offer_id"]] = why
+        for b in push_brands:
+            updates = plan[b]["updates"]
+            if updates:
+                print(f"\nPushing {len(updates):,} {b} update(s) in batches of {BATCH_SIZE}...")
+            ok, failed, failed_ids = _push(updates)
+            cres = None
+            if camp and plan[b]["campaign"]:
+                items = [(pid, price) for pid, oid, price, _ in plan[b]["campaign"] if pid and oid not in failed_ids]
+                print(f"Entering {len(items):,} {b} product(s) in the Elastic Boosting campaign at their price...")
+                cres = ec.push(call, camp["id"], items)
+                print(f"  campaign: sent {cres['sent']:,}, newly entered {cres['active']:,}, already at that price "
+                      f"{cres['no_change']:,}, removed by Ozon {cres['deactivated']:,}, rejected {len(cres['rejected']):,}")
+                for pid, reason in list(cres["rejected"].items())[:5]:
+                    print(f"  REJECTED product {pid}: {reason}")
+            plan[b]["cres"] = cres
+            # Only remember ladder changes Ozon actually accepted; failures retry tomorrow.
+            for oid, entry in plan[b]["pending"].items():
+                if oid not in failed_ids:
+                    ladder[oid] = entry
+            # Metrics only: accepted offers whose price / campaign limit really changed
+            # (every offer is re-pushed daily, so pushed_ok alone isn't "updated").
+            changed = plan[b]["changed"]
+            by_brand[b] = {"fresh_share": round(fresh_share[b], 3), "needed_update": len(updates),
+                           "pushed_ok": ok, "push_failed": failed,
+                           "price_changed_ok": sum(1 for o, (pc, _) in changed.items() if pc and o not in failed_ids),
+                           "limit_changed_ok": sum(1 for o, (_, lc) in changed.items() if lc and o not in failed_ids),
+                           **plan[b]["s"]}
+            if plan[b].get("start") is not None:
+                by_brand[b]["ladder_start"] = dict(plan[b]["start"])   # additive: H&M start day only (planned counts)
+            if b == "H&M":
+                by_brand[b]["cost_max_age_hours"] = hm_max_age          # additive (task #401)
+            if plan[b].get("c") is not None:                            # additive (owner 2026-12-15)
+                by_brand[b]["elastic"] = {**plan[b]["c"], **({k: (len(v) if isinstance(v, (dict, list)) else v)
+                                                             for k, v in (cres or {}).items()})}
+            # price_plan.json: what was sent per offer, for price_verify.py
+            rejected = (cres or {}).get("rejected") or {}
+            removed = set((cres or {}).get("deactivated_ids") or [])
+            for oid, row in plan[b]["planned"].items():
+                if oid in failed_ids:
+                    not_priced[oid] = "Ozon refused the price push"
+                    continue
+                row = dict(row)
+                if row["product_id"] in rejected:
+                    row["campaign_rejected"] = rejected[row["product_id"]]
+                if row["product_id"] in removed:
+                    row["campaign_removed"] = True
+                plan_offers[oid] = row
+            for oid, why in plan[b]["skipped"].items():
+                not_priced[oid] = why
+        # Task #414: the campaign is read once more after the push; planned products Ozon left out get the rule
+        # again on the range Ozon shows now (once). price_plan.json below then holds what was finally sent.
+        followup = None
+        if camp:
+            try:
+                followup = campaign_followup(camp, plan, push_brands, plan_offers, reader=read_campaign_after_push,
+                                             sleep=_sleep, created_reader=fetch_created_dates)
+            except Exception as e:  # noqa: BLE001 - never stops the job: the plan is still written
+                print(f"Campaign follow-up failed ({_one_line(e)}) - price_verify.py will report what is missing")
+        for b, rec_b in by_brand.items():
+            if "elastic" in rec_b:                                       # additive (task #414)
+                rec_b["elastic"]["followup"] = (followup or {}).get(b)
+        with open(LADDER_FILE, "w", encoding="utf-8") as f:
+            json.dump(ladder, f)
+        with open(PLAN_FILE + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"date": today, "built_at": datetime.now().isoformat(timespec="seconds"),
+                       "campaign": {"id": camp["id"], "title": camp.get("title")} if camp else None,
+                       "offers": plan_offers, "not_priced": not_priced}, f, ensure_ascii=False)
+        os.replace(PLAN_FILE + ".tmp", PLAN_FILE)
+    finally:
+        price_push_lock.release()
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump({"last_rate": rate, "last_run": datetime.now().isoformat(timespec="seconds")}, f)
 

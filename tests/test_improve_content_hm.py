@@ -347,3 +347,31 @@ def test_main_returns_the_exit_code(monkeypatch):
 
 def test_docstring_no_longer_says_600_to_1500():
     assert "600-1500" not in hm.__doc__ and "300-480" in hm.__doc__ and "hm_product_facts.json" in hm.__doc__
+
+
+def test_hm_content_push_sends_the_live_old_price(hm_env):
+    """Task #432: the import item re-sends Ozon's crossed-out price (Ozon sets it to 0 when it is left out)."""
+    api = hm_env["api"]
+    real = api.__call__
+
+    class WithOld(HMOzon):
+        def __call__(self, path, payload=None):
+            if path == "/v5/product/info/prices":
+                self.calls.append(path)
+                return {"items": [{"offer_id": o, "price": {"price": "150.5", "old_price": "418.81",
+                                                             "currency_code": "USD", "vat": "0"}}
+                                  for o in payload["filter"]["offer_id"]]}
+            return real(path, payload)
+    hm.run(hm_env["args"](), api_call=WithOld(hm_env["records"]), today=TODAY)
+    pushed = hm_env["calls"]["push"]
+    assert pushed and all(p["old_price"] == "418.81" and p["price"] == "150.5" for p in pushed)
+
+
+def test_hm_content_stops_when_the_price_job_keeps_the_lock(hm_env, monkeypatch, capsys):
+    import price_push_lock as ppl
+    monkeypatch.setattr(ppl, "hold_for_prices", lambda name, wait_s, **k: (False, {"name": "daily_price_update"}))
+    stats = hm.run(hm_env["args"](), api_call=hm_env["api"], today=TODAY)
+    out = capsys.readouterr().out
+    assert hm_env["calls"]["push"] == [] and stats["annotation"] == 0
+    assert out.count("Price job still pushing after 45 min - no more content pushes this run") == 1
+    assert out.rstrip().splitlines()[-1].startswith("Done.")

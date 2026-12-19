@@ -94,6 +94,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import content_media as cm
+import price_push_lock  # task #432
 
 if __name__ == "__main__" and sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -982,10 +983,31 @@ def build_offer_item(oid, actions, record, price_info, media, group, api_call):
     return item, applied
 
 
+PRICE_LOCKED = "price_locked"   # task #432: the price job kept price_push.lock for the whole wait
+
+
+def take_price_lock(ctx, name):
+    """Task #432: takes price_push.lock before a group's price read (never in a dry run), waiting at most
+    CONTENT_PRICE_LOCK_WAIT_S (45 min) for the price job's push. Still held -> one line, ctx["price_lock_stopped"]
+    set, False: no more content pushes this run. -> True when the group may read prices and push."""
+    if ctx.get("dry_run"):
+        return True
+    if ctx.get("price_lock_stopped"):
+        return False
+    wait_s = ctx.get("price_lock_wait_s", price_push_lock.CONTENT_PRICE_LOCK_WAIT_S)
+    got, _ = price_push_lock.hold_for_prices(
+        name, wait_s, waiting_text=lambda i: f"  waiting for the price job's push (lock since {price_push_lock._since(i)})",
+        **(ctx.get("price_lock_kw") or {}))
+    if not got:
+        ctx["price_lock_stopped"] = True
+        print(f"Price job still pushing after {int(wait_s // 60)} min - no more content pushes this run")
+    return got
+
+
 def process_group(group, ctx):
     """Plans, builds, pushes and verifies one group. Returns the group status:
-    "verified", "retry", "nothing_to_do", "text_failed", "text_stopped", "offer_cap", "no_quota" or
-    "dry_run". Task #396: when a description may be rewritten (an offer under 300 characters, annotation
+    "verified", "retry", "nothing_to_do", "text_failed", "text_stopped", "offer_cap", "no_quota",
+    "price_locked" (task #432) or "dry_run". Task #396: when a description may be rewritten (an offer under 300 characters, annotation
     allowed by --only), the group's source facts are read first (products.csv, else the M&S page)."""
     api_call, dry_run = ctx["api_call"], ctx["dry_run"]
     snapshot, stats = ctx["snapshot"], ctx["stats"]
@@ -1051,95 +1073,102 @@ def process_group(group, ctx):
 
     text_planned = sum(1 for _, a in planned if "annotation" in a)
     stats["desc_candidates"] = stats.get("desc_candidates", 0) + text_planned
-    prices = cm.fetch_prices([o for o, _ in planned], api_call=api_call)
-    print(f"{group['key']} (min rating {_fmt_avg(group['min_rating'])}, "
-          f"{len(planned)} offer(s)){' [DRY RUN]' if dry_run else ''}")
-    if facts_state is not None:
-        print(f"  source facts: {describe_facts(facts)} (page {facts_state})")
-    if preview and text_planned:
-        ctx["preview_left"] -= 1
-        _print_preview(media, records[next(o for o, a in planned if "annotation" in a)])
+    # Task #432: no price read just before the price job's push (the import would put the old price back)
+    if not take_price_lock(ctx, "improve_content"):
+        return PRICE_LOCKED
+    try:
+        prices = cm.fetch_prices([o for o, _ in planned], api_call=api_call)
+        print(f"{group['key']} (min rating {_fmt_avg(group['min_rating'])}, "
+              f"{len(planned)} offer(s)){' [DRY RUN]' if dry_run else ''}")
+        if facts_state is not None:
+            print(f"  source facts: {describe_facts(facts)} (page {facts_state})")
+        if preview and text_planned:
+            ctx["preview_left"] -= 1
+            _print_preview(media, records[next(o for o, a in planned if "annotation" in a)])
 
-    all_ok = True
-    pushed_ok = 0
-    for oid, actions in planned:
-        record = records[oid]
-        before = _rating(snapshot.get(oid))
-        entry = {"type": "offer", "date": today.isoformat(), "ts": None, "group": group["key"],
-                 "offer_id": oid, "before_rating": before, "actions": [], "verified": False,
-                 "errors": None}
-        try:
-            item, applied = build_offer_item(oid, actions, record, prices.get(oid), media, group, api_call)
-        except Exception as e:
-            item, applied = None, {}
-            entry["errors"] = [str(e)]
-        entry["actions"] = [k for k in ACTION_KEYS if k in applied]
-        entry.update(annotation_log_fields(applied))
-        if item is None:
-            print(f"  {oid}: nothing buildable ({describe_actions(actions, record)})"
-                  + (f" -- {entry['errors'][0]}" if entry["errors"] else ""))
-            if entry["errors"]:
-                all_ok = False
+        all_ok = True
+        pushed_ok = 0
+        for oid, actions in planned:
+            record = records[oid]
+            before = _rating(snapshot.get(oid))
+            entry = {"type": "offer", "date": today.isoformat(), "ts": None, "group": group["key"],
+                     "offer_id": oid, "before_rating": before, "actions": [], "verified": False,
+                     "errors": None}
+            try:
+                item, applied = build_offer_item(oid, actions, record, prices.get(oid), media, group, api_call)
+            except Exception as e:
+                item, applied = None, {}
+                entry["errors"] = [str(e)]
+            entry["actions"] = [k for k in ACTION_KEYS if k in applied]
+            entry.update(annotation_log_fields(applied))
+            if item is None:
+                print(f"  {oid}: nothing buildable ({describe_actions(actions, record)})"
+                      + (f" -- {entry['errors'][0]}" if entry["errors"] else ""))
+                if entry["errors"]:
+                    all_ok = False
+                    stats["failed"] += 1
+                    entry["ts"] = datetime.now().isoformat(timespec="seconds")
+                    if not dry_run:
+                        append_log(entry, ctx["log_path"])
+                    break
+                continue
+
+            if dry_run:
+                print(f"  {oid}: {describe_actions(applied, record)} "
+                      f"({len(item['images'])} images, {len(item['attributes'])} attributes)")
+                pushed_ok += 1
+                _count(stats, applied)
+                continue
+
+            budget.spend(1)
+            try:
+                result = cm.push_one_and_verify(item, _checks_for(applied, item), api_call=api_call)
+                entry["verified"] = bool(result.get("verified"))
+                entry["status"] = result.get("status")
+                entry["errors"] = result.get("errors") or None
+            except Exception as e:
+                entry["errors"] = [str(e)]
+            entry["ts"] = datetime.now().isoformat(timespec="seconds")
+            append_log(entry, ctx["log_path"])
+            mark = "OK " if entry["verified"] else "FAIL"
+            print(f"  {mark} {oid}: {describe_actions(applied, record)}"
+                  + ("" if entry["verified"] else f" -- {entry['errors']}"))
+            if entry["verified"]:
+                pushed_ok += 1
+                _count(stats, applied)
+            else:
                 stats["failed"] += 1
-                entry["ts"] = datetime.now().isoformat(timespec="seconds")
-                if not dry_run:
-                    append_log(entry, ctx["log_path"])
-                break
-            continue
+                all_ok = False
+                break  # stop the group on the first rejection
+
+        for note in notes:
+            if note.startswith(("annotation", "label")):
+                print(f"  ! {note}")
 
         if dry_run:
-            print(f"  {oid}: {describe_actions(applied, record)} "
-                  f"({len(item['images'])} images, {len(item['attributes'])} attributes)")
-            pushed_ok += 1
-            _count(stats, applied)
-            continue
+            if pushed_ok:
+                stats["groups"] += 1
+            return "dry_run"
 
-        budget.spend(1)
-        try:
-            result = cm.push_one_and_verify(item, _checks_for(applied, item), api_call=api_call)
-            entry["verified"] = bool(result.get("verified"))
-            entry["status"] = result.get("status")
-            entry["errors"] = result.get("errors") or None
-        except Exception as e:
-            entry["errors"] = [str(e)]
-        entry["ts"] = datetime.now().isoformat(timespec="seconds")
-        append_log(entry, ctx["log_path"])
-        mark = "OK " if entry["verified"] else "FAIL"
-        print(f"  {mark} {oid}: {describe_actions(applied, record)}"
-              + ("" if entry["verified"] else f" -- {entry['errors']}"))
-        if entry["verified"]:
-            pushed_ok += 1
-            _count(stats, applied)
-        else:
-            stats["failed"] += 1
-            all_ok = False
-            break  # stop the group on the first rejection
-
-    for note in notes:
-        if note.startswith(("annotation", "label")):
-            print(f"  ! {note}")
-
-    if dry_run:
-        if pushed_ok:
+        if all_ok and pushed_ok:
+            # Ozon downloads photos/videos from our URLs LATER, on its own schedule: deleting right
+            # after the push left Ozon nothing to fetch (2026-11-25). Files stay on R2 for
+            # MEDIA_KEEP_DAYS and are removed by cleanup_old_media() on a later run.
             stats["groups"] += 1
-        return "dry_run"
-
-    if all_ok and pushed_ok:
-        # Ozon downloads photos/videos from our URLs LATER, on its own schedule: deleting right
-        # after the push left Ozon nothing to fetch (2026-11-25). Files stay on R2 for
-        # MEDIA_KEEP_DAYS and are removed by cleanup_old_media() on a later run.
-        stats["groups"] += 1
-        log_group("verified", {"verified_offers": pushed_ok, "media_pending_cleanup": media.generated_any})
-        return "verified"
-    if all_ok and text_planned and media.text_failed:
-        # a description was planned but no valid text could be built: tried again on the next run
-        log_group("text_failed")
-        return "text_failed"
-    if all_ok:
-        log_group("nothing_to_do")
-        return "nothing_to_do"
-    log_group("retry", {"verified_offers": pushed_ok})
-    return "retry"
+            log_group("verified", {"verified_offers": pushed_ok, "media_pending_cleanup": media.generated_any})
+            return "verified"
+        if all_ok and text_planned and media.text_failed:
+            # a description was planned but no valid text could be built: tried again on the next run
+            log_group("text_failed")
+            return "text_failed"
+        if all_ok:
+            log_group("nothing_to_do")
+            return "nothing_to_do"
+        log_group("retry", {"verified_offers": pushed_ok})
+        return "retry"
+    finally:
+        if not dry_run:
+            price_push_lock.release()
 
 
 def _print_preview(media, record):
@@ -1322,6 +1351,8 @@ def run(args, api_call=None, today=None, products_rows=None):
             print(f"  ! {group['key']}: {e}")
             stats["failed"] += 1
             status = "error"
+        if status == PRICE_LOCKED:
+            break   # task #432: the price job is still pushing; nothing more this run
         if status in ("verified", "retry", "dry_run", "error", "text_failed"):
             attempted += 1
         if status == "text_failed":

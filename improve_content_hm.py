@@ -195,7 +195,8 @@ def group_facts(group, detail, ctx):
 def process_group(group, hm, ctx):
     """Plans, builds, pushes and verifies one H&M article. hm None (--only annotation, the scheduled mode):
     no H&M request, the facts come from ctx["hm_facts"]. Returns "verified", "retry", "nothing_to_do",
-    "not_read_yet", "text_failed", "text_stopped", "offer_cap", "no_quota" or "dry_run"."""
+    "not_read_yet", "text_failed", "text_stopped", "offer_cap", "no_quota", "price_locked"
+    (task #432) or "dry_run"."""
     api_call, dry_run, stats, today = ctx["api_call"], ctx["dry_run"], ctx["stats"], ctx["today"]
     only = ctx.get("only")
     no_text = bool(ctx.get("no_text"))
@@ -285,112 +286,119 @@ def process_group(group, hm, ctx):
 
     text_planned = sum(1 for _, a in planned if "annotation" in a)
     stats["desc_candidates"] = stats.get("desc_candidates", 0) + text_planned
-    prices = cm.fetch_prices([o for o, _ in planned], api_call=api_call)
-    print(f"{group['key']} (min rating {ic._fmt_avg(group['min_rating'])}, {len(planned)} offer(s))"
-          f"{' [DRY RUN]' if dry_run else ''}")
-    if facts_state is not None:
-        where = "page" if detail is not None else os.path.basename(str(ctx.get("facts_path") or cf.HM_FACTS_FILE))
-        print(f"  source facts: {cf.describe_facts(facts)} (H&M facts {facts_state}, {where})")
-    if preview and text_planned:
-        ctx["preview_left"] -= 1
-        ic._print_preview(text, records[next(o for o, a in planned if "annotation" in a)])
-    ok_all, pushed = True, 0
-    for oid, acts in planned:
-        rec = records[oid]
-        overrides, applied, images = {}, {}, None
-        entry = {"type": "offer", "date": today.isoformat(), "ts": None, "group": group["key"], "offer_id": oid,
-                 "before_rating": ic._rating(ctx["snapshot"].get(oid)), "actions": [], "verified": False,
-                 "errors": None}
-        try:
-            if "photos" in acts:
-                images = hm_images[:acts["photos"]]
-                applied["photos"] = len(images)
-            if acts.get("video") and video():
-                overrides[cm.ATTR_VIDEO_LINK] = cache["video"]
-                overrides[cm.ATTR_VIDEO_TITLE] = rec.get("name") or ""
-                applied["video"] = True
-            if acts.get("rich"):
-                try:
-                    if rich():
-                        overrides[cm.ATTR_RICH_CONTENT] = cache["rich"]
-                        applied["rich"] = True
-                except Exception as e:
-                    notes.append(f"rich failed: {e}")
-            if acts.get("attrs") and tr:
-                try:
-                    from content_attributes import suggest_attributes
-                    sug = suggest_attributes(group["article"], "", rec, acts["attrs"], api_call=api_call,
-                                             translation=tr, source=src) or {}
-                    sug = {int(k): v for k, v in sug.items() if v}
-                    if sug:
-                        for k, v in sug.items():
-                            overrides.setdefault(k, v)
-                        applied["attrs"] = sug
-                except Exception as e:
-                    notes.append(f"attrs failed: {e}")
-            if acts.get("annotation"):
-                ic.add_annotation(rec, text, overrides, applied)   # 4191 + Состав / Уход where they differ
-            if not any(k in applied for k in ic.ACTION_KEYS):
-                print(f"  {oid}: nothing buildable ({ic.describe_actions(acts, rec)})")
-                continue
-            if ic.ATTR_ANNOTATION in overrides and len(str(overrides[ic.ATTR_ANNOTATION])) > ic.ANNOTATION_OK_MAX:
-                raise ValueError(f"{oid}: description over {ic.ANNOTATION_OK_MAX} characters -- not sent")
-            item = cm.build_merged_import_item(rec, prices.get(oid), images=images, attr_overrides=overrides)
-        except Exception as e:
-            entry["errors"] = [str(e)]
+    # Task #432: no price read just before the price job's push (the import would put the old price back)
+    if not ic.take_price_lock(ctx, "improve_content_hm"):
+        return ic.PRICE_LOCKED
+    try:
+        prices = cm.fetch_prices([o for o, _ in planned], api_call=api_call)
+        print(f"{group['key']} (min rating {ic._fmt_avg(group['min_rating'])}, {len(planned)} offer(s))"
+              f"{' [DRY RUN]' if dry_run else ''}")
+        if facts_state is not None:
+            where = "page" if detail is not None else os.path.basename(str(ctx.get("facts_path") or cf.HM_FACTS_FILE))
+            print(f"  source facts: {cf.describe_facts(facts)} (H&M facts {facts_state}, {where})")
+        if preview and text_planned:
+            ctx["preview_left"] -= 1
+            ic._print_preview(text, records[next(o for o, a in planned if "annotation" in a)])
+        ok_all, pushed = True, 0
+        for oid, acts in planned:
+            rec = records[oid]
+            overrides, applied, images = {}, {}, None
+            entry = {"type": "offer", "date": today.isoformat(), "ts": None, "group": group["key"], "offer_id": oid,
+                     "before_rating": ic._rating(ctx["snapshot"].get(oid)), "actions": [], "verified": False,
+                     "errors": None}
+            try:
+                if "photos" in acts:
+                    images = hm_images[:acts["photos"]]
+                    applied["photos"] = len(images)
+                if acts.get("video") and video():
+                    overrides[cm.ATTR_VIDEO_LINK] = cache["video"]
+                    overrides[cm.ATTR_VIDEO_TITLE] = rec.get("name") or ""
+                    applied["video"] = True
+                if acts.get("rich"):
+                    try:
+                        if rich():
+                            overrides[cm.ATTR_RICH_CONTENT] = cache["rich"]
+                            applied["rich"] = True
+                    except Exception as e:
+                        notes.append(f"rich failed: {e}")
+                if acts.get("attrs") and tr:
+                    try:
+                        from content_attributes import suggest_attributes
+                        sug = suggest_attributes(group["article"], "", rec, acts["attrs"], api_call=api_call,
+                                                 translation=tr, source=src) or {}
+                        sug = {int(k): v for k, v in sug.items() if v}
+                        if sug:
+                            for k, v in sug.items():
+                                overrides.setdefault(k, v)
+                            applied["attrs"] = sug
+                    except Exception as e:
+                        notes.append(f"attrs failed: {e}")
+                if acts.get("annotation"):
+                    ic.add_annotation(rec, text, overrides, applied)   # 4191 + Состав / Уход where they differ
+                if not any(k in applied for k in ic.ACTION_KEYS):
+                    print(f"  {oid}: nothing buildable ({ic.describe_actions(acts, rec)})")
+                    continue
+                if ic.ATTR_ANNOTATION in overrides and len(str(overrides[ic.ATTR_ANNOTATION])) > ic.ANNOTATION_OK_MAX:
+                    raise ValueError(f"{oid}: description over {ic.ANNOTATION_OK_MAX} characters -- not sent")
+                item = cm.build_merged_import_item(rec, prices.get(oid), images=images, attr_overrides=overrides)
+            except Exception as e:
+                entry["errors"] = [str(e)]
+                entry["actions"] = [k for k in ic.ACTION_KEYS if k in applied]
+                entry["ts"] = datetime.now().isoformat(timespec="seconds")
+                print(f"  {oid}: nothing buildable -- {e}")
+                stats["failed"] += 1
+                ok_all = False
+                if not dry_run:
+                    ic.append_log(entry, ctx["log_path"])
+                break
+            desc = ic.describe_actions(applied, rec)
             entry["actions"] = [k for k in ic.ACTION_KEYS if k in applied]
+            entry.update(ic.annotation_log_fields(applied))
+            if dry_run:
+                print(f"  {oid}: {desc} ({len(item['images'])} images, {len(item['attributes'])} attributes)")
+                pushed += 1
+                ic._count(stats, applied)
+                continue
+            ctx["budget"].spend(1)
+            try:
+                res = cm.push_one_and_verify(item, ic._checks_for(applied, item), api_call=api_call)
+                entry.update(verified=bool(res.get("verified")), status=res.get("status"), errors=res.get("errors") or None)
+            except Exception as e:
+                entry["errors"] = [str(e)]
             entry["ts"] = datetime.now().isoformat(timespec="seconds")
-            print(f"  {oid}: nothing buildable -- {e}")
-            stats["failed"] += 1
-            ok_all = False
-            if not dry_run:
-                ic.append_log(entry, ctx["log_path"])
-            break
-        desc = ic.describe_actions(applied, rec)
-        entry["actions"] = [k for k in ic.ACTION_KEYS if k in applied]
-        entry.update(ic.annotation_log_fields(applied))
+            ic.append_log(entry, ctx["log_path"])
+            print(f"  {'OK ' if entry['verified'] else 'FAIL'} {oid}: {desc}" + ("" if entry["verified"] else f" -- {entry['errors']}"))
+            if entry["verified"]:
+                pushed += 1
+                ic._count(stats, applied)
+            else:
+                stats["failed"] += 1
+                ok_all = False
+                break
+        for note in notes:
+            if note.startswith(("annotation", "label")):
+                print(f"  ! {note}")
         if dry_run:
-            print(f"  {oid}: {desc} ({len(item['images'])} images, {len(item['attributes'])} attributes)")
-            pushed += 1
-            ic._count(stats, applied)
-            continue
-        ctx["budget"].spend(1)
-        try:
-            res = cm.push_one_and_verify(item, ic._checks_for(applied, item), api_call=api_call)
-            entry.update(verified=bool(res.get("verified")), status=res.get("status"), errors=res.get("errors") or None)
-        except Exception as e:
-            entry["errors"] = [str(e)]
-        entry["ts"] = datetime.now().isoformat(timespec="seconds")
-        ic.append_log(entry, ctx["log_path"])
-        print(f"  {'OK ' if entry['verified'] else 'FAIL'} {oid}: {desc}" + ("" if entry["verified"] else f" -- {entry['errors']}"))
-        if entry["verified"]:
-            pushed += 1
-            ic._count(stats, applied)
-        else:
-            stats["failed"] += 1
-            ok_all = False
-            break
-    for note in notes:
-        if note.startswith(("annotation", "label")):
-            print(f"  ! {note}")
-    if dry_run:
-        stats["groups"] += 1 if pushed else 0
-        return "dry_run"
-    if ok_all and pushed:
-        stats["groups"] += 1
-        log_group("verified", {"verified_offers": pushed,
-                               "media_pending_cleanup": "video" in cache and bool(cache.get("video"))})
-        return "verified"
-    if ok_all and text_planned and text.text_failed:
-        log_group("text_failed")    # no cooldown: tried again on the next run
-        return "text_failed"
-    if ok_all and facts_state == NOT_READ_YET:
-        return NOT_READ_YET         # no log line, no cooldown (see above)
-    if ok_all:
-        log_group("nothing_to_do")
-        return "nothing_to_do"
-    log_group("retry", {"verified_offers": pushed})
-    return "retry"
+            stats["groups"] += 1 if pushed else 0
+            return "dry_run"
+        if ok_all and pushed:
+            stats["groups"] += 1
+            log_group("verified", {"verified_offers": pushed,
+                                   "media_pending_cleanup": "video" in cache and bool(cache.get("video"))})
+            return "verified"
+        if ok_all and text_planned and text.text_failed:
+            log_group("text_failed")    # no cooldown: tried again on the next run
+            return "text_failed"
+        if ok_all and facts_state == NOT_READ_YET:
+            return NOT_READ_YET         # no log line, no cooldown (see above)
+        if ok_all:
+            log_group("nothing_to_do")
+            return "nothing_to_do"
+        log_group("retry", {"verified_offers": pushed})
+        return "retry"
+    finally:
+        if not dry_run:
+            ic.price_push_lock.release()
 
 
 def _run_groups(ranked, hm, ctx, args, deadline):
@@ -417,6 +425,8 @@ def _run_groups(ranked, hm, ctx, args, deadline):
             print(f"  ! {g['key']}: {type(e).__name__}: {e}")
             stats["failed"] += 1
             st = "error"
+        if st == ic.PRICE_LOCKED:
+            break   # task #432: the price job is still pushing; nothing more this run
         if st in ("verified", "retry", "dry_run", "error", "text_failed"):
             attempted += 1
         if st == "text_failed":

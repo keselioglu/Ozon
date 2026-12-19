@@ -363,9 +363,24 @@ def removed_from_sale(offer_ids, api_call=None):
     return out
 
 
+def live_old_price(price_info):
+    """Ozon's crossed-out price as a string when it is above the price, else None (task #432).
+    An import item without old_price makes Ozon set the crossed-out price to 0, so every item built
+    from a live price read re-sends it. Never raises."""
+    try:
+        old, price = (price_info or {}).get("old_price"), (price_info or {}).get("price")
+        if old in (None, "") or price in (None, ""):
+            return None
+        if float(old) > float(price):
+            return str(old)
+    except (TypeError, ValueError, AttributeError):
+        pass
+    return None
+
+
 def fetch_prices(offer_ids, api_call=None):
-    """offer_id -> {"price", "currency_code", "vat"} (strings), from
-    /v5/product/info/prices."""
+    """offer_id -> {"price", "currency_code", "vat"[, "old_price" when above the price]} (strings),
+    from /v5/product/info/prices."""
     call = _api(api_call)
     offer_ids = list(offer_ids)
     prices = {}
@@ -379,11 +394,15 @@ def fetch_prices(offer_ids, api_call=None):
             result = call("/v5/product/info/prices", params)
             for item in result.get("items", []):
                 price_info = item.get("price", {})
-                prices[item["offer_id"]] = {
+                entry = {
                     "price": str(price_info.get("price", "")),
                     "currency_code": price_info.get("currency_code", "USD"),
                     "vat": str(price_info.get("vat", "0")),
                 }
+                old = live_old_price(price_info)
+                if old:
+                    entry["old_price"] = old
+                prices[item["offer_id"]] = entry
             cursor = result.get("cursor")
             if not cursor or not result.get("items"):
                 break
@@ -430,7 +449,8 @@ def build_merged_import_item(live_record, price_info, images=None, attr_override
       generated_images appended after the real images (real photos stay
                        first and primary).
 
-    price/currency_code/vat always come from price_info. Raises ValueError for
+    price/currency_code/vat/old_price always come from price_info (old_price only when price_info
+    carries one; without it Ozon resets the crossed-out price to 0, task #432). Raises ValueError for
     an offer_id outside the content job's scope (MS- / HM-<article>-<size>) or a missing price."""
     offer_id = require_content_offer_id(live_record.get("offer_id"))
     if not price_info or not str(price_info.get("price") or "").strip():
@@ -468,6 +488,9 @@ def build_merged_import_item(live_record, price_info, images=None, attr_override
         "images": final_images,
         "primary_image": primary,
     }
+    old = price_info.get("old_price")
+    if old not in (None, "") and str(old).strip():
+        item["old_price"] = str(old)
     for field in _COPIED_RECORD_FIELDS:
         item[field] = live_record.get(field)
     return item
