@@ -1,0 +1,33 @@
+{"summary": [
+ ["Nothing was sent to Ozon.", "Test only. No Ozon call, no M&S or H&M page opened."],
+ ["What was tested", "The same 20 offers, inputs and rulebook as Dev Manager #434, written by Claude Haiku 5.5 at effort low through the Anthropic API (the Ozon house model). One call per product: the rulebook's Guide, Fields, Translate, Examples and Categories (cached), plus that type's Matrix, Copy and Queries rows and its Ozon dictionary values. One retry when a house check failed (4 products, all for wrong dictionary ids)."],
+ ["Cost and time", "Haiku: $0.127 for the 20 (0.6 cents a product), 24 calls, 1.79M input tokens (1.11M of them from the cache), 95K output tokens, 2 minutes. 1,000 products: about $6-7 and no subscription quota. Agents (#434): $30.81 API-equivalent on Fable, about 30-50% of a 5-hour Max window, plus about 40 minutes of agent time."],
+ ["Checks (same checker as the agents)", "After the retry every dictionary id and every active field was right. Still wrong: 3 drafted descriptions too short (cases 12, 14, 17: 177-220 characters, minimum 300), 1 invented query row (case 03, 'row 1'), 4 supporting queries reworded so they no longer match their row. The agents' 20 had 0 problems."],
+ ["What Haiku proposed", "0 Draft, 7 Review, 13 Hold (agents: 7 Draft, 8 Review, 5 Hold). Live changes: 2 titles and 0 descriptions (agents: 15 titles, 14 descriptions, 14 colour names). 36 field changes in all (agents 100), several of them on offers it had itself put on Hold."],
+ ["Where Haiku matched the agents", "It caught the over-knee socks in Носки (18, it says the type is wrong: Гольфы), the maternity set (16), the low rise vs live 'Средняя' and the 2-pack (17), the wrong base colours 'ментол' (08) and 'светло-песочный' (05), the men's boxers and the Autograph sub-brand (07). Same status on 7 of 20, same type verdict on 15, same primary query on 2."],
+ ["Where it went wrong", "Queries it called unfit itself and used anyway: 02 'юбка миди' for a mini skirt, 10 'пижама с шортами' for long trousers, 12 'топ с пайетками' (no sequins), 15 'блузка белая' for a navy check blouse, 17 'с высокой посадкой' for a low-rise brief, 18 'носки мужские' for women's knee-highs. Facts not on the page: 03 material 'Акрил' for a 75% cotton sock, 07 'хлопок' for 84% polyamide, 06 'wrist-level' for bilek hizası. Missed: the pairs trap on 03 (its title says '5 пар', the page only says 5'li), the Jaeger dress on 09, my wrong 8-offer colour group on 04. On 01 its draft description is the live text unchanged, still with 'Пер Уна', which it said must go."],
+ ["Why so many Holds", "It held offers for reasons the rulebook does not treat as Hold: 'the protected colour name needs approval' and 'there is no approved translation base'. These are the agents' rulebook notes N02 (no Draft/Review/Hold decision table) and N03 ('approved translation base' is not defined): Haiku settled both the cautious way, on every product."],
+ ["My conclusion", "Haiku is about 240 times cheaper, but as one call per product it is not usable for SEO content: almost nothing to publish, and its query choices are often wrong. Better options: (1) fix the rulebook notes first, then (2) let code do the mechanical parts (search the Queries sheet, match dictionary values, apply the status rules) and ask Haiku only to write the title and description from the page facts, which it already does reliably in the new products job, or (3) test a stronger model through the API on the same 20 (Sonnet 5.5 about $2.50, Opus 5.5 about $5), still far below the agents' cost."]
+],
+"cases": {
+ "01": "Hold (agents Draft). Treated the unreliable 'Materyal: Viskos' tag as a conflict with 100% polyester. Its draft description is the live text unchanged, sub-brand 'Пер Уна' included. Query 'рубашка женская нарядная', which the agents avoided as a judgement word.",
+ "02": "Hold (agents Draft). Query 'юбка миди женская' for a mini skirt (it said so itself). No description.",
+ "03": "Hold (agents Hold). Missed the pairs trap: its draft title says 'комплект 5 пар', the page only says 5'li. Invented query row 1. Material 'Акрил' (page: 75% cotton).",
+ "04": "Review (agents Review). Took my wrong 8-offer colour group (black and ivory) at face value; the agents caught it. No title or description.",
+ "05": "Review (agents Hold). Proposed a title. Caught the live base colour 'светло-песочный' vs NIGHTSHADE. Description withheld.",
+ "06": "Hold (agents Review). Misread 'bilek hizası' as wrist-level. Query 'брюки женские широкие' for straight-leg joggers (it called the fit weak).",
+ "07": "Hold (agents Review). Saw the men's 3-pack and the Autograph sub-brand. Query 'трусы мужские боксеры набор хлопок', but the fabric is 84% polyamide, 16% elastane.",
+ "08": "Hold (agents Hold). Caught the live base colour 'ментол' vs MIDNIGHT NAVY, like the agents.",
+ "09": "Hold (agents Review). Missed that this is a Jaeger dress; its title says Marks & Spencer.",
+ "10": "Review (agents Draft). Wrote a valid 423-character description but did not propose it. Query 'пижама женская с шортами' for long trousers, although it named the better row (со штанами) itself.",
+ "11": "Hold (agents Review). Query 'боди женское вечернее', which it said does not fit.",
+ "12": "Hold (agents Draft). Query 'топ с пайетками женский', though the top has no sequins. Draft description 203 characters (needs 300-480).",
+ "13": "Review (agents Draft). Title drafted, no description; garbled reading of the care label.",
+ "14": "Hold (agents Draft). Draft description 220 characters and calls it 'жакет' while its own title says 'Куртка'.",
+ "15": "Review (agents Review). Query 'блузка женская белая' for a navy check blouse.",
+ "16": "Review (agents Draft). Caught the maternity set (для беременных), like the agents. Found no measured query (agents: 'костюм трикотажный женский').",
+ "17": "Hold (agents Hold). Caught the low rise vs live 'Средняя' and the 2-pack, but called the type ok (agents: should be Комплект трусов). Query 'с высокой посадкой' for a low-rise brief. Draft description 177 characters.",
+ "18": "Hold (agents Hold). Said the type is wrong (knee-highs = Гольфы), like the agents. Query 'носки мужские набор черные' for women's knee-highs.",
+ "19": "Hold (agents Review). A valid 347-character description draft, but with the care instructions in it; not proposed.",
+ "20": "Review (agents Review). Proposed a title; nothing else."
+}}
