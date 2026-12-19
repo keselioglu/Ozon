@@ -319,7 +319,8 @@ def test_render_draws_the_logo_and_lays_short_two_column_tables_sideways(tmp_pat
     with Image.open(tmp_path / "c.jpg") as im:
         assert im.size == (1200, 1600)
         top = im.convert("RGB").getpixel((600, 3))
-        assert abs(top[1] - sgi.ACCENT["M&S"][1]) < 30 and top[0] < 60      # the brand's bar at the top edge
+        assert max(top) < 60 and max(top) - min(top) < 12    # a dark grey bar at the top edge (owner 12-19: only
+        #                                                      the logo and the drawing's lines in colour)
     monkeypatch.setattr(sgi, "_LOGOS", {"M&S": None})                        # a missing logo: the name instead
     assert sgi.render(chart, tmp_path / "d.jpg") > 0
 
