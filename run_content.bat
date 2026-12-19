@@ -4,7 +4,8 @@ REM Dev Manager #195). Goal: every product's Ozon content rating >= 80.
 REM Phase 1 (owner, 2026-12-01): descriptions only (annotation 4191), at most 150 offers a day:
 REM M&S at most 100 offers in 100 min (improve_content.py), then H&M at most 50 offers in 50 min
 REM (improve_content_hm.py, task #397). The task's time limit is 3 h (PT3H). Both parts always run.
-REM Photos/video/rich content wait for the Yandex media host.
+REM Photo/video upload to Ozon is solved: Yandex media host live since 2026-12-19 (media_storage.py).
+REM This job still pushes descriptions only (--only annotation) until the owner turns photos/video on.
 REM Descriptions are 300-480 characters (Ozon scores 100-500 fully, over 500 only half). Rule (task #396):
 REM a description under 300 characters whose source page has real facts, or one outside 100-500 characters,
 REM is rewritten from the page facts (fabric mix, fit, length, sleeve, care, colour). The same push sets
