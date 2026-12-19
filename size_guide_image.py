@@ -4,12 +4,15 @@ photos), white, everything in Russian. It is a product photo, so it is laid out 
 "These will be a product photo so they should look attractive, add HM and MS logos on top instead of text and
 under that write sth like Marks and spencer collection size chart"):
 
-  a thin bar in the brand's colour at the top and bottom edge
-  the brand's logo (size_guide_assets/), "Таблица размеров коллекции <brand>" and a badge "Женщины · Брюки"
+Black, white and grey except the logo and the drawing's red measurement lines (owner 2026-12-19: "only the logo
+and lines near the body shape are in colour", M&S lines red too):
+
+  a thin dark bar at the top and bottom edge
+  the brand's logo (size_guide_assets/), "Таблица размеров коллекции <brand>" and a dark badge "Женщины · Брюки"
   a light grey panel: the measurement drawing on a white card on the left, "КАК ИЗМЕРИТЬ" and the numbered step
-  titles (filled circles in the brand's colour; a step the drawing has no marker for gets a dot) beside it
-  the table(s): header row in the brand's colour, rounded corners, light striped rows, the "Российский размер"
-  column tinted and bold
+  titles (filled dark circles; a step the drawing has no marker for gets a dot) beside it
+  the table(s): dark header row, rounded corners, light striped rows, the "Российский размер" column light grey
+  and bold
 
 No small text (owner 2026-12-18: "these will be product photos no small text, either make em bigger or remove if
 not needed"): size_guides.photo_chart leaves out the step descriptions and footnotes, the text sizes below are
@@ -33,8 +36,13 @@ GREY = (100, 100, 100)
 PANEL = (245, 245, 245)
 LINE = (222, 222, 222)
 WHITE = (255, 255, 255)
+# Owner 2026-12-19: "only the logo and lines near the body shape are in colour. all other parts black white and
+# grey". The colour is the logo and the body drawing's measurement lines, which stay H&M's red on both brands'
+# charts (owner: "make MS lines red also"); bars, badge, heading, step circles and table header are DARK, the
+# Russian size column a light grey. ACCENT is only the text fallback when a logo file is missing.
 ACCENT = {"H&M": (204, 7, 30), "M&S": (0, 86, 63)}
-TINT = {"H&M": (253, 236, 238), "M&S": (229, 241, 236)}      # the Russian size column
+DARK = INK
+RU_TINT = (232, 232, 232)    # the Russian size column
 STRIPE = (247, 247, 247)
 BRAND_TEXT = {"H&M": "H&M", "M&S": "MARKS & SPENCER"}       # only when the logo file is missing
 ASSETS = Path(__file__).resolve().parent / "size_guide_assets"
@@ -162,7 +170,8 @@ def _header(cv, chart, left, width):
     cv.text(left, line, size, bold=True, width=width, center=True, gap=1.25)
     cv.y += cv.px(16)
     title = chart.get("title") or ""
-    if title:   # the badge: "Женщины · Брюки" in white on the brand's colour
+    accent = DARK   # only the logo keeps its colour
+    if title:   # the badge: "Женщины · Брюки" in white on dark
         f = cv.font(29, True)
         tw = text_w(cv.d, title, f)
         padx, h = cv.px(30), cv.px(29 * 1.75)
@@ -195,8 +204,8 @@ def _drawing(chart):
 
 
 def _step_rows(cv, chart, tx, tw, steps, numbers):
-    """The numbered step titles from cv.y (filled brand-coloured circles; a dot for a step without a marker)."""
-    accent = ACCENT.get(chart.get("brand"), INK)
+    """The numbered step titles from cv.y (filled dark circles; a dot for a step without a marker)."""
+    accent = DARK
     for i, (title, desc) in enumerate(steps):
         n = numbers[i] if numbers and i < len(numbers) else (i + 1 if not numbers else None)
         r = cv.px(STEP_PX * 0.72)
@@ -225,7 +234,7 @@ def _steps_body(cv, chart, left, width, steps, numbers):
     """The panel's content from cv.y: the drawing on a white card at the left (a tall one DRAWING_MAX_H high, a
     wide one, H&M's feet, WIDE_DRAWING_W wide), the heading and the steps beside it, centred on its height.
     -> the bottom y."""
-    accent = ACCENT.get(chart.get("brand"), INK)
+    accent = DARK
     pad = cv.px(30)
     x0, inner = left + pad, width - 2 * pad
     cv.y += pad
@@ -279,8 +288,8 @@ def _table(cv, rows, x0, width, brand, ru_col=None):
     """One table; the first row is the header. Column widths follow the text; the Russian size column is tinted."""
     if not rows:
         return
-    accent = ACCENT.get(brand, INK)
-    tint = TINT.get(brand, STRIPE)
+    accent = DARK
+    tint = RU_TINT
     ncol = max(len(r) for r in rows)
     rows = [list(r) + [""] * (ncol - len(r)) for r in rows]
     fs = TABLE_PX[min(ncol, max(TABLE_PX))]
@@ -334,7 +343,7 @@ def _table(cv, rows, x0, width, brand, ru_col=None):
             for c in range(ncol):
                 lines = cells[c]
                 ty = cv.y + (h - len(lines) * lh) / 2
-                color = WHITE if i == 0 else (accent if c == ru_col else INK)
+                color = WHITE if i == 0 else INK
                 for ln in lines:
                     cv.d.text((x + (widths[c] - text_w(cv.d, ln, fonts[c])) / 2, ty), ln, font=fonts[c], fill=color)
                     ty += lh
@@ -387,7 +396,7 @@ def render(chart, path):
     height = _layout(chart, Canvas(s)) - MARGIN   # content from MARGIN on
     top = max(MARGIN, (H - height) // 2)          # centred when there is room
     img = Image.new("RGB", (W, H), WHITE)
-    accent = ACCENT.get(chart.get("brand"), INK)
+    accent = DARK
     d = ImageDraw.Draw(img)
     d.rectangle([0, 0, W, EDGE], fill=accent)
     d.rectangle([0, H - EDGE, W, H], fill=accent)
