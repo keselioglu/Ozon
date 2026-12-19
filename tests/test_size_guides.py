@@ -215,8 +215,13 @@ def test_read_hm_guides_one_browser_renews_saves_each_read_and_stops_on_403():
     assert all(u.endswith(a) for u, a in zip(browser.page.urls, arts[1:]))
 
 
-def test_read_hm_guides_nothing_to_do_opens_no_browser():
+def test_read_hm_guides_nothing_to_do_opens_no_browser(tmp_path, monkeypatch):
+    # The drawings the M&S charts borrow are on disk (the gitignored size_guides/hm_drawings of the live
+    # folder; a fresh checkout / worktree has none, so the test brings its own).
+    monkeypatch.setattr(sg, "HM_IMG_DIR", tmp_path)
     cache = {"1": {"status": 200, "guide": hm_guide(img=None)}}
+    for src in sg.wanted_drawings(cache):
+        sg.drawing_path(src).write_bytes(b"png")
     assert sg.read_hm_guides(["1"], cache, browser_factory=lambda: pytest.fail("browser opened")) == 0
 
 
