@@ -980,6 +980,137 @@ def count_text(shown, total):
         return ""
 
 
+# --- the plan's feed (task #440, epic #435 phase 5): read-only, never raise -------------------------------------
+
+PLAN_MAX_AGE_HOURS = 30        # the ONE freshness rule of a plan made from the database (usable_for_plan)
+PLAN_STATUSES = ("ready", "needs_details", "needs_mapping")   # supported, not on Ozon, not gone
+
+
+def _plan_offers(size_detail):
+    """The offers a ready product gives: its in-stock sizes the build can map (size_map_detail "mapped")."""
+    try:
+        d = json.loads(size_detail) if isinstance(size_detail, str) and size_detail else {}
+        mapped = d.get("mapped")
+        return len(mapped) if isinstance(mapped, list) else 0
+    except Exception:
+        return 0
+
+
+def _plan_cost(price, sale, listed):
+    """The product's cost in TRY: the page's current price (the lower of price / sale price), else the list's."""
+    known = [v for v in (_float(price), _float(sale)) if v is not None and v > 0]
+    if known:
+        return min(known)
+    listed = _float(listed)
+    return listed if listed is not None and listed > 0 else None
+
+
+def _plan_read(db):
+    """(state 'ok' | 'missing' | 'unreadable', error, last_sync text, rows). db: a path, None (the repo's
+    database) or an open sqlite3 connection (left open). The only code that knows the schema."""
+    own = None
+    try:
+        if isinstance(db, sqlite3.Connection):
+            conn = db
+        else:
+            path = db or db_path()
+            if not os.path.isfile(path):
+                return "missing", f"{os.path.basename(str(path))} missing", None, []
+            conn = own = open_readonly(path)
+            if conn is None:
+                return "unreadable", "could not be opened", None, []
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(products)")}
+        if "products" not in tables or "size_map_detail" not in cols:
+            return "unreadable", "not a product database with map statuses", None, []
+        details = "product_details" in tables
+        marks = ", ".join("?" * len(PLAN_STATUSES))
+        sql = ("SELECT p.brand, p.product_key, p.code, p.label, p.status, p.name, p.url, p.price_try, "
+               "p.size_map_detail, " + ("d.price, d.sale_price" if details else "NULL, NULL")
+               + " FROM products p "
+               + ("LEFT JOIN product_details d ON d.brand = p.brand AND d.product_key = p.product_key "
+                  if details else "")
+               + f"WHERE p.status IN ({marks}) AND p.label IS NOT NULL ORDER BY p.rowid")
+        out = []
+        for brand, key, code, label, status, name, url, listed, size_detail, price, sale in conn.execute(
+                sql, PLAN_STATUSES):
+            ready = status == "ready"
+            out.append({"brand": brand, "label": label, "key": f"{brand}/{label}", "status": status,
+                        "offers": _plan_offers(size_detail) if ready else 0,
+                        "cost_try": _plan_cost(price, sale, listed) if ready else _float(listed),
+                        "name": _text(name) or "", "url": _text(url), "article": _text(code) or _text(key),
+                        "product_key": _text(key)})
+        try:
+            synced = dict(conn.execute("SELECT key, value FROM meta").fetchall()).get("last_sync_at")
+        except Exception:
+            synced = None
+        return "ok", None, _text(synced), out
+    except Exception as e:
+        return "unreadable", f"{type(e).__name__}: {e}", None, []
+    finally:
+        if own is not None:
+            try:
+                own.close()
+            except Exception:
+                pass
+
+
+def plan_rows(db=None):
+    """Every product the job could add, for the plan (product_rules.db_candidates / db_plan): the rows with
+    status ready / needs_details / needs_mapping as plain dicts {brand, label, key ('<brand>/<label>', the
+    plan key; an H&M men's label is already 'Men <label>'), status, offers (a ready product's in-stock sizes
+    the build can map; 0 while it waits), cost_try, name, url, article, product_key}, in the database's own
+    order (the order the list gave them). db: a path, None (the repo's database) or an open connection. The
+    database is opened read-only and never created. [] for a missing / unreadable database. Never raises."""
+    return _plan_read(db)[3]
+
+
+def _plan_usable(state, error, last_sync, rows, now=None):
+    ready = [r for r in rows if r.get("status") == "ready" and (r.get("offers") or 0) > 0]
+    info = {"last_sync": last_sync, "ready_products": len(ready),
+            "ready_offers": sum(r["offers"] for r in ready)}
+    if state == "missing":
+        return False, "no product database yet", info
+    if state != "ok":
+        return False, f"product database unreadable: {error}" if error else "product database unreadable", info
+    synced = parse_time(last_sync)
+    if synced is None:
+        return False, "product database has no sync time", info
+    age_h = ((parse_time(now) or datetime.now()) - synced).total_seconds() / 3600
+    if age_h > PLAN_MAX_AGE_HOURS:
+        return False, (f"product database last synced {synced:%Y-%m-%d %H:%M}, older than "
+                       f"{PLAN_MAX_AGE_HOURS} h"), info
+    if not ready:
+        return False, "no product is ready in the database yet", info
+    return True, "", info
+
+
+def usable_for_plan(db=None, now=None):
+    """May a plan be made from the database now? -> (ok, reason, info {last_sync, ready_products,
+    ready_offers}). False with a plain reason when the file is missing, unreadable (locked, corrupt, not a
+    product database), its last sync is unreadable or older than PLAN_MAX_AGE_HOURS (30; exactly 30 h is still
+    ok), or no product is ready with an offer. THE freshness rule of a database plan: the app's New Product
+    Adding tab and the new-products-db-plan check use it, and so must the job (epic #435 phase 6). Read-only,
+    never raises."""
+    try:
+        return _plan_usable(*_plan_read(db), now=now)
+    except Exception as e:
+        return False, f"product database unreadable: {type(e).__name__}", {
+            "last_sync": None, "ready_products": 0, "ready_offers": 0}
+
+
+def load_plan(db=None, now=None):
+    """usable_for_plan and plan_rows from ONE read (the app's worker thread): {ok, reason, info, rows}; rows
+    is [] when the database is not usable. Never raises."""
+    try:
+        state, error, last_sync, rows_ = _plan_read(db)
+        ok, reason, info = _plan_usable(state, error, last_sync, rows_, now=now)
+        return {"ok": ok, "reason": reason, "info": info, "rows": rows_ if ok else []}
+    except Exception as e:
+        return {"ok": False, "reason": f"product database unreadable: {type(e).__name__}",
+                "info": {"last_sync": None, "ready_products": 0, "ready_offers": 0}, "rows": []}
+
+
 # --- CLI --------------------------------------------------------------------------------------------------
 
 def load_list(repo=None):

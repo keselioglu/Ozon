@@ -4076,12 +4076,18 @@ def rules_category_rows(plan, labels=None):
 
 CATEGORY_LEGEND = ("Priority: urgent = all of it first · medium = shares what is left · never = nothing.  Women's "
                    "clothing (M&S, H&M) and H&M men's clothing can be added; kids, shoes, accessories, home and beauty "
-                   "say \"not yet\".  Click a Priority cell to change it (select several rows to set them together); click a heading to sort.")
+                   "say \"not yet\".  Click a Priority cell to change it (select several rows to set them together); click a heading to sort.  "
+                   "Ready in DB = products / offers the product database has ready to add (details read, category, "
+                   "colour and a size in stock mapped); Tonight = what the next run would add by these priorities "
+                   "and the day's number; Reserve = the next ready products kept as spares; Waiting for details / "
+                   "mapping = products not ready yet.  An amber row runs out: it has fewer ready offers than its "
+                   "share (Tonight reads \"120 of 250\").")
 # task #429: the New Product Adding tab's explanations, shown only behind an 'ⓘ' (info_icon)
 NEW_PRODUCTS_FOOTNOTE = ("Double-click a product to open its page. Every change is saved at once and the next run "
                          "uses the last saved settings. The list above is a preview: the run reads the product list "
                          "again when it starts, reads H&M slowly (about 45 pages an hour), and M&S makes up what "
-                         "H&M does not deliver.")
+                         "H&M does not deliver. The numbers here come from the product database; the run "
+                         "itself still reads the site list until it is switched to the database.")
 RULES_FIELD_HINTS = {"hm_daily_offers": "Of the offers per day, at most this many are H&M. Empty = no limit.",
                      "min_sale_usd": "A product whose first sale price (cost x the fixed rate) is below this is "
                                      "not added. Empty = no limit.",
@@ -4098,13 +4104,26 @@ CATEGORY_TABLE_COLUMNS = (("department", "Department", 11), ("category", "Catego
                           ("ozon_type", "Ozon category", 20), ("products", "Products", 8), ("offers", "Offers", 7),
                           ("offers_in_stock", "Offers w stock>0", 9), ("live", "Ozon live", 8),
                           ("live_in_stock", "Ozon live in stock", 9), ("priority", "Priority", 9),
-                          ("planned", "Planned offers", 8), ("url", "Category URL", 26), ("examples", "Examples", 60))
+                          ("ready", "Ready in DB", 11), ("planned", "Tonight", 10), ("reserve", "Reserve", 7),
+                          ("wait_details", "Waiting for details", 9), ("wait_mapping", "Waiting for mapping", 9),
+                          ("url", "Category URL", 26), ("examples", "Examples", 60))
 CATEGORY_NUM_KEYS = ("products", "offers", "offers_in_stock", "live", "live_in_stock")
+# task #440: the columns filled from the product database's plan (product_rules.db_plan); "planned" keeps its
+# key (heading Tonight) and shows the site-list plan while the database is not usable
+CATEGORY_DB_KEYS = product_rules.DB_COLUMNS
+PLAN_FALLBACK_NOTE = product_rules.PLAN_FALLBACK_NOTE   # 'Plan from the site list (product database not ready)'
+db_candidates = product_rules.db_candidates             # (db rows, rules) -> ready products per plan key
+db_plan = product_rules.db_plan                         # (db rows, rules, daily) -> tonight, reserve, waiting
+db_cell_text = product_rules.db_cell_text               # (stats, column, supported, level) -> the cell
+db_ready_text = product_rules.db_ready_text             # (totals) -> 'Ready in the database: ...'
+db_asof_text = product_rules.db_asof_text               # (last sync) -> 'database as of 2026-12-20 01:42'
+plan_fallback_text = product_rules.plan_fallback_text   # (reason) -> the note while the site list is used
 
 
 # column widths of the category table, px at 96 dpi
 CATEGORY_COLUMN_PX = {"department": 85, "category": 150, "brand": 55, "ozon_type": 150, "products": 75, "offers": 70,
-                      "offers_in_stock": 110, "live": 80, "live_in_stock": 115, "priority": 95, "planned": 105,
+                      "offers_in_stock": 110, "live": 80, "live_in_stock": 115, "priority": 95, "planned": 115,
+                      "ready": 115, "reserve": 75, "wait_details": 130, "wait_mapping": 135,
                       "url": 250, "examples": 620}
 
 
@@ -4135,11 +4154,12 @@ def category_table_rows(table, labels=None):
 
 
 def filter_sort_category_rows(rows, levels, planned=None, dep="All", brand="All", prio="All", text="",
-                              addable=False, sort_col=None, reverse=False):
+                              addable=False, sort_col=None, reverse=False, stats=None):
     """rows {key: row} (in the list's own order) -> the keys to show. Filters: department, brand, priority
     (levels {key: level}), text (in category / Ozon category / examples / department, case-insensitive),
     addable (supported rows only). sort_col: a CATEGORY_TABLE_COLUMNS key ("priority" urgent first,
     "planned" from planned {key: n}), numbers numerically, text case-insensitively; None = the list's order.
+    stats {key: db_plan by_key entry} (task #440): what the database columns sort by (ready = ready offers).
     Pure, never raises."""
     t = (text or "").strip().casefold()
     planned = planned or {}
@@ -4164,6 +4184,8 @@ def filter_sort_category_rows(rows, levels, planned=None, dep="All", brand="All"
                 return -product_rules.WEIGHTS.get(levels.get(k), 0)
             if sort_col == "planned":
                 return planned.get(k) or 0
+            if sort_col in CATEGORY_DB_KEYS:
+                return product_rules.db_sort_value((stats or {}).get(k), sort_col)
             v = r.get(sort_col)
             if sort_col in CATEGORY_NUM_KEYS:
                 return v if isinstance(v, (int, float)) else 0
@@ -4298,11 +4320,14 @@ def reserve_text(daily):
     return f"+ {n:,} reserve ({daily_plan.RESERVE_TEXT})" if n else ""
 
 
-def planned_summary_text(total, products, daily):
+def planned_summary_text(total, products, daily, reserve=None):
     """The tab's 'Planned: 2,000 offers from 360 products · + 2,000 reserve (100%)' line -> (text, status key).
-    Pure."""
+    reserve (task #440): the reserve really found in the product database (also when it is 0); None = the
+    day's nominal reserve. Pure."""
     text = f"Planned: {total:,} offers from {products:,} products"
     res = reserve_text(daily)
+    if reserve is not None and daily:
+        res = f"+ {int(reserve):,} reserve ({daily_plan.RESERVE_TEXT})"
     if res:
         text += f" · {res}"
     if total < daily:
@@ -4310,13 +4335,14 @@ def planned_summary_text(total, products, daily):
     return text, "good"
 
 
-def planned_title_text(plan, daily):
-    """'Planned for the next run: 2,000 offers · 360 products (...) · reserve +2,000'. Pure."""
+def planned_title_text(plan, daily, reserve=None):
+    """'Planned for the next run: 2,000 offers · 360 products (...) · reserve +2,000'. reserve (task #440): the
+    reserve found in the product database; None = the day's nominal reserve. Pure."""
     totals = planned_totals_text(plan)
     if not totals:
         return "Planned for the next run"
     try:
-        n = daily_plan.reserve_for(int(daily or 0))
+        n = daily_plan.reserve_for(int(daily or 0)) if reserve is None else int(reserve)
     except Exception:
         n = 0
     return f"Planned for the next run: {totals}" + (f" · reserve +{n:,}" if n else "")
@@ -4458,6 +4484,13 @@ class NewProductRulesTab(_WidgetHelpers):
         self.summary_note.configure(justify="right")
         self.summary_note.pack(side="left")
         self.info_icon(nrow, OZON_LIMIT_INFO, 9).pack(side="left", padx=(4, 0), anchor="n")
+        # task #440: 'Ready in the database: ...' + 'database as of ...', or the site-list fallback note
+        self.summary_db = self.label(sbox, "", 9, MUTED, wraplength=self.px(560), anchor="e")
+        self.summary_db.configure(justify="right")
+        self.summary_db.pack(anchor="e", pady=(2, 0))
+        self.db_rows = None        # product_db.plan_rows, cached: a priority change re-plans without a file read
+        self.db_state = None       # product_db.load_plan's {ok, reason, info} (None until loaded)
+        self._db_stats = None      # db_plan's by_key while the plan comes from the database, else None
         self.scheduled = None      # Task Scheduler's (next run text, state) for the job, read on the worker thread
         self.msg = self.label(outer, "", 9, MUTED, wraplength=self.px(1100))
         self.msg.pack(fill="x", pady=(6, 0))
@@ -4527,11 +4560,12 @@ class NewProductRulesTab(_WidgetHelpers):
         self.cat_tree = ttk.Treeview(left, columns=self.cat_cols, show="headings", selectmode="extended",
                                      style="Cat.Treeview", height=8)
         for key, text, _chars in CATEGORY_TABLE_COLUMNS:
-            num = key in CATEGORY_NUM_KEYS or key == "planned"
+            num = key in CATEGORY_NUM_KEYS or key in CATEGORY_DB_KEYS
             self.cat_tree.heading(key, text=text, anchor="e" if num else "w", command=lambda k=key: self._sort_by(k))
             self.cat_tree.column(key, width=self.px(CATEGORY_COLUMN_PX[key]), minwidth=self.px(40),
                                  anchor="e" if num else "w", stretch=False)
         self.cat_tree.tag_configure("off", foreground=DIM)
+        self.cat_tree.tag_configure("short", foreground=STATUS["warning"])   # task #440: the category runs out
         sb = ttk.Scrollbar(left, orient="vertical", command=self.cat_tree.yview)
         hsb = ttk.Scrollbar(left, orient="horizontal", command=self.cat_tree.xview)
         self.cat_tree.configure(yscrollcommand=sb.set, xscrollcommand=hsb.set)
@@ -4605,15 +4639,22 @@ class NewProductRulesTab(_WidgetHelpers):
                 table = (saved.get("table"), saved.get("built_at"))
             except Exception:
                 table = (None, None)
-            self.app.post(self._data_loaded, cands, q, err, table, live)
+            try:   # task #440: the product database's plan rows (read-only, one read; None = not usable)
+                db = product_db.load_plan(product_db.db_path(str(HERE)), datetime.now())
+            except Exception as e:
+                db = {"ok": False, "reason": f"{type(e).__name__}: {e}", "info": {}, "rows": []}
+            self.app.post(self._data_loaded, cands, q, err, table, db, live)
         threading.Thread(target=work, daemon=True).start()
 
     def _periodic_reload(self):
         self._load_data()
         self.app.root.after(15 * 60_000, self._periodic_reload)
 
-    def _data_loaded(self, cands, quota, err, table=(None, None), live=None):
+    def _data_loaded(self, cands, quota, err, table=(None, None), db=None, live=None):
         self.candidates, self.quota = cands, quota
+        db = db if isinstance(db, dict) else {}
+        self.db_state = {"ok": bool(db.get("ok")), "reason": _text(db.get("reason")), "info": db.get("info") or {}}
+        self.db_rows = db.get("rows") if db.get("ok") else None
         if table[0] and table[1] != self.table_built:
             self.table, self.table_built = table
             self._build_category_rows()
@@ -4651,10 +4692,22 @@ class NewProductRulesTab(_WidgetHelpers):
             self.msg.configure(text="Not saved: " + "; ".join(errs), fg=STATUS["critical"])
             return
         if self.candidates is not None:
-            self.plan = product_rules.build_plan(rules, self.candidates)
+            self.plan = self._plan_for(rules)
             self._render_categories()
             self._render_products()
         self._render_summary()
+
+    def _plan_for(self, rules):
+        """The plan from the product database's cached rows (product_rules.db_plan: pure, no file read) while
+        the database is usable; else today's plan from the site list (build_plan over load_candidates)."""
+        self._db_stats = None
+        if self.db_rows is not None:
+            plan = product_rules.db_plan(self.db_rows, rules)
+            if plan.get("source") == "db" and not plan.get("error"):
+                self._db_stats = plan.get("by_key") or {}
+                return plan
+            self.db_state = dict(self.db_state or {}, ok=False, reason=_text(plan.get("error")) or "plan failed")
+        return product_rules.build_plan(rules, self.candidates)
 
     def _changed(self):
         if self._loading:
@@ -4706,17 +4759,24 @@ class NewProductRulesTab(_WidgetHelpers):
 
     def _draw_rows(self, keys=None):
         """Cell texts and the dim tag of the given rows (default all); only rows whose text changed are touched."""
+        stats = getattr(self, "_db_stats", None)
         for key in (keys if keys is not None else self.cat_rows):
             row, level = self.cat_rows[key], self.levels[key]
             values = []
             for col in self.cat_cols:
                 if col == "priority":
                     values.append(f"{level}  ▾")
+                elif col in CATEGORY_DB_KEYS and stats is not None:
+                    values.append(db_cell_text(stats.get(key), col, row.get("supported"), level))
                 elif col == "planned":
                     values.append(planned_cell_text(self._planned.get(key), row.get("supported"), level))
+                elif col in CATEGORY_DB_KEYS:
+                    values.append("")
                 else:
                     values.append(category_cell_text(row, col))
-            shown = (tuple(values), "off" if level == "never" or not row.get("supported") else "")
+            off = level == "never" or not row.get("supported")
+            short = not off and stats is not None and bool((stats.get(key) or {}).get("short"))
+            shown = (tuple(values), "off" if off else "short" if short else "")
             if self._cat_shown.get(key) != shown:
                 self._cat_shown[key] = shown
                 self.cat_tree.item(key, values=values, tags=(shown[1],) if shown[1] else ())
@@ -4729,7 +4789,7 @@ class NewProductRulesTab(_WidgetHelpers):
         elif self.sort_col == col:
             self.sort_rev = True
         else:
-            self.sort_col, self.sort_rev = col, col in CATEGORY_NUM_KEYS or col == "planned"
+            self.sort_col, self.sort_rev = col, col in CATEGORY_NUM_KEYS or col in CATEGORY_DB_KEYS
         for key, text, _chars in CATEGORY_TABLE_COLUMNS:
             self.cat_tree.heading(key, text=text + ((" ▼" if self.sort_rev else " ▲") if key == self.sort_col else ""))
         self._regrid_categories()
@@ -4743,7 +4803,7 @@ class NewProductRulesTab(_WidgetHelpers):
         keys = filter_sort_category_rows(
             self.cat_rows, self.levels, self._planned, dep=self.f_dep.get(), brand=self.f_brand.get(),
             prio=self.f_prio.get(), text=self.f_text.get(), addable=self.f_addable.get(),
-            sort_col=self.sort_col, reverse=self.sort_rev)
+            sort_col=self.sort_col, reverse=self.sort_rev, stats=getattr(self, "_db_stats", None))
         tree, shown = self.cat_tree, set(keys)
         hidden = [k for k in self.cat_rows if k not in shown]
         if hidden:
@@ -4838,7 +4898,9 @@ class NewProductRulesTab(_WidgetHelpers):
                 p.get("offers")), tags=(p.get("level"),))
             self._product_urls[iid] = p.get("url")
         rules, errs = self._current_rules()
-        self.products_title.configure(text=planned_title_text(self.plan, 0 if errs else rules.get("daily_offers")))
+        self.products_title.configure(text=planned_title_text(
+            self.plan, 0 if errs else rules.get("daily_offers"),
+            (self.plan or {}).get("reserve_total") if self._db_stats is not None else None))
 
     def _render_summary(self):
         rules, errs = self._current_rules()
@@ -4857,9 +4919,19 @@ class NewProductRulesTab(_WidgetHelpers):
         elif self.plan is None:
             text, color = "Planned: counting…", MUTED
         else:
-            text, key = planned_summary_text(self.plan["total"], len(self.plan["products"]), daily)
+            text, key = planned_summary_text(
+                self.plan["total"], len(self.plan["products"]), daily,
+                self.plan.get("reserve_total") if self._db_stats is not None else None)
             color = STATUS[key]
         self.summary_plan.configure(text=text, fg=color)
+        state = self.db_state
+        if state is None:
+            self.summary_db.configure(text="", fg=MUTED)
+        elif self._db_stats is not None and self.plan is not None:
+            self.summary_db.configure(text=f"{db_ready_text(self.plan.get('totals'))}\n"
+                                           f"{db_asof_text((state.get('info') or {}).get('last_sync'))}", fg=MUTED)
+        else:
+            self.summary_db.configure(text=plan_fallback_text(state.get("reason")), fg=STATUS["warning"])
         notes = []
         note = ozon_limit_text(self.quota, daily)   # task #429: the long sentence is behind the 'ⓘ'
         if note:

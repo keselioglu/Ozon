@@ -796,6 +796,49 @@ medium / never, and "make a list of products and keep local so daily job doesnt 
   today and `last_run_text(new_products_status.json)`. The lower title is "Planned for the next run: N offers · M
   products (H&M a · M&S b)" (`planned_totals_text`). The Planned column shows every plan category (men's too), 0
   for a switched-on row that gets nothing that day, "not yet" for rows the job can't build.
+- **The tab plans from the product database** (task #440, epic #435 phase 5; view only: no Ozon call, no site
+  request, no database write; **`run_new_products.py` is unchanged: the 00:10 job still plans from the site list
+  until phase 6**, so tonight's real result can differ from the tab's Tonight numbers).
+  - **Feed**: `product_db.plan_rows(db)` (read-only `open_readonly`, the only code that knows the schema): every
+    product with status ready / needs_details / needs_mapping as `{brand, label, key "<brand>/<label>", status,
+    offers, cost_try, name, url, article, product_key}` in the database's order. `offers` of a ready product = its
+    in-stock sizes the build maps (`size_map_detail.mapped`); cost = the page's current price (the lower of price /
+    sale price in `product_details`), else the list's.
+  - **One freshness rule**: `product_db.usable_for_plan(db, now)` -> `(ok, reason, info {last_sync,
+    ready_products, ready_offers})`: False when the file is missing, unreadable / locked, has no sync time, the
+    last sync is older than `PLAN_MAX_AGE_HOURS` (30; exactly 30 h passes) or no product is ready with an offer.
+    Phase 6's job must call the same function. `load_plan(db, now)` = both from one read (`{ok, reason, info,
+    rows}`), what the tab's worker thread calls.
+  - **Plan** (`product_rules`, pure, never raise; `db` = the cached rows, or a path): `db_candidates(db, rules)` ->
+    `{candidates (build_plan-shaped, ready products with offers), by_key {key: ready_products, ready_offers,
+    usable_products, usable_offers (inside the price limits), needs_details, needs_mapping}, totals}`;
+    `db_plan(db, rules, daily=None, keys=None)` = `build_plan` over them (same urgent-first / medium-share /
+    never rules, `hm_daily_offers`, price limits) plus `by_key[key]` `level, tonight, tonight_products, reserve,
+    reserve_products, wanted, short`, `reserve_total`, `reserve_target` (`daily_plan.reserve_for`, 100%),
+    `reserve_products`, `totals`, `daily`, `source "db"`, `error`. **Reserve**: whole ready products the plan did
+    not pick, inside the price limits, never from a never row: first each planned category's next products up to
+    its own tonight number, then the switched-on categories' next products (urgent first) up to the target; not
+    counted against the H&M limit. **short** (the category runs out): `wanted` = the row's share if no medium
+    category could run out (urgent rows at their real ready offers, H&M limit applied); short = switched on and
+    wanted above its usable ready offers, or urgent with nothing ready. `db_plan_problems(plan, rules)` names a
+    plan that breaks its rules (the health check uses it).
+  - **Columns** (the one `cat_tree`; `CATEGORY_DB_KEYS` = `product_rules.DB_COLUMNS`, after Priority): Ready in
+    DB ("312 / 1,240" = products / offers, before the price limits), Tonight (the old `planned` key; "120 of 250
+    ⚠" on a short row), Reserve, Waiting for details, Waiting for mapping; cells from `db_cell_text(stats, col,
+    supported, level)`; a row the job can't build keeps "not yet", a never row shows ready / waiting only. A short
+    row has the Treeview tag `short` (warning colour). The columns sort numerically (`filter_sort_category_rows(...,
+    stats=)`).
+  - **Summary**: "Planned: N offers from M products · + R reserve (100%)" with the reserve really found
+    (`planned_summary_text(..., reserve=)`), then "Ready in the database: X products (Y offers) · waiting for
+    details A · waiting for mapping B" and "database as of <last sync>" (`db_ready_text`, `db_asof_text`); the
+    lower list shows the picked database products, its title the database reserve.
+  - **Fallback**: database not usable (or `db_plan` fails) -> the site-list plan exactly as before (`build_plan`
+    over `load_candidates`; the new columns empty) and the note "Plan from the site list (product database not
+    ready) (<reason>)" in the warning colour (`PLAN_FALLBACK_NOTE`, `plan_fallback_text`).
+  - **Speed**: the rows are read once per load (worker thread, with the other tab data, every 15 min); a priority
+    change re-plans from the cached rows (`_plan_for`: no file opened on the Tk thread; 15,000 rows well under a
+    second) and still saves through `product_rules.save_rules`.
+  - Check `new-products-db-plan`. Tests: `tests/test_db_plan.py`.
 - **'i' icons, reserve, max sale price in USD** (task #429, owner 2026-12-18). The long explanations are behind
   small clickable 'ⓘ' labels (`_WidgetHelpers.info_icon(parent, text)`: hand cursor, accent colour, a popup under
   it, closed by a second click, a click on it or Escape; UI thread only; `set_info_text` changes it): the
@@ -1665,6 +1708,18 @@ What the Ozon checks cover:
   sizes ok b (partial c), colour ok d, ready e` and `mapping worklist: G group(s): ...`. The live check keeps
   failing with "product_db.sqlite missing" until the first 00:10 job after the merge has built the database
   (the same on main since task #436); verify a branch on a `--demo-db` database with `--db`.
+- `new-products-db-plan` (task #440, not pre_merge: it reads live data): `health_db_plan_check.py` (stdlib +
+  product_db / product_rules / daily_plan + planner_ui's pure text helpers; a read-only connection and the saved
+  rules, no site or Ozon call, no writes; `--db PATH`, `--rules PATH`, `--now ISO`). Fails when the database is
+  not usable for a plan (`product_db.usable_for_plan`: "the New Product Adding tab is planning from the site
+  list: <reason>"), the plan helpers fail, tonight's plan is above the day's number or the H&M limit, a category's
+  tonight + reserve is above its ready offers, the reserve is above its target, a never category is planned, a
+  product is both planned and reserve (`product_rules.db_plan_problems`), or the tab's cell / summary helpers
+  raise or give no text. Prints `DB plan (database as of ...): ready N product(s) / M offer(s); tonight a of b
+  offer(s) from c product(s); reserve r of t; waiting for details x, for mapping y`, the categories running out,
+  `PROBLEM:` lines, then `DB plan OK` or `DB plan: N problem(s)`. It fails until the database exists and has its
+  first ready products (the 00:10 job after the merge, the details task registered, the dictionary cache
+  written): expected, like `product-db`; verify a branch on a `--demo-db` database with `--db`.
 - `job-product-details` / `product-details` (task #438, not pre_merge: live data). `job-product-details`: the
   scheduled task `OzonSales_ProductDetails` ran in the last 26 h with result 0. `product-details`:
   `health_product_details_check.py` (stdlib + product_db + the reader's queue rules, read-only, no site or Ozon

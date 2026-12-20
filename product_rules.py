@@ -445,6 +445,274 @@ def build_plan(rules, candidates):
             "allocation": {cat: used.get(cat, 0) for cat in order if used.get(cat, 0)}}
 
 
+# --- the plan from the product database (task #440, epic #435 phase 5) -------------------------------------
+# Pure, Tk-free, never raise. `db` is the list product_db.plan_rows gives (the app re-plans from that cached
+# list, so a priority click opens no file), or a path / None / connection that plan_rows reads (read-only).
+
+PLAN_FALLBACK_NOTE = "Plan from the site list (product database not ready)"
+_BY_KEY_ZERO = {"ready_products": 0, "ready_offers": 0, "usable_products": 0, "usable_offers": 0,
+                "needs_details": 0, "needs_mapping": 0}
+_TOTAL_KEYS = ("ready_products", "ready_offers", "needs_details", "needs_mapping")
+
+
+def _db_rows(db):
+    if isinstance(db, (list, tuple)):
+        return [r for r in db if isinstance(r, dict)]
+    import product_db
+    return product_db.plan_rows(db)
+
+
+def _empty_candidates():
+    return {"candidates": [], "by_key": {}, "totals": dict.fromkeys(_TOTAL_KEYS, 0)}
+
+
+def db_candidates(db, rules=None):
+    """The database's products per plan key. -> {
+      "candidates": build_plan-shaped dicts {brand, label, key, article, url, name, cost_try, offers} of the
+                    READY products with at least one offer (in-stock sizes the build maps), database order;
+      "by_key": {'<brand>/<label>': {ready_products, ready_offers, usable_products, usable_offers (ready and
+                 inside the rules' price limits), needs_details, needs_mapping}};
+      "totals": {ready_products, ready_offers, needs_details, needs_mapping}}
+    The ready / waiting counts are before the price limits (build_plan applies those). Never raises."""
+    out = _empty_candidates()
+    try:
+        rules = rules if isinstance(rules, dict) else {}
+        for r in _db_rows(db):
+            brand, label, status = r.get("brand"), r.get("label"), r.get("status")
+            if brand not in BRANDS or not label:
+                continue
+            key = cat_key(brand, label)
+            if status in ("needs_details", "needs_mapping"):
+                out["by_key"].setdefault(key, dict(_BY_KEY_ZERO))[status] += 1
+                continue
+            offers = r.get("offers")
+            if status != "ready" or isinstance(offers, bool) or not isinstance(offers, int) or offers <= 0:
+                continue
+            s = out["by_key"].setdefault(key, dict(_BY_KEY_ZERO))
+            s["ready_products"] += 1
+            s["ready_offers"] += offers
+            if not price_block(r.get("cost_try"), rules):
+                s["usable_products"] += 1
+                s["usable_offers"] += offers
+            out["candidates"].append({"brand": brand, "label": label,
+                                      "key": r.get("product_key") or r.get("article") or r.get("url"),
+                                      "article": r.get("article"), "url": r.get("url"),
+                                      "name": r.get("name") or "", "cost_try": r.get("cost_try"),
+                                      "offers": offers})
+        for s in out["by_key"].values():
+            for k in _TOTAL_KEYS:
+                out["totals"][k] += s[k]
+        return out
+    except Exception:
+        return _empty_candidates()
+
+
+def _empty_db_plan(error=None):
+    return {"categories": [], "products": [], "total": 0, "blocked": {}, "allocation": {}, "by_key": {},
+            "reserve_total": 0, "reserve_target": 0, "reserve_products": [],
+            "totals": dict.fromkeys(_TOTAL_KEYS, 0), "daily": 0, "source": "db", "error": error}
+
+
+def _wanted_shares(daily, cap, levels, usable):
+    """What each switched-on category would get if no medium category could run out: allocate() with every
+    medium category unlimited and the urgent ones at their real usable offers, H&M limit as in build_plan."""
+    avail = {k: (usable.get(k, 0) if lvl == "urgent" else daily if lvl == "medium" else 0)
+             for k, lvl in levels.items()}
+    alloc = allocate(daily, avail, levels)
+    is_hm = lambda k: k.split("/", 1)[0] == HM_BRAND   # noqa: E731
+    if cap is not None and sum(n for k, n in alloc.items() if is_hm(k)) > cap:
+        hm_alloc = allocate(cap, {k: n for k, n in avail.items() if is_hm(k)}, levels)
+        rest = allocate(daily - sum(hm_alloc.values()), {k: n for k, n in avail.items() if not is_hm(k)}, levels)
+        alloc = {**hm_alloc, **rest}
+    return alloc
+
+
+def db_plan(db, rules, daily=None, keys=None):
+    """Tonight's plan from the product database: build_plan (unchanged rules: urgent first, medium shares,
+    never nothing, the H&M daily limit, the price limits, whole products) over db_candidates, plus
+      "by_key": {key: {ready_products, ready_offers, usable_products, usable_offers, needs_details,
+                 needs_mapping, level, tonight, tonight_products, reserve, reserve_products, wanted, short}},
+      "reserve_total", "reserve_target" (daily_plan.reserve_for(daily), 100%), "reserve_products" (the
+      products, each with its level), "totals", "daily", "source": "db", "error": None.
+    daily: the day's number (default the rules' daily_offers). keys: more plan keys to judge (default: the
+    keys with a ready or waiting product in the database).
+    Reserve: whole ready products the plan did not pick, inside the price limits, never from a 'never'
+    category: first each planned category's next products up to its own tonight number, then the next
+    products of the switched-on categories (urgent first) until the target or the ready products run out.
+    The reserve is not counted against the H&M limit (it is never uploaded above the day's number).
+    short: a switched-on category whose share (`wanted`: its share if no medium category could run out)
+    is above its usable ready offers, or an urgent one with nothing ready: the category runs out.
+    Always: total <= daily; H&M tonight <= the H&M limit; tonight + reserve <= ready_offers per key;
+    reserve_total <= reserve_target; no product both picked and reserve. Never raises (an empty plan with
+    "error" instead)."""
+    try:
+        import daily_plan
+        rules = dict(rules) if isinstance(rules, dict) else default_rules()
+        if daily is not None:
+            rules["daily_offers"] = daily
+        day = rules.get("daily_offers")
+        day = day if isinstance(day, int) and not isinstance(day, bool) and day > 0 else 0
+        rules["daily_offers"] = day
+        cands = db_candidates(db, rules)
+        plan = build_plan(rules, cands["candidates"])
+        by_key = {k: dict(v) for k, v in cands["by_key"].items()}
+        for k in keys or ():
+            if isinstance(k, str) and k.startswith(BRANDS) and k.count("/") >= 1:
+                by_key.setdefault(k, dict(_BY_KEY_ZERO))
+        levels = {k: priority_of_key(rules, k) for k in by_key}
+        planned = {cat_key(c["brand"], c["label"]): c for c in plan["categories"]}
+        for k, s in by_key.items():
+            c = planned.get(k) or {}
+            s.update(level=levels[k], tonight=c.get("planned") or 0, tonight_products=c.get("planned_products") or 0,
+                     reserve=0, reserve_products=0)
+        # reserve: the next ready products, whole
+        ident = lambda p: (p.get("brand"), p.get("label"), p.get("key"))   # noqa: E731
+        picked = {ident(p) for p in plan["products"]}
+        spare = {}
+        for p in cands["candidates"]:
+            k = cat_key(p["brand"], p["label"])
+            if levels.get(k) != "never" and ident(p) not in picked and not price_block(p.get("cost_try"), rules):
+                spare.setdefault(k, []).append(p)
+        order = sorted(spare, key=lambda k: (-WEIGHTS[levels[k]], k))
+        target = daily_plan.reserve_for(day)
+        left, reserve = target, []
+
+        def take(k, room):
+            nonlocal left
+            rest = []
+            for p in spare[k]:
+                if left > 0 and p["offers"] <= min(room, left):
+                    reserve.append(dict(p, level=levels[k]))
+                    by_key[k]["reserve"] += p["offers"]
+                    by_key[k]["reserve_products"] += 1
+                    room -= p["offers"]
+                    left -= p["offers"]
+                else:
+                    rest.append(p)
+            spare[k] = rest
+
+        for k in order:                      # pass 1: a planned category's own spares, up to its tonight number
+            take(k, by_key[k]["tonight"])
+        for k in order:                      # pass 2: what is still missing, urgent first
+            take(k, left)
+        usable = {k: s["usable_offers"] for k, s in by_key.items()}
+        wanted = _wanted_shares(day, hm_cap(rules), levels, usable)
+        for k, s in by_key.items():
+            s["wanted"] = wanted.get(k, 0)
+            s["short"] = bool(day) and levels[k] != "never" and (
+                s["wanted"] > s["usable_offers"] or (levels[k] == "urgent" and s["usable_offers"] == 0))
+        plan.update(by_key=by_key, reserve_total=target - left, reserve_target=target, reserve_products=reserve,
+                    totals=cands["totals"], daily=day, source="db", error=None)
+        return plan
+    except Exception as e:
+        return _empty_db_plan(f"{type(e).__name__}: {e}")
+
+
+def db_plan_problems(plan, rules=None):
+    """The rules a database plan must keep, as texts ([] = fine): tonight <= the day's number, H&M tonight <=
+    the H&M limit, tonight + reserve <= the ready offers per category, reserve <= the reserve target, no
+    product both planned and reserve. Used by the new-products-db-plan check. Never raises."""
+    try:
+        if not isinstance(plan, dict) or plan.get("source") != "db":
+            return ["not a database plan"]
+        if plan.get("error"):
+            return [f"the database plan failed: {plan['error']}"]
+        out = []
+        day, by_key = plan.get("daily") or 0, plan.get("by_key") or {}
+        tonight = sum(s.get("tonight") or 0 for s in by_key.values())
+        if plan.get("total") != tonight:
+            out.append(f"the plan's total {plan.get('total')} is not the categories' sum {tonight}")
+        if tonight > day:
+            out.append(f"tonight {tonight:,} offers is above the day's number {day:,}")
+        cap = hm_cap(dict(rules or {}, daily_offers=day))
+        hm = sum(s.get("tonight") or 0 for k, s in by_key.items() if k.split("/", 1)[0] == HM_BRAND)
+        if cap is not None and hm > cap:
+            out.append(f"H&M tonight {hm:,} offers is above the H&M limit {cap:,}")
+        for k, s in sorted(by_key.items()):
+            if (s.get("tonight") or 0) + (s.get("reserve") or 0) > (s.get("ready_offers") or 0):
+                out.append(f"{k}: tonight {s.get('tonight')} + reserve {s.get('reserve')} is above its "
+                           f"{s.get('ready_offers')} ready offers")
+            if s.get("level") == "never" and ((s.get("tonight") or 0) or (s.get("reserve") or 0)):
+                out.append(f"{k}: set to never but planned")
+        res = sum(s.get("reserve") or 0 for s in by_key.values())
+        if res != plan.get("reserve_total"):
+            out.append(f"reserve total {plan.get('reserve_total')} is not the categories' sum {res}")
+        if res > (plan.get("reserve_target") or 0):
+            out.append(f"reserve {res:,} is above its target {plan.get('reserve_target') or 0:,}")
+        ident = lambda p: (p.get("brand"), p.get("label"), p.get("key"))   # noqa: E731
+        both = {ident(p) for p in plan.get("products") or []} & {ident(p) for p in plan.get("reserve_products") or []}
+        if both:
+            out.append(f"{len(both)} product(s) are both planned and reserve")
+        return out
+    except Exception as e:
+        return [f"the database plan could not be checked ({type(e).__name__}: {e})"]
+
+
+DB_COLUMNS = ("ready", "planned", "reserve", "wait_details", "wait_mapping")   # the tab's database columns
+
+
+def db_cell_text(stats, col, supported, level):
+    """A category row's cell in the database plan. stats = its db_plan by_key entry (None: nothing of it in
+    the database). 'planned' (heading Tonight): 'not yet' for a row the job can't build, '' for never, the
+    number, '120 of 250 ⚠' when the category runs out (short). 'ready': '312 / 1,240' = products / offers.
+    'reserve', 'wait_details', 'wait_mapping': the number. A row the job can't build has '' in all but
+    Tonight. Pure, never raises."""
+    try:
+        if not supported:
+            return "not yet" if col == "planned" else ""
+        s = stats if isinstance(stats, dict) else {}
+        n = lambda k: int(s.get(k) or 0)   # noqa: E731
+        if col == "ready":
+            return f"{n('ready_products'):,} / {n('ready_offers'):,}"
+        if col == "wait_details":
+            return f"{n('needs_details'):,}"
+        if col == "wait_mapping":
+            return f"{n('needs_mapping'):,}"
+        if level == "never":
+            return ""
+        if col == "reserve":
+            return f"{n('reserve'):,}"
+        if col == "planned":
+            return f"{n('tonight'):,} of {n('wanted'):,} ⚠" if s.get("short") else f"{n('tonight'):,}"
+    except Exception:
+        pass
+    return ""
+
+
+def db_sort_value(stats, col):
+    """The number a database column sorts by (ready: the ready offers). Never raises."""
+    try:
+        field = {"ready": "ready_offers", "planned": "tonight", "reserve": "reserve",
+                 "wait_details": "needs_details", "wait_mapping": "needs_mapping"}[col]
+        return int((stats or {}).get(field) or 0)
+    except Exception:
+        return 0
+
+
+def db_ready_text(totals):
+    """'Ready in the database: 312 products (1,240 offers) · waiting for details 5,100 · waiting for mapping
+    99'. Never raises."""
+    try:
+        t = totals if isinstance(totals, dict) else {}
+        n = lambda k: int(t.get(k) or 0)   # noqa: E731
+        return (f"Ready in the database: {n('ready_products'):,} products ({n('ready_offers'):,} offers) · "
+                f"waiting for details {n('needs_details'):,} · waiting for mapping {n('needs_mapping'):,}")
+    except Exception:
+        return "Ready in the database: ?"
+
+
+def db_asof_text(last_sync):
+    """'database as of 2026-12-20 01:42' ('database as of ?' without a readable time). Never raises."""
+    dt = _parse_built(last_sync) if last_sync else None
+    return f"database as of {dt:%Y-%m-%d %H:%M}" if dt else "database as of ?"
+
+
+def plan_fallback_text(reason=""):
+    """The note shown while the tab plans from the site list: PLAN_FALLBACK_NOTE + ' (<reason>)'."""
+    reason = str(reason or "").strip()
+    return PLAN_FALLBACK_NOTE + (f" ({reason})" if reason else "")
+
+
 LIVE_SNAPSHOT_FILE = "catalog_live_offer_ids.json"
 LIVE_SNAPSHOT_MAX_AGE_HOURS = 6
 
