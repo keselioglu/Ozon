@@ -2,9 +2,12 @@
 Maps M&S product attributes onto Ozon's controlled dictionaries
 (category: Clothing > Underwear > Underwear Trunks/Panties).
 """
+import contextlib
 import difflib
 import json
+import os
 import re
+from datetime import datetime
 
 from ozon_client import call
 
@@ -217,10 +220,80 @@ COLOR_OVERRIDES = {
 _size_dict_cache = None
 _color_dict_cache = None
 
+# --- local copy of Ozon's dictionaries (task #439) --------------------------------------------------------
+# product_mapping.py works out every product's map status without a request to Ozon, so the dictionaries a job
+# loads live are also saved to gitignored ozon_dictionaries.json: {version, saved_at, sizes {value: id},
+# colours {value: id}, type_sizes {type_id: {value: id}}}. use_cached_dictionaries() fills the in-process caches
+# from it; inside `with offline_dictionaries():` no loader calls Ozon (a dictionary not on file is empty).
+DICT_CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ozon_dictionaries.json")
+_OFFLINE = False
+
+
+def _read_dictionaries(path=None):
+    try:
+        with open(path or DICT_CACHE_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_dictionaries(path=None):
+    """What this process loaded from Ozon, merged into the file (.tmp, then os.replace). Never raises."""
+    try:
+        path = path or DICT_CACHE_FILE
+        data = _read_dictionaries(path)
+        data["version"] = 1
+        data["saved_at"] = datetime.now().isoformat(timespec="seconds")
+        if _size_dict_cache:
+            data["sizes"] = dict(_size_dict_cache)
+        if _color_dict_cache:
+            data["colours"] = dict(_color_dict_cache)
+        types = data.get("type_sizes") if isinstance(data.get("type_sizes"), dict) else {}
+        types.update({str(t): dict(d) for t, d in _type_size_dict_cache.items() if d})
+        data["type_sizes"] = types
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def use_cached_dictionaries(path=None):
+    """Fill the size / colour / per-type size caches this process has not loaded yet from ozon_dictionaries.json.
+    -> True when the size and the colour dictionary are then known. No request to Ozon; never raises."""
+    global _size_dict_cache, _color_dict_cache
+    try:
+        data = _read_dictionaries(path)
+        if _size_dict_cache is None and isinstance(data.get("sizes"), dict) and data["sizes"]:
+            _size_dict_cache = dict(data["sizes"])
+        if _color_dict_cache is None and isinstance(data.get("colours"), dict) and data["colours"]:
+            _color_dict_cache = dict(data["colours"])
+        for tid, d in (data.get("type_sizes") or {}).items():
+            if isinstance(d, dict) and d and str(tid).isdigit():
+                _type_size_dict_cache.setdefault(int(tid), dict(d))
+    except Exception:
+        pass
+    return bool(_size_dict_cache) and bool(_color_dict_cache)
+
+
+@contextlib.contextmanager
+def offline_dictionaries():
+    """No dictionary loader calls Ozon inside this block: one not in memory (use_cached_dictionaries) is {}."""
+    global _OFFLINE
+    before, _OFFLINE = _OFFLINE, True
+    try:
+        yield
+    finally:
+        _OFFLINE = before
+
 
 def _load_size_dict():
     global _size_dict_cache
     if _size_dict_cache is None:
+        if _OFFLINE:
+            return {}
         resp = call("/v1/description-category/attribute/values", {
             "description_category_id": CATEGORY_ID,
             "type_id": TYPE_ID_PANTIES,
@@ -229,6 +302,7 @@ def _load_size_dict():
             "limit": 200,
         })
         _size_dict_cache = {v["value"]: v["id"] for v in resp.get("result", [])}
+        _save_dictionaries()
     return _size_dict_cache
 
 
@@ -240,7 +314,7 @@ def load_size_dict_for(type_id):
     panties' list doesn't). Cached per type; an unknown type or a failed read -> {} (the caller skips)."""
     if type_id not in _type_size_dict_cache:
         cat = TYPE_CATEGORY.get(type_id)
-        if not cat:
+        if not cat or _OFFLINE:
             return {}
         out, last = {}, 0
         try:
@@ -256,12 +330,16 @@ def load_size_dict_for(type_id):
         except Exception:
             return {}
         _type_size_dict_cache[type_id] = out
+        if out:
+            _save_dictionaries()
     return _type_size_dict_cache[type_id]
 
 
 def _load_color_dict():
     global _color_dict_cache
     if _color_dict_cache is None:
+        if _OFFLINE:
+            return {}
         resp = call("/v1/description-category/attribute/values", {
             "description_category_id": CATEGORY_ID,
             "type_id": TYPE_ID_PANTIES,
@@ -270,7 +348,49 @@ def _load_color_dict():
             "limit": 200,
         })
         _color_dict_cache = {v["value"]: v["id"] for v in resp.get("result", [])}
+        _save_dictionaries()
     return _color_dict_cache
+
+
+# --- fit sizes (task #439): petite and leg lengths ---------------------------------------------------------
+# M&S sells one size in several fits on the same colour page: "36 (UK 8REG)", "36 (UK 8SHT) - Short",
+# "34 (UK 6LNG) - Long", "20 (UK 20PET)", "M (UK MSHT)", " (UK MLNG)". Until task #439 only REG was read, so
+# about 600 products a night were skipped ("no size could be mapped"). A fit size is the SAME Russian size as
+# the regular one; the fit goes into the offer_id token ("36SHT", "MLNG": map_size_to_eu), the maker size 9533
+# (the label as written) and the product name (upload_to_ozon.FIT_NAME_RU), never into the Russian size.
+# REG is the regular size: no fit, exactly as before. XL = extra long, only after a NUMBER ("38 (UK 10XL)");
+# a letter + XL, "6XL (UK 6XL)" and "XL (UK XLNG)" are never read as a fit (skip rather than guess).
+FIT_CODES = ("PET", "SHT", "XSH", "MID", "LNG", "TAL", "XL")
+_UK_NUM_RE = re.compile(r"UK\s*(\d+)(REG|PET|SHT|XSH|MID|LNG|TAL|XL)?\b")
+_UK_LETTER_RE = re.compile(r"UK\s*(XXS|XXL|XS|S|M|L|XL|3XL|4XL|5XL)(REG|PET|SHT|XSH|MID|LNG|TAL)?\b")
+
+
+def split_fit(size_label):
+    """-> (regular size, fit code) of a fit label: ('8', 'SHT') for '36 (UK 8SHT) - Short', ('20', 'PET') for
+    '20 (UK 20PET)', ('M', 'LNG') for ' (UK MLNG)'. (None, None) for a label without a fit (REG included) and
+    for every label whose fit or size is not clear: a UK number outside the chart ('36 (UK 819) - 19 in',
+    ' (UK 36XL)'), text before the bracket that is neither the size's EU number, its UK number nor the letter
+    ('6XL (UK 6XL) - Extra Long', kids' '9-10 Yas (UK 9-10YLNG)'), an XL whose label neither starts with
+    the EU number nor is ' (UK 12XL) - Extra Long' ('6 (UK 6XL) - Extra Long' may be a 6XL). Pure, never raises."""
+    try:
+        label = size_label or ""
+        lead = label.split("(")[0].strip()
+        m = _UK_NUM_RE.search(label)
+        if m and m.group(2) in FIT_CODES:
+            uk, fit = m.group(1), m.group(2)
+            eu = UK_TO_EU_SIZE.get(uk)
+            if not eu or lead not in ("", eu, uk):
+                return None, None
+            if fit == "XL" and not (lead == eu or (not lead and "extra long" in label.lower())):
+                return None, None
+            return uk, fit
+        m = _UK_LETTER_RE.search(label)
+        if m and m.group(2) in FIT_CODES:
+            letter, fit = m.group(1), m.group(2)
+            return (letter, fit) if lead.upper() in ("", letter) else (None, None)
+    except Exception:
+        pass
+    return None, None
 
 
 def extract_uk_size(size_label):
@@ -280,22 +400,32 @@ def extract_uk_size(size_label):
     "XL (UK XLREG) - Regular") is a suffix on the size code itself, not a
     separate token -- stripped here rather than requiring a word boundary
     right after the digits, which would otherwise fail to match at all.
+    Task #439: a fit suffix split_fit() accepts is stripped the same way
+    ('36 (UK 8SHT)' -> '8', '20 (UK 20PET)' -> '20'); one it refuses -> None.
     Returns None if no numeric UK size found."""
     if not size_label:
         return None
-    import re
-    m = re.search(r"UK\s*(\d+)(?:REG)?\b", size_label)
-    return m.group(1) if m else None
+    m = _UK_NUM_RE.search(size_label)
+    if not m:
+        return None
+    if m.group(2) in FIT_CODES:
+        base, fit = split_fit(size_label)
+        return base if fit and base == m.group(1) else None
+    return m.group(1)
 
 
 def extract_letter_size(size_label):
     """'S (UK S)' -> 'S', 'S (UK SREG)' -> 'S'. Same "REG" fit-qualifier
-    suffix as extract_uk_size -- see that function's docstring."""
+    suffix as extract_uk_size -- see that function's docstring. Task #439: 'M (UK MSHT)' / ' (UK MLNG)' -> 'M'."""
     if not size_label:
         return None
-    import re
-    m = re.search(r"UK\s*(XXS|XXL|XS|S|M|L|XL|3XL|4XL|5XL)(?:REG)?\b", size_label)
-    return m.group(1) if m else None
+    m = _UK_LETTER_RE.search(size_label)
+    if not m:
+        return None
+    if m.group(2) in FIT_CODES:
+        base, fit = split_fit(size_label)
+        return base if fit and base == m.group(1) else None
+    return m.group(1)
 
 
 def extract_eu_size(size_label):
@@ -393,6 +523,13 @@ def map_size_to_eu(size_label):
          nonetheless has a real numeric UK equivalent in the parentheses,
          unlike case 1's letter-to-letter labels.
     Matches the business's confirmed size chart (2026-08-26) for cases 3/4."""
+    # Task #439: a fit size (petite, short / long leg ...) gets the regular size's token + the fit code, so it
+    # never shares an offer_id with the regular size: '36 (UK 8SHT)' -> '36SHT', '20 (UK 20PET)' -> '48PET'
+    # (never the label's leading number: on petite labels that is the UK number), ' (UK MLNG)' -> 'MLNG'.
+    base, fit = split_fit(size_label)
+    if fit:
+        return (UK_TO_EU_SIZE[base] if base.isdigit() else base) + fit, None
+
     if is_letter_only_size_label(size_label):
         return extract_letter_size(size_label), None
 

@@ -57,6 +57,18 @@ def _no_real_product_db(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_ozon_dictionary_cache(monkeypatch, tmp_path):
+    """Task #439: ozon_mapping saves the dictionaries a job loads to ozon_dictionaries.json and product_mapping
+    reads them from there; a test must never write or read the live folder's file (a test that needs
+    dictionaries sets the in-process caches or writes its own file)."""
+    try:
+        import ozon_mapping
+    except Exception:
+        return
+    monkeypatch.setattr(ozon_mapping, "DICT_CACHE_FILE", str(tmp_path / "ozon_dictionaries.json"))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_product_details_files(monkeypatch, tmp_path):
     """Task #438: product_details_reader writes its history, state and run lock, and reads the owner's rules and
     the saved H&M listing pages; a test must never touch the live folder's files, and never waits between

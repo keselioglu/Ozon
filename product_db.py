@@ -21,9 +21,11 @@ Status, exactly one of STATUSES, from compute_status(row, now), first match:
   gone           no longer on the site (gone_at set)
   not_supported  a department / category the job can't list yet (the list's `supported` is false)
   needs_details  details never read, or older than DETAILS_MAX_AGE_DAYS (14)
-  needs_mapping  category_map_status or size_map_status is not "ok"
-  ready
-Nothing reads details yet, so today every supported product not on Ozon is needs_details.
+  needs_mapping  details read, but the category or the colour is not mapped, no in-stock size maps, or the
+                 price is outside the owner's rules (status_reason names the parts)
+  ready          category ok, colour ok, at least one in-stock size mapped (size "partial" counts), price ok
+The map columns (task #439) are worked out by product_mapping.py with the build's own functions: after every
+detail read, at the end of every sync and by --remap.
 
 Sync (sync_from_site_products): upsert every entry, first_seen kept, last_seen = the list's built_at (when the
 sites were read, so importing the same list twice changes nothing). A product missing from a COMPLETE brand read
@@ -34,6 +36,8 @@ again loses gone_at.
     python product_db.py              import site_products.json
     python product_db.py --dry-run    the same, nothing written
     python product_db.py --summary    last sync and the counts per brand and status (no write)
+    python product_db.py --remap      map status of every product with stored details (no site / Ozon request)
+    python product_db.py --worklist   unmapped sizes / categories / colours grouped, most products first
 Last line of an import: "Product database: M&S N products (+a new, -b gone), H&M M products (+c, -d); saved
 product_db.sqlite".
 
@@ -54,6 +58,11 @@ DB_PATH = None                 # an absolute path here wins over the repo folder
 LIST_FILE = "site_products.json"
 BRANDS = ("M&S", "H&M")
 STATUSES = ("on_ozon", "ready", "needs_details", "needs_mapping", "not_supported", "gone")
+# task #439: the map statuses product_mapping.py writes (None = not worked out yet)
+CATEGORY_MAP = ("ok", "check", "not_supported")
+SIZE_MAP = ("ok", "partial", "check")      # partial = some in-stock sizes map: the product can still be added
+COLOUR_MAP = ("ok", "check")
+SIZE_READY = ("ok", "partial")
 DETAILS_MAX_AGE_DAYS = 14
 GONE_MAX_SHARE = 0.40          # a "complete" read that drops more of a brand than this marks nothing gone
 BUSY_TIMEOUT_MS = 30000
@@ -89,6 +98,17 @@ MIGRATIONS = [
             PRIMARY KEY (brand, product_key))""",
         "CREATE INDEX product_details_brand_result ON product_details (brand, result)",
     ]),
+    # task #439 (epic #435 phase 4): the map status per product (product_mapping.py). size_map_detail is JSON
+    # {mapped, unmapped, in_stock, stock_known, ru, ru_rules, note}; colour_map_detail the colour text that did
+    # not map; price_block '' or the owner's price rule the product fails; mapped_at the last change.
+    (3, [
+        "ALTER TABLE products ADD COLUMN colour_map_status TEXT",
+        "ALTER TABLE products ADD COLUMN category_map_detail TEXT",
+        "ALTER TABLE products ADD COLUMN size_map_detail TEXT",
+        "ALTER TABLE products ADD COLUMN colour_map_detail TEXT",
+        "ALTER TABLE products ADD COLUMN price_block TEXT",
+        "ALTER TABLE products ADD COLUMN mapped_at TEXT",
+    ]),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
@@ -97,7 +117,8 @@ ENTRY_COLS = ("code", "sku", "url", "name", "department", "category", "label", "
               "ozon_type_id", "supported", "on_ozon", "price_try", "sizes", "offers_in_stock", "source")
 ALL_COLS = ("brand", "product_key") + ENTRY_COLS + (
     "first_seen", "last_seen", "gone_at", "status", "status_reason", "details_read_at", "category_map_status",
-    "size_map_status", "updated_at")
+    "size_map_status", "updated_at",
+    "colour_map_status", "category_map_detail", "size_map_detail", "colour_map_detail", "price_block", "mapped_at")
 ORDERS = {"last_seen": "last_seen DESC, brand, product_key", "first_seen": "first_seen DESC, brand, product_key",
           "code": "brand, code, product_key", "name": "name, brand, product_key",
           "updated_at": "updated_at DESC, brand, product_key"}
@@ -226,9 +247,51 @@ def entry_record(entry):
         return None
 
 
+def mapping_gaps(row):
+    """What keeps a row with fresh details from being ready, as short texts; [] = ready. Task #439: the
+    category and the colour must be "ok", the size "ok" or "partial" (a product with some in-stock sizes mapped
+    is added with those sizes), and the price inside the owner's rules (price_block, stored by the remap).
+    Pure, never raises."""
+    try:
+        cat, size, colour = (_get(row, c) for c in ("category_map_status", "size_map_status", "colour_map_status"))
+        if cat is None and size is None and colour is None:
+            return ["mapping not worked out yet"]
+        gaps = []
+        if cat != "ok":
+            detail = _text(_get(row, "category_map_detail"))
+            gaps.append(("category not supported" if cat == "not_supported" else "category to confirm")
+                        + (f" ({detail})" if detail else ""))
+        if colour != "ok":
+            detail = _text(_get(row, "colour_map_detail"))
+            gaps.append(f'colour: "{detail}" not mapped' if detail else "colour not mapped")
+        if size not in SIZE_READY:
+            gaps.append(_size_gap(_get(row, "size_map_detail")))
+        block = _text(_get(row, "price_block"))
+        if block:
+            gaps.append(f"price: {block}")
+        return gaps
+    except Exception as e:
+        return [f"mapping not readable ({type(e).__name__})"]
+
+
+def _size_gap(detail):
+    try:
+        d = json.loads(detail) if isinstance(detail, str) and detail else {}
+        unmapped = [str(x) for x in d.get("unmapped") or []]
+        if unmapped:
+            more = f" +{len(unmapped) - 3} more" if len(unmapped) > 3 else ""
+            return (f"size: none of {len(unmapped)} in-stock size(s) mapped "
+                    f"({', '.join(unmapped[:3])}{more})")
+        if d.get("note"):
+            return f"size: {d['note']}"
+    except Exception:
+        pass
+    return "size not mapped"
+
+
 def compute_status(row, now=None):
     """(status, reason) of a row (dict or sqlite3.Row). Pure, never raises; the first rule that applies:
-    on_ozon, gone, not_supported, needs_details, needs_mapping, ready. Later tasks extend it."""
+    on_ozon, gone, not_supported, needs_details, needs_mapping (mapping_gaps names what is missing), ready."""
     try:
         if _get(row, "on_ozon"):
             return "on_ozon", "an offer of this code is on Ozon (live or archived)"
@@ -243,10 +306,9 @@ def compute_status(row, now=None):
             return "needs_details", "details not read yet"
         if (parse_time(now) or datetime.now()) - read_at > timedelta(days=DETAILS_MAX_AGE_DAYS):
             return "needs_details", f"details older than {DETAILS_MAX_AGE_DAYS} days"
-        waiting = [n for n, c in (("category", "category_map_status"), ("size", "size_map_status"))
-                   if _get(row, c) != "ok"]
-        if waiting:
-            return "needs_mapping", " and ".join(waiting) + " not mapped"
+        gaps = mapping_gaps(row)
+        if gaps:
+            return "needs_mapping", "; ".join(gaps)
         return "ready", ""
     except Exception as e:
         return "needs_details", f"status not worked out ({type(e).__name__})"
@@ -365,9 +427,25 @@ def sync_from_site_products(doc, now=None, path=None, brands=None, mark_seen=Tru
     result = {brands: {brand: {rows, on_site, new, gone, reopened, changed, complete, by_status}}, notes,
     source_built_at, saved, dry_run}."""
     try:
-        return _sync(doc, now, path or db_path(), brands, mark_seen, dry_run)
+        result, err = _sync(doc, now, path or db_path(), brands, mark_seen, dry_run)
     except Exception as e:
         return _empty_result(dry_run), f"{type(e).__name__}: {e}"
+    if not err and not dry_run:
+        # task #439: names, prices and the owner's price rules may have changed -> the map status again
+        mapped, map_err = remap(path, brands=list(result["brands"]) or None, now=now)
+        result["mapping"] = {"error": map_err} if map_err else mapped
+    return result, err
+
+
+def remap(path=None, brands=None, now=None, dry_run=False):
+    """Task #439: the map status (category / size / colour, price rule) and the status of every product with
+    stored details, by product_mapping.remap (no site or Ozon request). -> (result, error); never raises."""
+    try:
+        import product_mapping
+        return product_mapping.remap(path, brands=brands, now=now, dry_run=dry_run)
+    except Exception as e:
+        return {"brands": {}, "dictionaries": True, "saved": False, "dry_run": bool(dry_run), "changed": 0}, \
+            f"{type(e).__name__}: {e}"
 
 
 def _sync(doc, now, path, brands, mark_seen, dry_run):
@@ -541,7 +619,7 @@ def meta(path=None):
     def fn(conn):
         out = {}
         for key, value in conn.execute("SELECT key, value FROM meta"):
-            if key in ("last_sync_result", "counts"):
+            if key in ("last_sync_result", "counts", "mapping"):
                 try:
                     value = json.loads(value)
                 except Exception:
@@ -631,7 +709,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Product database: every M&S and H&M product of the local "
                                              "product list with a status (task #436).")
     ap.add_argument("--summary", action="store_true", help="print the counts per brand and status (no write)")
-    ap.add_argument("--dry-run", action="store_true", help="work out the import, write nothing")
+    ap.add_argument("--dry-run", action="store_true", help="work out the import (or the remap), write nothing")
+    ap.add_argument("--remap", action="store_true",
+                    help="map status of every product with stored details (task #439; no site / Ozon request)")
+    ap.add_argument("--worklist", action="store_true",
+                    help="print the unmapped sizes / categories / colours grouped by pattern (no write)")
     ap.add_argument("--repo", default=HERE, help="the folder with site_products.json")
     ap.add_argument("--db", metavar="PATH", help="the database file (default: product_db.sqlite in the repo)")
     a = ap.parse_args(argv)
@@ -640,6 +722,23 @@ def main(argv=None):
         for line in summary_lines(path):
             print(line)
         return 0 if os.path.isfile(path) else 1
+    if a.worklist or a.remap:
+        import product_mapping
+        if a.worklist:
+            for line in product_mapping.worklist_lines(product_mapping.mapping_worklist(path)):
+                print(line)
+            return 0 if os.path.isfile(path) else 1
+        result, err = remap(path, now=datetime.now(), dry_run=a.dry_run)
+        if err:
+            print(f"Product mapping not updated: {err}")
+            return 1
+        for brand in BRANDS:
+            s = result["brands"].get(brand)
+            if s:
+                print(f"{brand}: {s['with_details']:,} products with stored details, {s['changed']:,} changed; "
+                      + ", ".join(f"{k} {v:,}" for k, v in sorted(s["by_status"].items())))
+        print(product_mapping.remap_line(result))
+        return 0 if result.get("dictionaries", True) else 1
     doc = load_list(a.repo)
     if doc is None:
         print(f"Product database not updated: {LIST_FILE} missing or unreadable")
@@ -659,6 +758,12 @@ def main(argv=None):
               + ", ".join(f"{k} {v:,}" for k, v in sorted(s["by_status"].items())))
     for note in result["notes"]:
         print(note)
+    mapping = result.get("mapping")
+    if isinstance(mapping, dict) and (mapping.get("brands") or not mapping.get("dictionaries", True)
+                                      or mapping.get("error")):
+        import product_mapping
+        print(f"Product mapping not updated: {mapping['error']}" if mapping.get("error")
+              else product_mapping.remap_line(mapping))
     print(summary_line(result))
     return 0
 

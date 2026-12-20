@@ -95,7 +95,7 @@ from crawler import extract_product
 from ozon_client import call
 from ozon_offers import is_created
 from ozon_mapping import (extract_article_code_from_offer_id, extract_eu_size, extract_letter_size,
-                          map_sock_size_to_offer_id_token)
+                          map_size_to_eu, map_sock_size_to_offer_id_token, split_fit)
 from category_priority import fetch_live_ms_identifiers
 from stock_urgency import STOCK_CAP, cap_stock_map, level_counts, levels_line, max_stock
 from warehouse_routing import build_routed_stock_updates
@@ -536,20 +536,33 @@ def build_stock_updates_for_url(url, offer_ids_for_url):
     sock_tokens = {}
     # Same keys -> the page's size label; reporting only (examples, task #226).
     label_by_size_token, label_by_sock_token = {}, {}
+    # Task #439: M&S lists one size in several fits on a page ("36 (UK 8REG)", "36 (UK 8SHT)", "36 (UK 8LNG)";
+    # 706 colour pages on 2026-12-20). A fit row belongs to its own offer ("-36SHT", the token the build makes),
+    # so it is keyed by that token, and it gives the plain "36" / letter key only when no regular row of the
+    # page does (a page that lists fit sizes only: as before). Before, the last row won, so a regular "-36"
+    # offer could get the short or long row's stock.
+    plain_from_regular = set()
     for v in variant_rows:
         label = (v.get("size_label") or "").strip()
         stock = v.get("stock_count")
         stock = stock if stock is not None else 0
 
+        fit = split_fit(label)[1]
+        if fit:
+            fit_token = map_size_to_eu(label)[0]
+            if fit_token:
+                fresh_by_size_token[fit_token.upper()] = stock
+                label_by_size_token[fit_token.upper()] = label
         eu_size = extract_eu_size(label)
         letter_size = extract_letter_size(label)
 
-        if eu_size:
-            fresh_by_size_token[eu_size] = stock
-            label_by_size_token[eu_size] = label
-        if letter_size:
-            fresh_by_size_token[letter_size] = stock
-            label_by_size_token[letter_size] = label
+        for plain in (eu_size, letter_size):
+            if not plain or (fit and plain in plain_from_regular):
+                continue
+            fresh_by_size_token[plain] = stock
+            label_by_size_token[plain] = label
+            if not fit:
+                plain_from_regular.add(plain)
         sock_token, _w = map_sock_size_to_offer_id_token(label)
         if sock_token and "-" in sock_token:
             sock_tokens["-" + sock_token.upper()] = stock

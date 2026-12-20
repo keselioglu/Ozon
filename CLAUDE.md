@@ -849,21 +849,66 @@ pick ready products. **This phase builds the database only: no job reads from it
 - **Columns**: brand, product_key, code, sku, url, name, department, category, label, ozon_type, ozon_category_id
   (from `ozon_mapping.TYPE_CATEGORY` by type id; empty when it is not a type the job builds, never guessed),
   ozon_type_id, supported, on_ozon, price_try, sizes, offers_in_stock, source, first_seen, last_seen, gone_at,
-  status, status_reason, details_read_at / category_map_status / size_map_status (empty until later tasks fill
-  them), updated_at (changes only when the row changed). Table `meta`: `last_sync_at`, `source_built_at`,
+  status, status_reason, details_read_at, category_map_status / size_map_status and (schema 3, task #439)
+  colour_map_status, category_map_detail, size_map_detail, colour_map_detail, price_block, mapped_at (see "Map
+  status"), updated_at (changes only when the row changed). Table `meta`: `last_sync_at`, `source_built_at`,
   `last_sync_result` (JSON per brand: rows, on_site, new, gone, reopened, changed, complete, by_status, plus notes),
   `counts` (JSON brand x status).
 - **Schema versions**: table `schema_version` and `product_db.MIGRATIONS` = `[(1, [sql...]), (2, [...])]`
-  (2 = task #438's `product_details` table); `migrate()` applies
-  every migration above the stored version in one transaction. A later task appends `(3, [...])`. A database with
+  (2 = task #438's `product_details` table, 3 = task #439's map columns); `migrate()` applies
+  every migration above the stored version in one transaction. A later task appends `(4, [...])`. A database with
   a higher version than the code knows is refused and left alone.
 - **Status**, exactly one of `STATUSES`, from the pure `compute_status(row, now)`, first match:
   `on_ozon` (the list's on_ozon flag: an offer of this code is live or archived on Ozon; it wins even when the
   product left the site), `gone` (gone_at set), `not_supported` (not `supported` in site_categories terms: Kids,
   Shoes, Accessories, Home, Beauty, ...; reason "<department> product" / "not a category the job adds"),
-  `needs_details` (details never read or older than `DETAILS_MAX_AGE_DAYS` 14), `needs_mapping` (category or
-  size map status not "ok"), `ready`. Nothing reads details yet, so every supported product not on Ozon is
-  needs_details; ready / needs_mapping are defined but not reached.
+  `needs_details` (details never read or older than `DETAILS_MAX_AGE_DAYS` 14), `needs_mapping`, `ready`.
+  **ready** (task #439, `mapping_gaps(row)`) = details fresh, category "ok", colour "ok", size "ok" or
+  "partial" (at least one in-stock size maps: the product is added with those sizes), and `price_block` empty
+  (the owner's min / max sale price, `product_rules.price_block`, stored by the remap so compute_status stays
+  pure). Otherwise needs_mapping, and status_reason names each part: "category to confirm (...)", 'colour: "X"
+  not mapped', "size: none of 5 in-stock size(s) mapped (30 (UK 3029), ...)", "size: no size in stock", "price:
+  sale price above max", or "mapping not worked out yet".
+- **Map status** (task #439, epic #435 phase 4, `product_mapping.py`; no site or Ozon request). For every product
+  with stored details, worked out with the build's OWN functions so the database and the build can't drift (a
+  test builds a product both ways):
+  - `category_map_status` ok / check / not_supported: M&S `ozon_mapping.resolve_category_and_type(name,
+    is_multi_pack)`, H&M `hm_catalog.classify(title)`; no type in a department the job adds = check; Kids, Shoes,
+    Accessories, ... = not_supported.
+  - `size_map_status` ok (every in-stock size maps) / partial (some) / check (none, or no size in stock): M&S
+    `upload_to_ozon.map_row_size` on the stored crawler rows (`raw_json`), H&M `hm_catalog.ru_size` as
+    `summarize_hit` calls it (an H&M product without saved listing stock is judged over all its sizes).
+    `size_map_detail` (JSON) = `{mapped, unmapped, in_stock, stock_known, ru {label: the Russian size the build
+    gives today}, ru_rules {label: the size by the approved rules, through ru_size_rules.new_item_sizes},
+    note}`; `ru` becomes the rules' size once `ru_size_rules.NEW_PRODUCTS_LIVE` is True.
+  - `colour_map_status` ok / check (`map_color_to_ozon` / `hm_color`), `colour_map_detail` = the colour text.
+  - **When**: after every detail read (`product_details_reader.store_ok` -> `mapping_of`), at the end of every
+    sync (`sync_from_site_products`, result key `mapping`), and `python product_db.py --remap [--dry-run]` (one
+    transaction, a second run changes no row; meta `mapping` = the last remap). Last line `Product mapping: M&S
+    ready a, needs_mapping b; H&M ready c, needs_mapping d; saved product_db.sqlite`.
+  - **Dictionaries offline**: `ozon_mapping` saves the size / colour / per-type size dictionaries a job loads to
+    gitignored `ozon_dictionaries.json` (`use_cached_dictionaries()`, `offline_dictionaries()`: no loader calls
+    Ozon inside it). Without the file nothing is mapped: `Mapping not worked out: Ozon dictionaries not cached
+    yet ...` (exit 1), products read meanwhile say "mapping not worked out yet". `python product_mapping.py
+    --cache-dictionaries` reads them once (read-only); the 00:10 job writes them too. A bra is "check" ("Ozon's
+    bra size list not cached yet") until the Bra list is on file.
+  - **Worklist** `product_mapping.mapping_worklist(db)` (pure, [] on any problem; `worklist_cells(row)` = the
+    Treeview cells Brand | Kind | Group | Products | Labels | Examples) and `python product_db.py --worklist`:
+    unmapped size labels grouped by pattern (`size_group`: petite, leg length, men's waist+leg, length in
+    inches, age sizes, bra cups, XXXL letters, shoe sizes, one size, other with the raw labels), unmapped
+    colours and categories, per brand, most products first, each with its top labels and 3 examples.
+    `mapping_progress(db)` = per brand with_details / category_ok / size_ok (ok + partial) / colour_ok / ready.
+  - **Not added yet, owner 2026-12-20 "All four"**: men's waist+leg trousers ("30 (UK 3029)"), kids, shoes and
+    accessories are approved as the next things to add (follow-up tasks of epic #435). Here they stay check /
+    not_supported and show in the worklist with their counts and the note "approved by the owner 2026-12-20 -
+    to be added next".
+  - **Product DB tab** (task #437) was not on main when this was built: its Category map / Size map columns and
+    "category mapped" / "sizes mapped" / "ready to push" bars read these columns, so they carry real numbers as
+    soon as it lands; the "Mapping worklist" view, a Colour map column and counting size "partial" as mapped
+    (its `MAP_OK` is "ok" only) still have to be wired to `mapping_worklist` / `worklist_cells` /
+    `mapping_progress`.
+  - 2026-12-20: the live folder had no product_db.sqlite yet, so there is no before / after count of ready M&S
+    products from the database; the products.csv numbers are under "Size handling".
 - **Sync** `sync_from_site_products(doc, now, path=None, brands=None, mark_seen=True, dry_run=False)` ->
   `(result, error)`, one transaction, idempotent:
   - every entry is upserted; first_seen is kept; last_seen and gone_at use the list's `built_at` (when the sites
@@ -891,7 +936,7 @@ pick ready products. **This phase builds the database only: no job reads from it
 - **Known limits**: 5 M&S T-codes have colour pages classified differently (supported vs not), so one T-code can
   show two statuses; H&M `supported` includes men's and sport-page products the job only builds from its two
   view-all pages.
-- Check `product-db`. Tests: `tests/test_product_db.py`.
+- Check `product-db`. Tests: `tests/test_product_db.py`, `tests/test_product_mapping.py`.
 
 ## Product details reader (`product_details_reader.py`, task #438)
 
@@ -913,7 +958,8 @@ reader never calls Ozon** (on_ozon comes from the database).
   `facts_json`, `composition_json`, `care_json`, `attributes_json`, `raw_json`, `stock_source`. A failed read
   changes only result / attempts / last_attempt_at / last_error. Each product is committed right after its
   read, so a restart just continues. A good read sets `products.details_read_at` and the status through
-  `product_db.compute_status` (needs_mapping until phase 4); a 404 sets `gone_at` (status gone; a later list that
+  `product_db.compute_status`, with the product's map status worked out in the same commit (task #439,
+  `mapping_of` -> `product_mapping.map_changes`: ready or needs_mapping with a reason); a 404 sets `gone_at` (status gone; a later list that
   still shows the product re-opens it).
 - **M&S**: `crawler.extract_product(url)`. Identity (task #342): the page's article code must be the product's
   T-code (a product without a T-code: the page SKU); no identifier -> one re-read after 3 s (at most 100 a run)
@@ -1488,6 +1534,13 @@ What the Ozon checks cover:
   and first 5 keys named). Prints one line per brand ("M&S: 9,645 products - on_ozon a, ready b, ..."), the last
   sync, the last sync's notes, `PROBLEM:` lines, then `Product database OK` or `Product database: N problem(s)`.
   It fails until the database is first built (`python product_db.py`, or the next 00:10 job).
+  Task #439 (`mapping_check`): also fails when a product with fresh details (read in the last 14 days,
+  supported, not on Ozon, not gone) has no category / size / colour map status after a remap has run, a map
+  status is outside its allowed set (first 5 keys named), or the mapping worklist can't be built. Notes, not
+  failures: a database from before the map columns, no product with details yet, products waiting for their
+  first mapping because Ozon's dictionaries were never cached. Prints `map status: N of M product(s) with fresh
+  details mapped - category ok a, sizes ok b (partial c), colour ok d, ready e` and `mapping worklist: G
+  group(s): ...`.
 - `job-product-details` / `product-details` (task #438, not pre_merge: live data). `job-product-details`: the
   scheduled task `OzonSales_ProductDetails` ran in the last 26 h with result 0. `product-details`:
   `health_product_details_check.py` (stdlib + product_db + the reader's queue rules, read-only, no site or Ozon
@@ -2782,6 +2835,38 @@ duplicate check.
   shoe-size *ranges* ("35.5-38"), so the RU size attribute resolves to
   "universal" (dictionary id `35646`) rather than picking an arbitrary number
   from the range. `is_socks(name)` tells callers which path to use.
+- **Fit sizes: petite and leg lengths** (task #439). M&S sells one size in several fits on the same colour page
+  ("36 (UK 8REG)", "36 (UK 8SHT) - Short", "34 (UK 6LNG) - Long", "20 (UK 20PET)", "M (UK MSHT)", " (UK MLNG)";
+  706 colour pages on 2026-12-20). Only REG was read before, so about 600 M&S products a night were skipped ("no
+  size could be mapped").
+  - `ozon_mapping.split_fit(label)` -> (regular size, fit code); `FIT_CODES` = PET (petite), SHT, XSH (extra
+    short), MID, LNG, TAL (tall), XL (extra long). REG is the regular size: no fit, exactly as before.
+  - A fit size gets the **same Russian size** as its regular size (`extract_uk_size` / `extract_letter_size`
+    strip the fit, so `map_size_to_ozon` is unchanged), its **own offer_id token** = the regular EU token + the
+    fit (`map_size_to_eu`: "36SHT", "48PET", "MLNG"; never the label's leading number, which on petite labels is
+    the UK number), the **maker size 9533** = the label as written (as always), and the **fit word in the name**
+    of that offer only (`upload_to_ozon.FIT_NAME_RU`, `name_with_fit`: "..., укороченная длина"; one dict to
+    change the wording). Never in the Russian size. So regular / short / long of one article and colour differ in
+    offer_id and 9533 (`variant_key`) and don't clash.
+  - **Skip rather than guess**: a UK number outside the chart ("36 (UK 819) - 19 in", " (UK 36XL)"), text before
+    the bracket that is not the size's EU number, UK number or letter, a letter + XL, "6XL (UK 6XL)", "XL (UK
+    XLNG)", XXXL forms, "STD", kids' "9-10 Yaş (UK 9-10YLNG)" and men's waist+leg "30 (UK 3029)" map to nothing.
+  - **No mapped label changed**: `tests/fixtures/ms_size_labels_before_439.json` holds the 775 real labels of
+    products.csv (2026-12-20) with their results before the task; a test checks every label mapped then maps the
+    same now (133 labels) and that the 167 newly mapped ones are all fit sizes. products.csv, pages with stock:
+    mappable in-stock offers 22,732 -> 25,501 of 32,125; pages with every in-stock size mapped 4,555 -> 5,070;
+    pages with none mapped 643 -> 550 (inch lengths, kids' ages, men's waist+leg, XXXL remain).
+  - **Stock matching** (`refresh_live_stock.build_stock_updates_for_url`): a fit row is matched by its own token
+    ("-36SHT"); it fills the plain "36" / letter key only when the page has no regular row for it. Before, the
+    last row of a number won, so a regular "-36" offer could get the short or long row's stock: the first 01:00
+    run after the merge can change the stock of some regular offers on those pages. `update_stocks` and the other
+    `map_size_to_eu` callers follow by themselves.
+  - **Russian size rules** (`ru_size_rules`): `size_key` reads a fit size as its regular size ("36 (UK 8SHT)" ->
+    'UK 8', token "36SHT" too; `fit_base`, `fit_of`), and `new_item_sizes` compares sizes within one fit only
+    (regular + short share a Russian size on purpose, so the product is not held).
+  - Known quirk left alone (the regression rule): kids' range labels such as "12-18 Ay (UK 12-18)" still read as
+    UK 12; kids are kept out by their department, not by the size mapper. H&M shows no fit labels: `hm_catalog`
+    is unchanged. Tests: `tests/test_product_mapping.py`.
 - Size labels with a trailing "REG" fit qualifier (e.g. `"42 (UK 14REG)"`) —
   `extract_uk_size()`/`extract_letter_size()` strip it; a plain regex without
   this silently failed to parse 158 real articles.

@@ -62,8 +62,12 @@ def _row(name, size, color="BLACK", **kw):
 
 CASES = [
     (_row("Midi Elbise", "42 (UK 14REG)"), True),
-    (_row("Geniş Paça Pantolon", "34 (UK 6LNG) - Long"), False),
-    (_row("Geniş Paça Pantolon", " (UK 20SHT)"), False),
+    # task #439: leg lengths and petite map (the regular size's Russian size, their own offer_id token)
+    (_row("Geniş Paça Pantolon", "34 (UK 6LNG) - Long"), True),
+    (_row("Geniş Paça Pantolon", " (UK 20SHT)"), True),
+    # a length in inches / a men's waist+leg size stays unmapped
+    (_row("Geniş Paça Pantolon", "36 (UK 819) - 19 in"), False),
+    (_row("Chino Pantolon", "30 (UK 3029)"), False),
     (_row("Pamuklu T-Shirt", "M (UK M)"), True),
     (_row("Flexifit Full Cup T-Shirt Sütyeni", "75 (UK 34B)"), True),
     (_row("Flexifit Full Cup T-Shirt Sütyeni", "75 (UK 34E)"), False),
@@ -100,9 +104,9 @@ def test_ms_candidates_skips_unmappable_products_and_keeps_reading(monkeypatch, 
     import crawler
     reads = []
     pages = {
-        "a": [_row("Geniş Paça Pantolon", f" (UK {n}SHT)", ms_article_code="Ta") for n in (8, 10, 12)],
+        "a": [_row("Geniş Paça Pantolon", f" (UK {n}29) - 29 in", ms_article_code="Ta") for n in (8, 10, 12)],
         "b": [_row("Geniş Paça Pantolon", f"{n} (UK {u})", ms_article_code="Tb") for n, u in ((36, 8), (38, 10))],
-        "c": [_row("Geniş Paça Pantolon", f"{n} (UK {u}LNG)", ms_article_code="Tc") for n, u in ((36, 8), (38, 10))],
+        "c": [_row("Geniş Paça Pantolon", f"{n} (UK {u}19) - 19 in", ms_article_code="Tc") for n, u in ((36, 8), (38, 10))],
         "d": [_row("Geniş Paça Pantolon", f"{n} (UK {u})", ms_article_code="Td") for n, u in ((36, 8), (38, 10))],
         "e": [_row("Geniş Paça Pantolon", "40 (UK 12)", ms_article_code="Te")],
     }
@@ -117,7 +121,7 @@ def test_ms_candidates_skips_unmappable_products_and_keeps_reading(monkeypatch, 
     cached = {("M&S", "Trousers"): [{"url": u, "name": "t"} for u in "abcde"]}
     remaining = {"total": 1, "rules": rules, "cached": cached}
     report = {"ms_found": {}}
-    # goal (1 + reserve 1) x 1.5 = 3 mappable offers: a (3 sizes, none mappable) and c (LNG) don't count
+    # goal (1 + reserve 1) x 1.5 = 3 mappable offers: a (3 sizes, none mappable) and c (inch lengths) don't count
     out = rnp.ms_candidates(["Trousers"], {("M&S", "Trousers"): 1}, remaining, report)
     assert reads == ["a", "b", "c", "d"]
     assert [p["url"] for p in out["Trousers"]] == ["b", "d"]

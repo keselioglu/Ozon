@@ -26,7 +26,7 @@ from ozon_mapping import (
     ATTR_BRAND, ATTR_COLOR, ATTR_GENDER, ATTR_SIZE, ATTR_TYPE, BRAND_MARKS_AND_SPENCER_ID,
     CATEGORY_ID_CLOTHING, extract_article_code_from_offer_id, hashtag_attribute, is_socks, log_mapping_decision,
     map_bra_size_to_ozon, map_color_to_ozon, map_size_to_eu, map_size_to_ozon, map_sock_size_to_offer_id_token,
-    map_sock_size_to_ozon, resolve_category_and_type, resolve_gender,
+    map_sock_size_to_ozon, resolve_category_and_type, resolve_gender, split_fit,
     TYPE_ID_BRA, TYPE_ID_PANTIES, TYPE_ID_PANTIES_SET, TYPE_ID_SOCKS,
 )
 from ozon_translations import BRAND_PREFIX, COLLECTION_ID, WARRANTY_ID, get_translation
@@ -146,6 +146,32 @@ def map_row_size(row):
         size_id, ru_size, size_warning = map_size_to_ozon(row.get("size_label"))
         eu_size, eu_size_warning = map_size_to_eu(row.get("size_label"))
     return size_id, ru_size, size_warning, eu_size, eu_size_warning
+
+
+# Task #439: the Russian word for a fit size (ozon_mapping.split_fit), added to the product name of that offer
+# only: a petite / short / long size has the regular size's Russian size, so the name is where the buyer reads
+# the fit. One place to change the wording. Never part of the Russian size (4295).
+FIT_NAME_RU = {
+    "PET": "для невысоких (петит)", "SHT": "укороченная длина", "XSH": "очень короткая длина",
+    "MID": "средняя длина", "LNG": "удлинённая длина", "XL": "экстра-длинная", "TAL": "для высоких",
+}
+
+
+def row_fit(row):
+    """Task #439: the fit code of a crawled M&S row ('SHT', 'PET', ...) or None for a regular size. Socks have
+    no fit (their sizes are ranges). Never raises."""
+    try:
+        if is_socks(row.get("name")):
+            return None
+        return split_fit(row.get("size_label"))[1]
+    except Exception:
+        return None
+
+
+def name_with_fit(name, fit):
+    """'<name>, <fit in Russian>' for a fit size, the name unchanged otherwise."""
+    word = FIT_NAME_RU.get(fit)
+    return f"{name}, {word}" if word else name
 
 
 def row_mappable(row):
@@ -287,7 +313,7 @@ def build_ozon_item(row, offer_id_suffix=""):
 
     item = {
         "offer_id": f"{sku}{offer_id_suffix}",
-        "name": BRAND_PREFIX + translation["name"],
+        "name": name_with_fit(BRAND_PREFIX + translation["name"], row_fit(row)),   # task #439: ", укороченная длина"
         "description_category_id": category_id,
         "type_id": type_id,
         "price": str(usd_price),

@@ -207,9 +207,13 @@ def test_compute_status_rules():
     assert cs(details_read_at="junk")[0] == "needs_details"
     assert cs(details_read_at="2026-12-05T11:00:00") == ("needs_details", "details older than 14 days")
     fresh = "2026-12-06T12:00:00"                                # exactly 14 days is still fresh
-    assert cs(details_read_at=fresh) == ("needs_mapping", "category and size not mapped")
+    # task #439: ready needs the category, the colour and a size (ok or partial) mapped
+    assert cs(details_read_at=fresh) == ("needs_mapping", "mapping not worked out yet")
     assert cs(details_read_at=fresh, category_map_status="ok")[0] == "needs_mapping"
-    assert cs(details_read_at=fresh, category_map_status="ok", size_map_status="ok") == ("ready", "")
+    assert cs(details_read_at=fresh, category_map_status="ok", size_map_status="ok")[0] == "needs_mapping"
+    mapped = dict(details_read_at=fresh, category_map_status="ok", size_map_status="ok", colour_map_status="ok")
+    assert cs(**mapped) == ("ready", "")
+    assert cs(**dict(mapped, size_map_status="partial")) == ("ready", "")
     for junk in (None, 5, "x", [], {}):
         assert pdb.compute_status(junk, "not a time")[0] in pdb.STATUSES
 
@@ -219,7 +223,7 @@ def test_stored_status_follows_later_columns_and_due_for_details_order():
     sync(doc(products))
     conn = pdb.connect()
     conn.execute("UPDATE products SET details_read_at='2026-12-19T10:00:00', category_map_status='ok', "
-                 "size_map_status='ok' WHERE product_key='1001'")
+                 "size_map_status='ok', colour_map_status='ok' WHERE product_key='1001'")
     conn.execute("UPDATE products SET details_read_at='2026-12-19T10:00:00' WHERE product_key='1002'")
     conn.execute("UPDATE products SET details_read_at='2026-11-01T10:00:00' WHERE product_key='1003'")
     conn.execute("UPDATE products SET first_seen='2026-12-01T00:00:00' WHERE product_key='1234568001'")

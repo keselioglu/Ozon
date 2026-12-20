@@ -147,3 +147,7 @@ size_guides/
 # Russian sizes (owner 2026-12-19): what `python ru_size_rules.py` found on the live listings (the rules
 # ru_size_rules.json and the decision record ru_size_approved.json are in git)
 ru_size_plan.json
+
+# task #439: local copy of Ozon size / colour dictionaries (ozon_mapping.py)
+ozon_dictionaries.json
+ozon_dictionaries.json.*.tmp

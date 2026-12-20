@@ -313,6 +313,20 @@ def _set_status(conn, row, now, **changes):
     return status
 
 
+def mapping_of(row, rec, now_s):
+    """Task #439: the map columns of the product just read (category / size / colour map status, price rule),
+    by product_mapping with the build's own functions; {} when Ozon's dictionaries are not cached yet or on any
+    problem (the next remap fills them). Only columns the products table has; no request; never raises."""
+    try:
+        import product_mapping
+        changes = product_mapping.map_changes(row, rec)
+        if changes:
+            changes["mapped_at"] = now_s
+        return {c: v for c, v in changes.items() if c in row}
+    except Exception:
+        return {}
+
+
 def store_ok(conn, row, data, now):
     """A good read: the details row is replaced, details_read_at set, the status recomputed. One commit."""
     now_s = _iso(now)
@@ -324,7 +338,7 @@ def store_ok(conn, row, data, now):
     try:
         conn.execute(f"INSERT OR REPLACE INTO product_details ({', '.join(DETAIL_COLS)}) "
                      f"VALUES ({', '.join('?' * len(DETAIL_COLS))})", [rec[c] for c in DETAIL_COLS])
-        status = _set_status(conn, row, now, details_read_at=now_s)
+        status = _set_status(conn, row, now, details_read_at=now_s, **mapping_of(row, rec, now_s))
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")

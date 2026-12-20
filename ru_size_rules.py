@@ -114,6 +114,13 @@ def size_key(brand, gender, maker, offer_id):
     if brand == "M&S":
         if KIDS_RE.search(mk):
             return None
+        # task #439: a fit size (petite, short / long leg ...) is its regular size: "36 (UK 8SHT)" -> 'UK 8',
+        # " (UK MLNG)" -> 'M'; without a maker size the offer id's token says it ("36SHT", "MLNG")
+        base = fit_base(mk, tail)
+        if base:
+            if base.isdigit():
+                return f"UK {int(base)}" if gender == "women" else None
+            return ALIAS.get(base, base)
         if gender == "women":
             m = re.search(r"(\d{1,2})\s*-\s*(\d{1,2})\s*\(UK", mk)
             if m:
@@ -148,6 +155,39 @@ def size_key(brand, gender, maker, offer_id):
     if m:
         return f"EUR {m.group(1)}/{m.group(2)}"
     return None
+
+
+FIT_TAIL_RE = re.compile(r"^(\d{2}|XXS|XS|S|M|L|XL|XXL|3XL|4XL|5XL)(PET|SHT|XSH|MID|LNG|TAL|XL)$")
+
+
+def fit_base(maker, tail=""):
+    """Task #439: the regular size of an M&S fit size -> a UK number ('8') or a letter ('M'), else None (not a
+    fit size). From the maker size ("36 (UK 8SHT)", ozon_mapping.split_fit), else, when there is none, from the
+    offer id's token ("36SHT" -> UK 8, "MLNG" -> 'M'). Pure, never raises."""
+    try:
+        import ozon_mapping as om
+        if maker:
+            return om.split_fit(maker)[0]
+        m = FIT_TAIL_RE.match(tail or "")
+        if not m or (m.group(2) == "XL" and not m.group(1).isdigit()):
+            return None
+        if m.group(1).isdigit():
+            return {eu: uk for uk, eu in om.UK_TO_EU_SIZE.items()}.get(m.group(1))
+        return m.group(1)
+    except Exception:
+        return None
+
+
+def fit_of(maker, offer_id=""):
+    """The fit code of an M&S listing ('SHT', 'PET', ...) or '' for a regular size. Pure, never raises."""
+    try:
+        import ozon_mapping as om
+        if maker:
+            return om.split_fit(maker)[1] or ""
+        m = FIT_TAIL_RE.match((offer_id or "").rsplit("-", 1)[-1].upper())
+        return m.group(2) if m and fit_base("", m.group(0)) else ""
+    except Exception:
+        return ""
 
 
 def family(size):
@@ -518,6 +558,10 @@ def new_item_sizes(items, table=None, size_ids=None):
         ckey = json.dumps(colour.get("values"), sort_keys=True, ensure_ascii=False)
         gender, label = _gender_of_item(item), sg.label_for_type(item.get("type_id"))
         maker = ((_item_attr(item, ATTR_MAKER_SIZE) or {}).get("values") or [{}])[0].get("value")
+        if brand == "M&S":
+            # task #439: a petite / short / long size shares its regular size's Russian size on purpose (they
+            # differ in the maker size 9533), so sizes are only compared within one fit
+            ckey += "|" + fit_of(maker, oid)
         rule = None
         if brand in ("M&S", "H&M") and gender and label and str(cur or "").isdigit():
             size = size_key(brand, gender, maker, oid)
