@@ -159,7 +159,7 @@ CUES = [
     ("neckline", "cowl", r"degaje"),
     ("neckline", "baseball_collar", r"kolej tarzi yaka"),
     ("closure", "buttons", r"onden dugme|dugme kapama|dugmeli kapama|\bonu (?:\w+ )*?dugmeli|tek sira dugme|"
-                           r"bir adet dugmeli|dugmeli ust"),
+                           r"bir adet dugmeli|dugmeli ust|omzu (?:\w+ )?dugmeli"),
     ("closure", "zip", r"fermuarli (?:kapanis|kapama|on)|yan fermuar|fermuar kapama"),
     ("closure", "snaps", r"citcit"),
     ("closure", "elastic", r"lastikli bel|esnek bel|beli lastikli"),

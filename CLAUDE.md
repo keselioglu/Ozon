@@ -1123,6 +1123,15 @@ possible", Haiku only for wording; no Ozon writes and no paid benchmark until th
   calls logged to `ai_usage.jsonl` as job "other"); `benchmark --results DIR`; `approve`; `observe`.
 - **Costs** (offline estimate 2026-12-20, 20 kit offers): 18 get one Haiku request (~1,500 input tokens),
   expected about $0.011 for the set, worst case $0.032; about $0.54 per 1,000 products (worst $1.59).
+- **Paid trial 2026-12-20** (owner OK, cap $0.10, spent $0.054 over 6 runs): Haiku 5.5 effort low with thinking on
+  spent all 1,200 output tokens thinking (every answer cut off), so `AnthropicCopyClient` sends
+  `thinking={"type": "disabled"}` (Haiku allows it at effort high or below) and stops on `stop_reason
+  "max_tokens"` instead of retrying. Final settings (prompt `copy-2`): $0.0117 for the 18 offers (35 calls with
+  retries), about $0.65 per 1,000. Titles passed the checks 16/18, descriptions 9/18 (length outside 300-480 is the
+  main miss; Haiku also writes "аксессуары в комплект не входят" for M&S "aksesuarlar hariç"). The claim check
+  checks that a detail exists, not where: offer 11 got "вырезы на спинке" (back cut-outs) from a neckline cut-out
+  and passed; spelling is not checked. Re-check a run for free with `--cap 0.0001` (a cache miss is then refused,
+  never paid).
 - Tests: `tests/test_seo_pipeline.py` (synthetic, always run), `tests/test_seo_pipeline_kit.py` (real kit files,
   skipped without `seo_kit/`).
 

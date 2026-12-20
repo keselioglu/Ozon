@@ -360,10 +360,29 @@ _BIGRAMS = [
 # Pairs read together even with one function word between them ("пояс на резинке").
 _GAP_BIGRAMS = [
     (("пояс", "резинке"), ("feature", "elastic")),
+    (("эластичный", "пояс"), ("feature", "elastic")),
+    (("поясной", "резинкой"), ("feature", "elastic")),
+    (("эластичная", "резинка"), ("feature", "elastic")),
+    (("искусственный", "мех"), ("fabric", "faux_fur")),   # bare "мех" stays real fur (never verified)
+    (("короткие", "разрезы"), ("decoration", "slit")),
+    (("короткими", "разрезами"), ("decoration", "slit")),
+    (("рукава", "короткие"), ("sleeve", "short")),
+    (("рукава", "длинные"), ("sleeve", "long")),
     (("брюки", "резинке"), ("feature", "elastic")),
 ]
 # Surface forms that look like a modifier but are another word ("длина" = length, not "длинный").
-SURFACE_FUNCTION = {"длина", "длины", "длину", "длиной", "длине", "носке"}  # "удобна в носке" = in wear
+SURFACE_FUNCTION = {"длина", "длины", "длину", "длиной", "длине", "носке",   # "удобна в носке" = in wear
+                    # "лётный" (flight) folds to "летн-" like "летний" (summer); the endings differ
+                    "летный", "летная", "летное", "летные", "летного", "летной", "летную", "летным", "летными",
+                    "летных"}
+# Word pairs that look like a claim but are not one ("время года" = season, not an age; "к коже" = to the skin).
+NEUTRAL_PAIRS = [("время", "года"), ("времени", "года"), ("к", "коже"), ("для", "кожи"), ("по", "коже"),
+                 ("швы", "принцессы"), ("швами", "принцессами"), ("шов", "принцесса")]   # princess seams
+# Copy only: types whose "пояс" is the waistband (not a belt); hosiery, whose "резинка" is the knitted top.
+WAISTBAND_TYPES_RU = {"брюки", "шорты", "юбка", "леггинсы", "джинсы", "пижама", "комплект", "костюм", "трусы",
+                      "бриджи", "джоггеры", "комбинезон"}
+# Copy only: a singular "вырез" is the neckline every top has; plural "вырезы" (cut-outs) stays a claim.
+NECKLINE_SINGULAR = {"вырез", "выреза", "вырезе", "вырезом"}
 # Fibre words in adjective form claim the garment is made of that fibre (main fibre needed even in copy).
 FIBRE_ADJECTIVES = ["хлопковый", "хлопковые", "шерстяной", "шерстяные", "кашемировый", "шелковый", "вискозный",
                     "льняной", "акриловые", "ангоровый", "верблюжий", "верблюжья", "пуховый"]
@@ -397,6 +416,7 @@ FUNCTION_STEMS = {ru_text.stem(w) for w in FUNCTION_WORDS}
 BIGRAM_STEMS = {(ru_text.stem(a), ru_text.stem(b)): cv for (a, b), cv in _BIGRAMS}
 GAP_BIGRAM_STEMS = {(ru_text.stem(a), ru_text.stem(b)): cv for (a, b), cv in _GAP_BIGRAMS}
 FIBRE_ADJECTIVE_STEMS = {ru_text.stem(w) for w in FIBRE_ADJECTIVES}
+NEUTRAL_PAIR_NORMS = {(ru_text.normalize(a), ru_text.normalize(b)) for a, b in NEUTRAL_PAIRS}
 AMBIGUOUS_STEMS = {ru_text.stem(w): v for w, v in AMBIGUOUS.items()}
 OTHER_PRODUCT_STEMS = {s for w in OTHER_PRODUCT_NOUNS for s in ru_text.stems(w)}
 

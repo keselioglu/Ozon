@@ -8,5 +8,5 @@ Entry point: python -m seo_pipeline --help
 """
 
 PIPELINE_VERSION = "seo-1.0"
-PROMPT_VERSION = "copy-1"
+PROMPT_VERSION = "copy-2"
 SUPPORTED_RULES_VERSION = "2.0"

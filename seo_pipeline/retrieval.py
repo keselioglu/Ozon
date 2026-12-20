@@ -81,7 +81,8 @@ LENGTH_SUPPORT = {
     "over_knee": {"over_knee"}, "below_knee": {"below_knee"},
 }
 DECOR_SUPPORT = {   # query value -> fact values (decoration / closure / feature / fabric) that support it
-    "sequins": {"sequins"}, "glitter": {"sequins"}, "sparkle": {"sparkle", "sequins"}, "rhinestones": set(),
+    # satin supports "блестящий": satin has a sheen
+    "sequins": {"sequins"}, "glitter": {"sequins"}, "sparkle": {"sparkle", "sequins", "satin"}, "rhinestones": set(),
     "embroidery": {"embroidery"}, "beads": {"beads"}, "fringe": set(), "ruffles": {"ruffles"},
     "flounce": {"ruffles"}, "hood": set(), "zip": {"zip"}, "buttons": {"buttons"}, "pockets": {"pockets"},
     "slit": {"slit"}, "straps": set(), "ties": {"ties", "drawstring"}, "belt": {"belt"}, "drape": {"drape"},
@@ -92,7 +93,7 @@ FEATURE_SUPPORT = {"seamless": {"seamless"}, "breathable": {"breathable"}, "stre
                    "soft": {"soft"}, "elastic": {"elastic"}}
 # "трикотаж" (jersey) covers any knitted fabric
 FABRIC_SUPPORT = {"jersey": {"jersey", "rib", "knit", "fine_knit"}, "knit": {"knit"}, "satin": {"satin"}, "plush": {"plush"},
-                  "lace": {"lace"}, "mesh": {"mesh"}, "rib": {"rib"}, "fur": set(), "jacquard": {"jacquard"},
+                  "lace": {"lace"}, "mesh": {"mesh"}, "rib": {"rib"}, "fur": set(), "faux_fur": {"faux_fur"}, "jacquard": {"jacquard"},
                   "velvet": set(), "velour": set(), "fleece": set(), "terry": set(), "leather": set(),
                   "corduroy": set(), "denim": set(), "flannel": set(), "tweed": set(), "chiffon": set(),
                   "tulle": set(), "muslin": set(), "suede": set(), "waffle": set(), "lurex": set(),
@@ -193,8 +194,8 @@ def _support(cat, value, facts, type_key):
         have = f.values("feature") | f.values("closure")
         return None if ok & have else f"feature '{value}' not verified"
     if cat == "pattern":
-        if value == "any":
-            return None if f.values("pattern") else "pattern not verified"
+        if value == "any":     # "рисунок" / "узор": any verified pattern, or embroidery ("вышитый узор")
+            return None if f.values("pattern") or "embroidery" in f.values("decoration") else "pattern not verified"
         ok = PATTERN_SUPPORT.get(value, set())
         return None if ok & f.values("pattern") else f"pattern '{value}' not verified"
     if cat == "motif":
@@ -288,6 +289,20 @@ def evaluate(query_tokens, facts, type_key, rules=None, mode="query"):
     # words that only look like modifiers
     for i, t in enumerate(toks):
         if t in lexicon.SURFACE_FUNCTION:
+            used[i] = True
+        if i + 1 < len(toks) and (t, toks[i + 1]) in lexicon.NEUTRAL_PAIR_NORMS:
+            used[i] = used[i + 1] = True
+        # copy: "пояс" of a garment with a verified elastic / drawstring waist is the waistband, not a belt
+        if mode == "copy" and ru_text.stem(t) == "пояс" and (
+                {"elastic", "drawstring"} & facts.values("closure")
+                or {"trousers", "shorts", "skirt"} & facts.values("components")
+                or ((rules.types.get(type_key, {}).get("type_ru") or "").lower() if rules else "")
+                in lexicon.WAISTBAND_TYPES_RU):
+            used[i] = True
+        if mode == "copy" and type_key in HOSIERY and ru_text.stem(t) == "резинк":
+            used[i] = True
+        if mode == "copy" and t in lexicon.NECKLINE_SINGULAR and \
+                not any(ru_text.stem(x).startswith("спин") for x in toks[i + 1:i + 4]):
             used[i] = True
         if mode == "copy" and t in ("комплекте",) and i > 0 and toks[i - 1] == "в":
             used[i] = True

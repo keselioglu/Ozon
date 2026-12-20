@@ -44,7 +44,7 @@ def generate_copy(offer, facts, type_key, search, ctx, approved_base):
     """-> dict(answer, checked, attempts, cached, simulated, problem)"""
     req = copygen.build_request(offer, facts, type_key, ctx.rules, search, approved_base)
     model = getattr(ctx.client, "model", "?")
-    key = S.cache_key(req, model, ctx.fingerprints)
+    key = S.cache_key(req, getattr(ctx.client, "cache_tag", model), ctx.fingerprints)
     offered = {o["id"] for o in req["payload"]["options"]}
     fact_ids = {f["id"] for f in req["payload"]["facts"]}
     hit = ctx.state.cache_get(key) if ctx.state else None
@@ -69,6 +69,9 @@ def generate_copy(offer, facts, type_key, search, ctx, approved_base):
         ctx.usage.add(offer["offer_id"], "copy" if attempts == 0 else "repair", used_model, usage, t.seconds,
                       retry=attempts, simulated=getattr(ctx.client, "simulated", False))
         attempts += 1
+        if getattr(ctx.client, "last_stop", None) == "max_tokens":
+            d, prob = None, f"answer cut off at the {req['max_tokens']}-token limit (no retry: it would be cut off again)"
+            break
         d, prob = copygen.parse(raw)
         if d is None:
             repair = (raw or "(empty)", f"Your answer was not valid ({prob}). Return only the JSON object.")

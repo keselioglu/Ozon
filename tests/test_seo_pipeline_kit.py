@@ -146,3 +146,12 @@ def test_benchmark_reads_baseline_for_scoring_only():
 def test_kit_files_not_modified_by_a_replay(kit, replay):
     rules = Rules.load()
     assert rules.fingerprint == kit[0].fingerprint
+
+
+def test_faux_fur_needs_its_adjective(kit):
+    """Case 08 has a removable faux-fur scarf: "искусственный мех" is verified, a bare "мех" (real fur) is not."""
+    rules = kit[0]
+    f = facts_of(kit, "08")
+    assert "faux_fur" in f.values("fabric")
+    assert not R.evaluate(ru_text.tokens("шарф из искусственного меха"), f, "T073", rules, mode="copy")[2]
+    assert any("fur" in r for r in R.evaluate(ru_text.tokens("куртка женская с мехом"), f, "T073", rules)[2])

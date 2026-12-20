@@ -33,16 +33,22 @@ SYSTEM = (
     "You write Russian copy for one clothing offer on the Ozon marketplace. Use only the facts given; each has an "
     "id. Never add a material, percentage, colour, size, length, fit, season, use, decoration or brand that is not "
     "in the facts. Return JSON only.\n"
-    "title: begin with the given type noun, then the given audience word, then the brand exactly as given (skip it "
-    "if none is given), then one to three distinctive verified details; use the words of the primary search phrase "
-    "naturally; for a pack give the count as given; no hashtags, offer IDs or other brands; at most 120 characters.\n"
+    "title: word order is fixed: the given type noun first, then the given audience word, then the brand exactly as "
+    "given (never left out when given, never first; skip only if none is given), then one to three distinctive "
+    "verified details; use the words of the primary search phrase naturally; for a pack give the count as given; "
+    "Russian words only (no Latin letters except the brand, no Turkish or transliterated words); no hashtags, offer "
+    "IDs or other brands; at most 120 characters.\n"
     "base_ru: if an approved base is given, return it unchanged; otherwise translate the supplier description into "
     "natural Russian, leaving out brand and collection names, sizes and measurements.\n"
     "paragraph: optional, two or three sentences adding verified facts that base_ru lacks (you may adapt one of the "
     "offered options); empty when nothing useful is left. placement: before or after for a paragraph, none without "
     "one. option_id: the option you adapted, else empty.\n"
-    "base_ru plus paragraph, joined by a blank line, must be 300 to 480 characters: Cyrillic only, no Latin "
-    "letters, no brand or collection names, no sizes or measurements, percentages exactly as in the facts.\n"
+    "base_ru plus paragraph, joined by a blank line, must be 300 to 480 characters (aim for 340-450; count them: "
+    "if short, add another verified fact; if long, drop a sentence): Cyrillic only, no Latin letters, no brand or "
+    "collection names, no sizes or measurements, percentages exactly as in the facts, the composition named once.\n"
+    "Never write about occasions, everyday or office wear, seasons, weather, softness, comfort promises, or what is "
+    "or is not included, unless a fact says so. If the fit fact is regular, never call the item loose. A wool, silk "
+    "or cashmere share under half is named only in the composition, never as 'wool fabric'.\n"
     "evidence: the fact ids you used."
 )
 
@@ -207,6 +213,8 @@ class FakeCopyClient:
 
     simulated = True
     model = "fake-copy-1"
+    cache_tag = "fake-copy-1"
+    last_stop = None
 
     def __init__(self, scripted=None):
         self.scripted = {k: list(v) for k, v in (scripted or {}).items()}
@@ -228,11 +236,16 @@ class AnthropicCopyClient:
 
     simulated = False
 
-    def __init__(self, model, budget, effort="low", client=None, job="seo_pipeline"):
+    def __init__(self, model, budget, effort="low", thinking="disabled", client=None, job="seo_pipeline"):
+        # thinking "disabled": the 2026-12-20 trial spent all 1,200 output tokens on hidden thinking (36 of 36 answers
+        # cut off). Wording from verified facts needs no thinking; Haiku 5.5 accepts disabled at effort low.
         self.model = model
         self.budget = budget
         self.effort = effort
+        self.thinking = thinking
         self.job = job
+        self.cache_tag = f"{model}|effort={effort}|thinking={thinking}"
+        self.last_stop = None
         if client is None:
             import anthropic
             from dotenv import load_dotenv
@@ -247,9 +260,11 @@ class AnthropicCopyClient:
             messages += [{"role": "assistant", "content": repair[0]}, {"role": "user", "content": repair[1]}]
         prompt_text = req["system"] + "".join(m["content"] for m in messages)
         worst = self.budget.check(self.model, prompt_text, req["max_tokens"])
+        kw = {"thinking": {"type": self.thinking}} if self.thinking else {}
         r = self.client.messages.create(
             model=self.model, max_tokens=req["max_tokens"], system=req["system"], messages=messages,
-            output_config={"format": {"type": "json_schema", "schema": req["schema"]}, "effort": self.effort})
+            output_config={"format": {"type": "json_schema", "schema": req["schema"]}, "effort": self.effort}, **kw)
+        self.last_stop = getattr(r, "stop_reason", None)
         self.calls += 1
         try:
             import ai_usage
