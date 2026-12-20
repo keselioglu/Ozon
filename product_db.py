@@ -75,6 +75,20 @@ MIGRATIONS = [
         "CREATE INDEX products_status_details ON products (status, details_read_at)",
         "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
     ]),
+    # task #438 (epic #435 phase 3): what product_details_reader.py read on each product's own page. One row
+    # per products row; read_at = the last GOOD read (a failed read only changes result / attempts /
+    # last_attempt_at / last_error). JSON columns: colours [{name, code}], sizes [{label, stock, ...}],
+    # photos [url], facts {...}, composition, care, attributes, raw (what the Ozon build needs).
+    (2, [
+        """CREATE TABLE product_details (
+            brand TEXT NOT NULL, product_key TEXT NOT NULL, read_at TEXT, result TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT, last_error TEXT, source_url TEXT,
+            name TEXT, article_code TEXT, colours_json TEXT, sizes_json TEXT, price REAL, sale_price REAL,
+            currency TEXT, photos_json TEXT, description TEXT, facts_json TEXT, composition_json TEXT,
+            care_json TEXT, attributes_json TEXT, raw_json TEXT, stock_source TEXT,
+            PRIMARY KEY (brand, product_key))""",
+        "CREATE INDEX product_details_brand_result ON product_details (brand, result)",
+    ]),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 

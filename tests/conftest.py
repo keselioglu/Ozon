@@ -57,6 +57,24 @@ def _no_real_product_db(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_product_details_files(monkeypatch, tmp_path):
+    """Task #438: product_details_reader writes its history, state and run lock, and reads the owner's rules and
+    the saved H&M listing pages; a test must never touch the live folder's files, and never waits between
+    pages (its own tests pass a fake sleep)."""
+    try:
+        import product_details_reader
+    except Exception:
+        return
+    for name in ("HISTORY_FILE", "STATE_FILE", "LOCK_FILE", "HM_PAGES_FILE", "RULES_FILE"):
+        monkeypatch.setattr(product_details_reader, name,
+                            str(tmp_path / os.path.basename(getattr(product_details_reader, name))))
+    monkeypatch.setattr(product_details_reader, "DB_PATH", None)
+    monkeypatch.setattr(product_details_reader, "MS_PAUSE_S", (0, 0))
+    monkeypatch.setattr(product_details_reader, "HM_PAGE_GAP_S", (0, 0))
+    monkeypatch.setattr(product_details_reader, "MS_REFETCH_WAIT_S", 0)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_price_push_lock(monkeypatch, tmp_path):
     """Task #432: the price job and the content jobs share price_push.lock; tests must not touch the live one."""
     try:

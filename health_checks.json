@@ -338,6 +338,20 @@
    "timeout_s": 60
   },
   {
+   "id": "job-product-details",
+   "name": "Product details reader (every 30 min) ran",
+   "why": "Epic #435, task #438: a slow hidden job reads the product pages of products not on Ozon yet into the product database around the clock, so the nightly new-products job no longer has to read them inside its night window (2026-12-20: 1,202 of 2,000 offers made). If the task stops, no new product gets its details and the job runs out of products ready to add. Fails until the owner has run `python install_product_details_task.py` once.",
+   "kind": "scheduled_task",
+   "task": "OzonSales_ProductDetails"
+  },
+  {
+   "id": "product-details",
+   "name": "Product details are being read (M&S within 26 h, H&M within 48 h, H&M not blocked)",
+   "why": "Epic #435, task #438: the nightly new-products job is to pick products whose sizes, stock, price, photos and description facts are already in product_db.sqlite. Read-only, no site or Ozon call. Fails when the reader has not finished a run in 3 h (outside 00:05-07:30), when H&M answered 403 in 3 groups in a row today (our own reader is being blocked, which also endangers the H&M stock job), or when M&S has products waiting and none was read in 26 h (H&M: 48 h): then nothing new becomes ready to add.",
+   "run": "python health_product_details_check.py",
+   "timeout_s": 120
+  },
+  {
    "id": "stock-levels",
    "name": "Stock on Ozon is only 0, 1 or 2",
    "why": "Owner rule 2026-12-14 (task #394): every product shows at most 2 in stock (urgency); 2 or more at M&S/H&M -> 2, 1 -> 1, sold out -> 0. Fails when the latest M&S or H&M stock run pushed more than 2.",

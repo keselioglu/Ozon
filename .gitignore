@@ -122,6 +122,12 @@ product_db.sqlite
 product_db.sqlite-wal
 product_db.sqlite-shm
 product_db.sqlite-journal
+# product_details_reader.py (task #438): the H&M block state, the run lock and the daily log
+# (its history product_details_history.jsonl is covered by *.jsonl)
+product_details_state.json
+product_details_state.json.tmp
+product_details.lock
+product_details_*.log
 product_list_*.log
 # price_management.py (owner 2026-12-15): the app's Price Management table
 price_management.json

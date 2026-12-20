@@ -30,6 +30,7 @@ start-when-available, no parallel instance):
 | 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock; then writes `ms_stock_last_run.json` and rebuilds the products list (task #400, see "Product list") |
 | 02:00 (retired at go-live, task #401) | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | **Disabled by `python install_hm_rolling_task.py --go-live`** (until then it still runs nightly); now a manual full read. `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture, and (task #397) the H&M page facts for the content job's descriptions in `hm_product_facts.json`, from the pages it already reads (no extra H&M request; log line `H&M product facts saved for N article(s) (M with attributes) -> hm_product_facts.json`); then `product_register.py` rebuilds the products list (task #400; the end line keeps refresh_hm_stock.py's exit code) |
 | every 30 min, 24 h (00:05, 00:35, ...) | `OzonSales_HMRollingStock` | `hidden_launch.pyw` -> `run_hm_rolling_stock.bat [dryrun\|apply]` | `hm_rolling_stock.py` (task #401): H&M stock around the clock, every live H&M product at least once every 72 h, nothing on screen. Each run reads its share of H&M's women's category pages (all of them every 24 h, ~6 pages) and product pages only for products still unseen at their 72 h deadline (max 20 a run, 20 min); pushes 2/1/0 for what it read (no 20% abort), writes H&M cost rows with `at` and the products list's checks. Registered in dry-run mode by `python install_hm_rolling_task.py` (pushes nothing; `--cross-check 3`), with `--apply` after `--go-live`. Log `hm_rolling_stock_YYYY-MM-DD.log`, last line `Done. H&M rolling stock check YYYY-MM-DD HH:MM: due G, via category page S, via product page R, not read N; pushed K offer(s).` (see "H&M stock around the clock") |
+| every 30 min, 24 h (00:20, 00:50, ...) | `OzonSales_ProductDetails` | `hidden_launch.pyw` -> `run_product_details.bat` | `product_details_reader.py` (task #438, epic #435 phase 3): the product pages of products NOT on Ozon yet are read slowly into `product_db.sqlite` (sizes + stock, colours, price, photos, description facts, composition, care, attributes), urgent categories first, "never" categories skipped. M&S up to 300 pages / 12 min a run, not 00:05-07:00; H&M one group of at most 15 pages a run, 20-30 s apart, not 00:05-05:00, a 403 ends the group. No Ozon call, nothing on screen. Registered by `python install_product_details_task.py`. Log `product_details_YYYY-MM-DD.log`, last line `Done. Product details YYYY-MM-DD HH:MM: M&S read a (failed b), H&M read c (failed d, blocked yes/no); still waiting: M&S x, H&M y.` (see "Product details reader") |
 | 00:10, at most until 08:00 (was 03:00 until 2026-12-16) | `OzonSales_DailyNewProducts` | `hidden_launch.pyw` -> `run_new_products.bat` | `run_new_products.py --product-list` (owner 2026-12-16, see "New products: 00:10 start, slow H&M read, H&M limit"): product list, H&M product pages slowly until 04:30, then M&S (which also makes up what H&M did not deliver), upload after 03:00. Before: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Each new product's description is 300-480 characters, written from the full source page facts (M&S: description paragraph, detail bullets, composition, care; H&M: description, composition, care, colour, product attributes; task #398, see "New products' descriptions"). Log ends with `Done. New products <date>: ...` (task #370) |
 | 08:30 | `OzonSales_NewProductsStock` | `hidden_launch.pyw` -> `run_new_products_stock.bat [dryrun\|apply]` | `push_new_products_stock.py` (owner 2026-12-18): stock for the day's new M&S offers still at 0 on Ozon. The new products job pushes stock 30 s after the import, while Ozon is still moderating; 500-1,100 rows a day failed "Product is not moderated" (12-18: 664 of 958 new M&S offers at 0 until 01:00). Takes today's M&S ids from `new_items_submitted.json` (UTC date must be today), keeps those created (sku) with 0 in every warehouse, reads their M&S pages with `refresh_live_stock.build_stock_updates_for_url` (same identity rules), caps 0/1/2, routes, pushes with `refresh_live_stock.push_stock_updates`. Never writes `stock_update_history.jsonl` / `ms_stock_last_run.json` (the Overview reads those); one line per run in `new_products_stock_history.jsonl`. H&M new offers are left to the rolling job. Log `new_products_stock_YYYY-MM-DD.log` ends `Done. New products stock <date>: ...`. Installer `install_new_products_stock_task.py` (`--go-live` = apply). Checks `job-new-products-stock`, `log-new-products-stock` |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply` (ladder + Elastic Boosting price, owner 2026-12-15; rule of 2026-12-17), `price_verify.py` (every offer read back from Ozon), `archive_pending.py`, `price_management.py` |
@@ -852,8 +853,9 @@ pick ready products. **This phase builds the database only: no job reads from it
   them), updated_at (changes only when the row changed). Table `meta`: `last_sync_at`, `source_built_at`,
   `last_sync_result` (JSON per brand: rows, on_site, new, gone, reopened, changed, complete, by_status, plus notes),
   `counts` (JSON brand x status).
-- **Schema versions**: table `schema_version` and `product_db.MIGRATIONS` = `[(1, [sql...])]`; `migrate()` applies
-  every migration above the stored version in one transaction. A later task appends `(2, [...])`. A database with
+- **Schema versions**: table `schema_version` and `product_db.MIGRATIONS` = `[(1, [sql...]), (2, [...])]`
+  (2 = task #438's `product_details` table); `migrate()` applies
+  every migration above the stored version in one transaction. A later task appends `(3, [...])`. A database with
   a higher version than the code knows is refused and left alone.
 - **Status**, exactly one of `STATUSES`, from the pure `compute_status(row, now)`, first match:
   `on_ozon` (the list's on_ozon flag: an offer of this code is live or archived on Ozon; it wins even when the
@@ -890,6 +892,79 @@ pick ready products. **This phase builds the database only: no job reads from it
   show two statuses; H&M `supported` includes men's and sport-page products the job only builds from its two
   view-all pages.
 - Check `product-db`. Tests: `tests/test_product_db.py`.
+
+## Product details reader (`product_details_reader.py`, task #438)
+
+Epic #435, phase 3. A separate slow job reads the product pages of the products that are not on Ozon yet and
+stores everything the Ozon build needs in `product_db.sqlite`, so a later phase lets the nightly job pick ready
+products without reading pages at night. **No job reads these details yet; nothing is written to Ozon, and the
+reader never calls Ozon** (on_ozon comes from the database).
+- **Queue** (`build_queue`): products with status needs_details (supported, not on Ozon, not gone; details never
+  read or older than `product_db.DETAILS_MAX_AGE_DAYS` 14). Priority = the owner's `new_product_rules.json` level
+  of `<brand>/<label>`: urgent, then medium; **never = skipped** (counted, printed, not read). Inside a level:
+  never tried, then tried without a good read, then the oldest read. A product that keeps failing waits
+  (`BACKOFF`: 3+ failures in a row 24 h, 6+ 7 days; a 404 page the list shows again `GONE_RETRY_DAYS` 3); a block
+  does not count as a failure. 2026-12-20 (live list, default rules): M&S 902 waiting (930 in never categories),
+  H&M 5,202 (4,169 never).
+- **Table `product_details`** (`product_db.MIGRATIONS` version 2), one row per products row: `read_at` (the last
+  GOOD read), `result` (ok / gone / unreadable / other_product / blocked), `attempts` (failed reads in a row),
+  `last_attempt_at`, `last_error`, `source_url`, `name`, `article_code`, `colours_json` [{name, code}],
+  `sizes_json` [{label, stock, ...}], `price`, `sale_price`, `currency`, `photos_json`, `description`,
+  `facts_json`, `composition_json`, `care_json`, `attributes_json`, `raw_json`, `stock_source`. A failed read
+  changes only result / attempts / last_attempt_at / last_error. Each product is committed right after its
+  read, so a restart just continues. A good read sets `products.details_read_at` and the status through
+  `product_db.compute_status` (needs_mapping until phase 4); a 404 sets `gone_at` (status gone; a later list that
+  still shows the product re-opens it).
+- **M&S**: `crawler.extract_product(url)`. Identity (task #342): the page's article code must be the product's
+  T-code (a product without a T-code: the page SKU); no identifier -> one re-read after 3 s (at most 100 a run)
+  -> unreadable; another code -> other_product; neither is stored as this product. A page without product data
+  is unreadable (not gone); HTTP 404 / 410 = gone. Stored: every `size_label` with `stock_count`, the colour
+  (code = the colour page's SKU, M&S has no colour code), the page's price (the current selling price; M&S gives
+  no separate sale price, `sale_price` null), photos, `content_facts.ms_facts_from_specs` (description, details,
+  composition, care; the other specs as attributes), `raw_json` = `{"base", "variants"}` of the crawler rows with
+  specs_json unchanged (`rows_from_raw()` gives the rows back). Pace: 1-2 s between pages, at most
+  `MS_MAX_PAGES` 300 and `MS_MAX_MINUTES` 12 a run; 5 unreadable pages in a row or an HTTP 403 / 429 end the M&S
+  part. **No M&S read when the run starts 00:05-07:00** (`MS_QUIET`: the product list, the 01:00 stock job, the
+  new products M&S read and the 05:00 price refresh read M&S then).
+- **H&M: slow, never faster to catch up.** One group a run: at most `HM_GROUP_PAGES` 15 product pages,
+  `HM_PAGE_GAP_S` 20-30 s apart, in a new hidden Chrome and H&M session (`HMBrowser(hidden=True, fresh_start=True,
+  renew=False, lock_wait_s=20)`: 15 pages never reach #372's renewal interval, and without the 403 retry a block
+  costs ONE blocked request). **Never 00:05-05:00** (`HM_QUIET`, = the rolling job's quiet hours; a test keeps
+  them equal). The task starts at :20 / :50 and a page only starts in minutes :20-:30 / :50-:00 (`HM_SLOT`), so
+  the group is over before the rolling stock job's :35 / :05 start; a run started outside the slot reads no H&M.
+  The H&M Chrome lock held (20 s wait) -> H&M skipped this run, M&S still reads. Block rules: a blocked home
+  page, the first 403 / 429 or `product_pages_blocked` ends the H&M part at once; the next group waits
+  `HM_BLOCK_REST_S` 30 min (in practice the next run is skipped); `HM_BLOCKED_GROUPS_STOP` 3 blocked groups in a
+  row = no more H&M that day; a good group resets the count. No BlockGuard waits. State
+  `product_details_state.json` `{version, hm {day, blocked_groups_in_row, rest_until, stopped_today,
+  last_group_at, groups_today, blocked_groups_today}}`. Stored: the variation's size labels (stock 2 / 1 / 0 from
+  the product list's saved listing pages `site_products_hm_pages.json`, `stock_source` "listing", else null: the
+  product page carries no availability and no extra H&M request is made), colour (name + code), white / red
+  price, photos, `content_facts.hm_facts_from_variation` (description, composition, care, attributes), `raw_json`
+  = `{"details", "variation"}` as `hm_catalog`'s builders take them (details without `variations` and without
+  values over 4,000 characters). `hm_product_facts.json` is not written. About 570 pages a day at most.
+- **A run**: run lock `product_details.lock` (a run still going -> skipped), the H&M group first (its slot), then
+  M&S. Log lines: one per brand, `Not read: N product(s) in categories set to never`, `Still waiting: M&S x (about
+  N day(s) at ~P pages a day), H&M y (...)` (the rate from the last 3 days of history, else the nominal one), then
+  the `Done.` line of the job table, or `Done. Product details YYYY-MM-DD HH:MM skipped (<reason>).` Exit 0 also
+  when blocked or skipped, 1 on an error (`ERROR: product details run failed: ...`, no Done line). History
+  `product_details_history.jsonl`: `date, at, finished_at, skipped, skip_reason, brands, ms {due, read, ok, gone,
+  unreadable, other_product, blocked, skipped_reason, stopped}, hm {the same + group, blocked_groups_in_row,
+  stopped_today, renewals, chrome_window, block}, waiting, never_skipped, error`.
+- **CLI**: `--dry-run` (no site, no browser, no lock, nothing written: the products the next run would read, in
+  order, and why a run starting now would skip a brand), `--brand M&S|H&M`, `--limit N` (pages per brand),
+  `--ignore-quiet-hours` (manual: the quiet hours and the H&M slot, never the block rest), `--db PATH`.
+- **Task** `OzonSales_ProductDetails`: daily from 00:20 repeating PT30M, hidden (pythonw `hidden_launch.pyw` ->
+  `run_product_details.bat`), InteractiveToken, IgnoreNew, StartWhenAvailable, PT28M. **The owner registers it
+  once after the merge: `python install_product_details_task.py`** (`--dry-run` prints the XML; undo `schtasks
+  /delete /tn OzonSales_ProductDetails /f`). Agents never register it. The app's Daily tasks tab shows its card
+  as "Product details (every 30 min)".
+- **Watch after go-live**: `hm-rolling-stock` must stay green; if H&M blocks appear, lower `HM_GROUP_PAGES`.
+  `product_details_reader.py` belongs in Dev Manager's merge guard list (`busy_check.scripts`, in the Dev
+  Manager project).
+- Checks `job-product-details`, `product-details`. Tests: `tests/test_product_details_reader.py`,
+  `tests/test_install_product_details_task.py`, `tests/test_health_product_details_check.py`; conftest points the
+  reader's history / state / lock / rules / listing-pages files at tmp and sets its pauses to 0.
 
 ## Lookalike colour merge (`lookalike_merge.py`, task #407)
 
@@ -1413,6 +1488,16 @@ What the Ozon checks cover:
   and first 5 keys named). Prints one line per brand ("M&S: 9,645 products - on_ozon a, ready b, ..."), the last
   sync, the last sync's notes, `PROBLEM:` lines, then `Product database OK` or `Product database: N problem(s)`.
   It fails until the database is first built (`python product_db.py`, or the next 00:10 job).
+- `job-product-details` / `product-details` (task #438, not pre_merge: live data). `job-product-details`: the
+  scheduled task `OzonSales_ProductDetails` ran in the last 26 h with result 0. `product-details`:
+  `health_product_details_check.py` (stdlib + product_db + the reader's queue rules, read-only, no site or Ozon
+  call; `--history`, `--db`, `--state`, `--now`) fails when (a) the newest line of
+  `product_details_history.jsonl` (a skipped run counts) is more than 3 h old or there is none, not applied
+  00:05-07:30; (b) H&M was stopped for today after 3 blocked groups in a row (the state file or one of today's
+  history lines); (c) M&S has products due now (urgent / medium categories) and no M&S product got a good read
+  in the last 26 h, or the same for H&M with 48 h (nothing waiting passes), or the database is missing. One line
+  per part, `PROBLEM:` lines, then `Product details OK` or `Product details: N problem(s)`. Both fail until the
+  owner has run `python install_product_details_task.py` and the first runs have read something: expected.
 - `products-list` (task #400, not pre_merge: it reads live data): `health_products_check.py` (stdlib,
   read-only, no Ozon, M&S or H&M call, no writes; `--register PATH`, `--live-ids PATH`). Fails when
   `product_register.json` is missing or corrupt or its `built_at` is older than 26 h (or unreadable); when
