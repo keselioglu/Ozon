@@ -254,7 +254,7 @@ def mapping_gaps(row):
     Pure, never raises."""
     try:
         cat, size, colour = (_get(row, c) for c in ("category_map_status", "size_map_status", "colour_map_status"))
-        if cat is None and size is None and colour is None:
+        if size is None and colour is None:     # the category alone is set at every sync, without details
             return ["mapping not worked out yet"]
         gaps = []
         if cat != "ok":
@@ -439,7 +439,9 @@ def sync_from_site_products(doc, now=None, path=None, brands=None, mark_seen=Tru
 
 def remap(path=None, brands=None, now=None, dry_run=False):
     """Task #439: the map status (category / size / colour, price rule) and the status of every product with
-    stored details, by product_mapping.remap (no site or Ozon request). -> (result, error); never raises."""
+    stored details, and the category map status of every other product not on Ozon and not gone (from its
+    name; no details or dictionaries needed), by product_mapping.remap (no site or Ozon request).
+    -> (result, error); never raises."""
     try:
         import product_mapping
         return product_mapping.remap(path, brands=brands, now=now, dry_run=dry_run)
@@ -1042,7 +1044,9 @@ def main(argv=None):
             s = result["brands"].get(brand)
             if s:
                 print(f"{brand}: {s['with_details']:,} products with stored details, {s['changed']:,} changed; "
-                      + ", ".join(f"{k} {v:,}" for k, v in sorted(s["by_status"].items())))
+                      + ", ".join(f"{k} {v:,}" for k, v in sorted(s["by_status"].items()))
+                      + f"; category status of {s.get('category_rows', 0):,} other product(s), "
+                        f"{s.get('category_changed', 0):,} changed")
         print(product_mapping.remap_line(result))
         return 0 if result.get("dictionaries", True) else 1
     doc = load_list(a.repo)

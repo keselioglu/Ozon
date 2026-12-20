@@ -23,14 +23,20 @@ or needs_mapping with the parts that are not.
 
 No request to Ozon or a site: the size / colour dictionaries come from ozon_dictionaries.json, which
 ozon_mapping writes whenever a job loads them (python product_mapping.py --cache-dictionaries reads them once,
-read-only). Without that file nothing is mapped and the callers say so.
+read-only). Without that file sizes and colours are not mapped and the callers say so. The category status
+needs neither the file nor stored details: every product that is not on Ozon and not gone gets it from its list
+name at every sync / remap (category_of), so the worklist's category groups fill from the first sync.
 
-    remap(path, brands, now, dry_run)      every product with stored details, one transaction
+    remap(path, brands, now, dry_run)      every product (details: all columns; else the category), one transaction
+    python product_mapping.py --demo-db PATH --repo FOLDER   a throwaway proof database, offline (demo_db)
     map_changes(row, details)              one product (product_details_reader calls it after a read)
     mapping_worklist(path)                 unmapped sizes / categories / colours grouped, most products first
 Public helpers never raise.
 """
+import contextlib
+import csv
 import json
+import os
 import re
 import sys
 from collections import Counter, OrderedDict
@@ -38,8 +44,8 @@ from datetime import datetime
 
 import product_db as pdb
 
-NO_DICTIONARIES = ("Mapping not worked out: Ozon dictionaries not cached yet (the 00:10 job writes "
-                   "ozon_dictionaries.json; or run python product_mapping.py --cache-dictionaries)")
+NO_DICTIONARIES = ("Sizes and colours not mapped: Ozon dictionaries not cached yet (ozon_dictionaries.json, "
+                   "written by the 00:10 new products job; the category status is set without it)")
 OWNER_NEXT_NOTE = "approved by the owner 2026-12-20 - to be added next"
 MAP_COLS = ("category_map_status", "category_map_detail", "size_map_status", "size_map_detail",
             "colour_map_status", "colour_map_detail", "price_block")
@@ -99,6 +105,32 @@ def _category_result(row, type_id):
         except Exception:
             return "ok", str(type_id)
     return "check", f"{row.get('category') or row.get('label') or 'kind not known'}: no Ozon type for the name"
+
+
+def category_of(row, cache=None):
+    """(category_map_status, detail) of a products row from its list name alone: needs neither stored details
+    nor Ozon's dictionaries (the type is an offline keyword cascade on the name, the build's own: M&S
+    ozon_mapping.resolve_category_and_type, H&M hm_catalog.classify). cache: {(brand, name): type id} of the
+    caller's run. Never raises."""
+    try:
+        row = dict(row)
+        if not row.get("supported"):
+            return _category_result(row, None)
+        key = (row.get("brand"), row.get("name"))
+        if cache is not None and key in cache:
+            return _category_result(row, cache[key])
+        if row.get("brand") == "H&M":
+            import hm_catalog as hc
+            type_id = hc.classify(row.get("name"))[1]
+        else:
+            import ozon_mapping as om
+            import upload_to_ozon as up
+            type_id = om.resolve_category_and_type(row.get("name"), up.is_multi_pack(row.get("name")))[1]
+        if cache is not None:
+            cache[key] = type_id
+        return _category_result(row, type_id)
+    except Exception as e:
+        return "check", f"not worked out ({type(e).__name__}: {str(e)[:80]})"
 
 
 def _size_result(sizes, stock_known=True, note=""):
@@ -290,11 +322,14 @@ def _empty(dry_run):
 
 
 def remap(path=None, brands=None, now=None, dry_run=False):
-    """Work out the map columns and the status of every product with stored details (a good read), in one
-    transaction; updated_at / mapped_at change only where a row changed, so a second run changes nothing.
+    """Work out the map columns and the status of every product with stored details (a good read), and the
+    category map status of every other product that is not on Ozon and not gone (from its list name: no
+    details and no dictionaries needed), in one transaction; updated_at / mapped_at change only where a row
+    changed, so a second run changes nothing.
     -> (result, error or None); result = {brands: {brand: {with_details, changed, ready, needs_mapping,
-    by_status}}, dictionaries, saved, dry_run, changed}. dictionaries False = ozon_dictionaries.json is not
-    there yet and nothing was mapped. No request to Ozon or a site; never raises."""
+    by_status, category_rows, category_changed}}, dictionaries, saved, dry_run, changed}. dictionaries False =
+    ozon_dictionaries.json is not there yet: only the category status was set, sizes and colours wait.
+    No request to Ozon or a site; never raises."""
     try:
         return _remap(path or pdb.db_path(), brands, pdb.parse_time(now) or datetime.now(), dry_run)
     except Exception as e:
@@ -302,15 +337,11 @@ def remap(path=None, brands=None, now=None, dry_run=False):
 
 
 def _remap(path, brands, now, dry_run):
-    import os
-
     import ozon_mapping as om
     result = _empty(dry_run)
     if not dry_run and not os.path.isfile(path):
         return result, f"{os.path.basename(path)} missing"
-    if not om.use_cached_dictionaries():
-        result["dictionaries"] = False
-        return result, None
+    have = result["dictionaries"] = bool(om.use_cached_dictionaries())
     rules, table, now_s = _load_rules(), _load_table(), now.isoformat(timespec="seconds")
     conn = pdb._dry_run_connection(path) if dry_run else pdb.connect(path)
     try:
@@ -322,9 +353,9 @@ def _remap(path, brands, now, dry_run):
         try:
             with om.offline_dictionaries():
                 for brand in todo:
-                    result["brands"][brand] = _remap_brand(conn, brand, rules, table, now, now_s)
+                    result["brands"][brand] = _remap_brand(conn, brand, rules, table, now, now_s, have)
             counts = pdb._counts(conn)
-            stored = {"at": now_s, "brands": result["brands"]}
+            stored = {"at": now_s, "dictionaries": have, "brands": result["brands"]}
             for key, value in (("counts", json.dumps(counts, ensure_ascii=False)),
                                ("mapping", json.dumps(stored, ensure_ascii=False))):
                 conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
@@ -335,19 +366,23 @@ def _remap(path, brands, now, dry_run):
             raise
     finally:
         conn.close()
-    result["changed"] = sum(s["changed"] for s in result["brands"].values())
+    result["changed"] = sum(s["changed"] + s["category_changed"] for s in result["brands"].values())
     result["saved"] = not dry_run
     return result, None
 
 
-def _remap_brand(conn, brand, rules, table, now, now_s):
-    stats = {"with_details": 0, "changed": 0, "ready": 0, "needs_mapping": 0, "by_status": {}}
+def _remap_brand(conn, brand, rules, table, now, now_s, dictionaries=True):
+    stats = {"with_details": 0, "changed": 0, "ready": 0, "needs_mapping": 0, "by_status": {},
+             "category_rows": 0, "category_changed": 0}
     products = {r["product_key"]: dict(r) for r in conn.execute("SELECT * FROM products WHERE brand = ?", (brand,))}
-    updates = []
-    for d in conn.execute("SELECT * FROM product_details WHERE brand = ? AND read_at IS NOT NULL", (brand,)):
+    updates, detailed = [], set()
+    details = conn.execute("SELECT * FROM product_details WHERE brand = ? AND read_at IS NOT NULL",
+                           (brand,)).fetchall() if dictionaries else []
+    for d in details:
         row = products.get(d["product_key"])
         if row is None:
             continue
+        detailed.add(d["product_key"])
         stats["with_details"] += 1
         new = map_product(row, dict(d), rules, table)
         merged = dict(row, **new)
@@ -359,10 +394,23 @@ def _remap_brand(conn, brand, rules, table, now, now_s):
         if changed:
             changed.update(mapped_at=now_s, updated_at=now_s)
             updates.append((changed, d["product_key"]))
+    stats["changed"] = len(updates)
+    # every other product that could be added: the category status from the list name (no details needed)
+    names = {}
+    for key, row in products.items():
+        if key in detailed or row.get("on_ozon") or row.get("gone_at"):
+            continue
+        stats["category_rows"] += 1
+        status, detail = category_of(row, names)
+        changed = {c: v for c, v in (("category_map_status", status), ("category_map_detail", detail))
+                   if row.get(c) != v}
+        if changed:
+            changed.update(mapped_at=now_s, updated_at=now_s)
+            updates.append((changed, key))
+            stats["category_changed"] += 1
     for changed, key in updates:
         conn.execute(f"UPDATE products SET {', '.join(c + ' = ?' for c in changed)} "
                      f"WHERE brand = ? AND product_key = ?", list(changed.values()) + [brand, key])
-    stats["changed"] = len(updates)
     return stats
 
 
@@ -371,7 +419,8 @@ def remap_line(result):
     (or the no-dictionaries line). Never raises."""
     try:
         if not result.get("dictionaries", True):
-            return NO_DICTIONARIES
+            n = sum(s.get("category_rows", 0) for s in (result.get("brands") or {}).values())
+            return NO_DICTIONARIES + (f"; category status of {n:,} product(s) worked out" if n else "")
         parts = []
         for brand in pdb.BRANDS:
             s = (result.get("brands") or {}).get(brand)
@@ -389,7 +438,16 @@ AGE_RE = re.compile(r"ya[sş]\b|\bay\b|yenido[gğ]an|\btiny\b|\d\s*-?\s*[ym]\s*[
                     re.IGNORECASE)
 PETITE_RE = re.compile(r"PET\)|petite", re.IGNORECASE)
 INCH_RE = re.compile(r"\bin\b|\)\s*-\s*\d+\s*$|\(UK\s*\d{3,4}\)\s*-", re.IGNORECASE)
-WAIST_LEG_RE = re.compile(r"^\s*(\d{2})\s*\(UK\s*(\d{2})(\d{2})\)\s*$")
+# men's trousers: waist + leg in one 4-digit UK code, "30 (UK 3029)", also with the leg as an inch tail,
+# "34 (UK 3431) - 31 in" (the leading number is the waist, the tail the code's last two digits)
+# Without a leading number (" (UK 3231)", " (UK 3231) - 31 in") the code must read as a waist 26-56 and a leg
+# 27-37, so a women's length such as " (UK 1026) - 26" stays with the inch lengths.
+WAIST_LEG_RE = re.compile(r"^\s*(\d{2})?\s*\(UK\s*(\d{2})(\d{2})\)\s*(?:-\s*(\d{2})\s*(?:in)?\s*)?$", re.IGNORECASE)
+# men's waist-only sizes: the UK value is the waist in inches (26-56), the leading number the same value or the
+# EU size (waist + 16): "38 (UK 38REG) - Regular", "48 (UK 32REG)", "38 (UK 38)"
+MEN_WAIST_RE = re.compile(r"^\s*(\d{2})?\s*\(UK\s*(\d{2})(?:REG)?\)\s*(?:-\s*Regular\s*)?$", re.IGNORECASE)
+# men's shirts by collar size in inches: the leading number IS the UK value, 14-20 in half steps
+COLLAR_RE = re.compile(r"^\s*(\d{2}(?:[.,]5)?)\s*\(UK\s*(\d{2}(?:[.,]5)?)\)\s*$")
 HM_WAIST_LEG_RE = re.compile(r"^\s*\d{2}\s*/\s*\d{2}\s*$")
 LEG_RE = re.compile(r"(SHT|LNG|MID|XSH|TAL)\)|\d(XL)\)|\b(short|long|extra[- ]?short|extra[- ]?long|tall)\b",
                     re.IGNORECASE)
@@ -409,6 +467,8 @@ SIZE_GROUPS = (
     ("bra_big", "bra cup E and above", ""),
     ("bra", "bra cup sizes", ""),
     ("big_letter", "letter sizes XXXL and above", ""),
+    ("collar", "men's collar sizes (shirts), e.g. 15 (UK 15)", ""),
+    ("men_waist", "men's waist sizes, e.g. 38 (UK 38REG)", ""),
     ("shoe", "shoe sizes / size ranges", OWNER_NEXT_NOTE),
     ("one_size", "one size / standard", ""),
     ("other", "other", ""),
@@ -431,7 +491,11 @@ def size_group(label):
         if PETITE_RE.search(t):
             return "petite"
         m = WAIST_LEG_RE.match(t)
-        if (m and m.group(1) == m.group(2)) or HM_WAIST_LEG_RE.match(t):
+        if m and m.group(4) in (None, m.group(3)) and (
+                m.group(1) == m.group(2)
+                or (m.group(1) is None and 26 <= int(m.group(2)) <= 56 and 27 <= int(m.group(3)) <= 37)):
+            return "waist_leg"
+        if HM_WAIST_LEG_RE.match(t):
             return "waist_leg"
         if INCH_RE.search(t):
             return "inches"
@@ -445,6 +509,13 @@ def size_group(label):
             return "leg_length"
         if ONE_SIZE_RE.search(t):
             return "one_size"
+        m = COLLAR_RE.match(t)
+        if m and m.group(1) == m.group(2) and 14 <= float(m.group(1).replace(",", ".")) <= 20:
+            return "collar"
+        m = MEN_WAIST_RE.match(t)
+        if m and 26 <= int(m.group(2)) <= 56 and (
+                m.group(1) is None or int(m.group(1)) in (int(m.group(2)), int(m.group(2)) + 16)):
+            return "men_waist"
         if SHOE_RE.match(t):
             return "shoe"
     except Exception:
@@ -592,30 +663,201 @@ def mapping_progress(path=None):
 
 # --- CLI --------------------------------------------------------------------------------------------------
 
-def cache_dictionaries():
+def cache_dictionaries(out=None):
     """Read Ozon's size, colour and bra-size dictionaries once (read-only) so ozon_mapping saves them to
-    ozon_dictionaries.json. -> (ok, text)."""
+    ozon_dictionaries.json (out: also to that file). -> (ok, text)."""
     try:
         import ozon_mapping as om
         sizes, colours = om._load_size_dict(), om._load_color_dict()
         bra = om.load_size_dict_for(om.TYPE_ID_BRA)
         om._save_dictionaries()
+        if out:
+            om._save_dictionaries(out)
         return True, (f"Ozon dictionaries saved: {len(sizes):,} sizes, {len(colours):,} colours, "
-                      f"{len(bra):,} bra sizes -> {om.DICT_CACHE_FILE}")
+                      f"{len(bra):,} bra sizes -> {out or om.DICT_CACHE_FILE}")
     except Exception as e:
         return False, f"Ozon dictionaries not saved: {type(e).__name__}: {str(e)[:200]}"
 
 
+# --- the offline proof database (a dev tool, never scheduled) ----------------------------------------------
+# python product_mapping.py --demo-db PATH --repo LIVE_FOLDER: a throwaway database built from the folder's
+# site_products.json, with the crawler rows of its products.csv as the stored details of the M&S products that
+# wait for details. No site or Ozon request; writes only PATH; never the live product_db.sqlite.
+
+DEMO_STOCK_SOURCE = "products.csv"
+CSV_FILE = "products.csv"
+
+
+def _same(a, b):
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _inside(path, folder):
+    try:
+        p, f = (os.path.normcase(os.path.abspath(x)) for x in (path, folder))
+        return os.path.commonpath([p, f]) == f
+    except Exception:
+        return False
+
+
+def demo_path_refusal(path, repo):
+    """Why PATH can't be the demo database (a text), or None: never the live database of the repo folder or of
+    this code's folder, and never an existing file inside either folder."""
+    live = [pdb.db_path(), os.path.join(pdb.HERE, pdb.DB_FILE), os.path.join(repo, pdb.DB_FILE)]
+    if any(_same(path, p) for p in live):
+        return f"{path} is the live product database - the demo database must be another file"
+    if os.path.exists(path) and any(_inside(path, f) for f in (repo, pdb.HERE)):
+        return f"{path} is an existing file inside the project folder - the demo database must be another file"
+    return None
+
+
+def _csv_number(text):
+    try:
+        f = float(text)
+        return int(f) if f == f else None
+    except Exception:
+        return None
+
+
+def csv_pages(path, wanted):
+    """{page SKU or url: [crawler rows, one per size]} of the pages in products.csv whose parent_sku or url is
+    wanted, as crawler.extract_product gives them (stock_count an int, in_stock a bool; the last crawl of a
+    size wins). Raises OSError when the file can't be read."""
+    pages = {}
+    csv.field_size_limit(2 ** 31 - 1)
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            keys = [k for k in ((r.get("parent_sku") or "").strip(), (r.get("url") or "").strip())
+                    if k and k in wanted]
+            if not keys:
+                continue
+            r["stock_count"] = _csv_number(r.get("stock_count"))
+            r["in_stock"] = str(r.get("in_stock")).strip().lower() == "true"
+            for key in keys:
+                pages.setdefault(key, {})[r.get("variant_sku") or r.get("size_label")] = r
+    return {sku: list(rows.values()) for sku, rows in pages.items()}
+
+
+@contextlib.contextmanager
+def old_mappers(on=True):
+    """The size mapping as it was before task #439, for the BEFORE numbers: a fit size (petite, leg length:
+    ozon_mapping.split_fit) maps to nothing. The regression fixture shows that no fit label had a Russian size
+    before and no other label changed."""
+    import upload_to_ozon as up
+    real = up.map_row_size
+
+    def before(row):
+        try:
+            if up.row_fit(row):
+                return None, None, "fit size: not mapped before task #439", None, None
+        except Exception:
+            pass
+        return real(row)
+    if on:
+        up.map_row_size = before
+    try:
+        yield
+    finally:
+        up.map_row_size = real
+
+
+def fill_demo_details(path, repo, now, log=print):
+    """Stored details for the M&S products of the demo database that wait for details and have a page in the
+    folder's products.csv, in the shape product_details_reader stores (its own ms_identity / ms_details /
+    store_ok). -> products stored."""
+    import product_details_reader as pdr
+    conn = pdb.connect(path)
+    try:
+        waiting = [dict(r) for r in conn.execute(
+            "SELECT * FROM products WHERE brand = 'M&S' AND status = 'needs_details'")]
+        try:
+            pages = csv_pages(os.path.join(repo, CSV_FILE),
+                              {k for r in waiting for k in (r.get("sku"), r.get("url")) if k})
+        except (OSError, csv.Error, ValueError) as e:
+            log(f"{CSV_FILE} not readable ({type(e).__name__}: {str(e)[:120]}) - no details stored")
+            return 0
+        stored = 0
+        for row in waiting:
+            rows = pages.get(row.get("sku")) or pages.get(row.get("url"))
+            if not rows or pdr.ms_identity(row, rows)[0] != "ok":
+                continue
+            data = pdr.ms_details(row, rows)
+            data["stock_source"] = DEMO_STOCK_SOURCE
+            pdr.store_ok(conn, row, data, now)
+            stored += 1
+        return stored
+    finally:
+        conn.close()
+
+
+def demo_db(path, repo=None, dictionaries=None, before=False, now=None, log=print):
+    """Build the demo database at path. -> exit code: 0 done, 1 no dictionaries / no list / an error, 2 a
+    refused path. No site or Ozon request."""
+    import ozon_mapping as om
+    repo = repo or pdb.HERE
+    refusal = demo_path_refusal(path, repo)
+    if refusal:
+        log(f"Demo database not built: {refusal}")
+        return 2
+    files = [dictionaries] if dictionaries else [os.path.join(repo, os.path.basename(om.DICT_CACHE_FILE)),
+                                                 om.DICT_CACHE_FILE]
+    if not any(om.use_cached_dictionaries(f) for f in files):
+        log(NO_DICTIONARIES)
+        log("Demo database not built: give --dictionaries FILE (python product_mapping.py --cache-dictionaries "
+            "--out FILE reads Ozon's lists once, read-only)")
+        return 1
+    doc = pdb.load_list(repo)
+    if doc is None:
+        log(f"Demo database not built: {pdb.LIST_FILE} missing or unreadable in {repo}")
+        return 1
+    now = pdb.parse_time(now) or datetime.now()
+    with old_mappers(before):
+        result, err = pdb.sync_from_site_products(doc, now, path=path)
+        if err:
+            log(f"Demo database not built: {err}")
+            return 1
+        log(pdb.summary_line(result).replace(pdb.DB_FILE, path))
+        stored = fill_demo_details(path, repo, now, log)
+        log("H&M: no offline source of product pages - no H&M details in the demo database")
+        result, err = remap(path, now=now)
+    if err:
+        log(f"Product mapping not updated: {err}")
+        return 1
+    for line in worklist_lines(mapping_worklist(path)):
+        log(line)
+    log(remap_line(result).replace(pdb.DB_FILE, path))
+    ms = (result.get("brands") or {}).get("M&S") or {}
+    log(f"Demo database{' (mappers as before task #439)' if before else ''}: M&S {ms.get('with_details', stored):,} products with "
+        f"details, ready {ms.get('ready', 0):,}, needs_mapping {ms.get('needs_mapping', 0):,}")
+    return 0
+
+
 def main(argv=None):
+    import argparse
     if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    args = list(sys.argv[1:] if argv is None else argv)
-    if args == ["--cache-dictionaries"]:
-        ok, text = cache_dictionaries()
+    ap = argparse.ArgumentParser(
+        description="Map status of the product database (task #439). The daily use is python product_db.py "
+                    "--remap | --worklist; this file's own commands are a manual dictionary read and a dev tool.")
+    ap.add_argument("--cache-dictionaries", action="store_true",
+                    help="read Ozon's size / colour lists once (read-only) into ozon_dictionaries.json")
+    ap.add_argument("--out", metavar="FILE", help="with --cache-dictionaries: also save them to FILE")
+    ap.add_argument("--demo-db", metavar="PATH",
+                    help="build a throwaway database at PATH from the folder's site_products.json and "
+                         "products.csv (no site / Ozon request; never the live database)")
+    ap.add_argument("--repo", default=None, metavar="FOLDER", help="with --demo-db: the folder with the files")
+    ap.add_argument("--dictionaries", metavar="FILE", help="with --demo-db: the dictionary cache to use")
+    ap.add_argument("--old-mappers", action="store_true",
+                    help="with --demo-db: fit sizes map to nothing, as before task #439 (the BEFORE numbers)")
+    a = ap.parse_args(argv)
+    if a.cache_dictionaries:
+        ok, text = cache_dictionaries(a.out)
         print(text)
         return 0 if ok else 1
-    print("usage: python product_mapping.py --cache-dictionaries   (read-only: Ozon's size / colour lists)\n"
-          "       python product_db.py --remap [--dry-run] | --worklist")
+    if a.demo_db:
+        return demo_db(a.demo_db, a.repo, a.dictionaries, a.old_mappers)
+    ap.print_usage()
+    print("       python product_db.py --remap [--dry-run] | --worklist")
     return 2
 
 

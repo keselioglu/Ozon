@@ -76,7 +76,8 @@ def test_import_one_row_per_list_entry_and_every_status_known():
     assert (x["first_seen"], x["last_seen"], x["gone_at"], x["details_read_at"]) == (BUILT, BUILT, None, None)
     assert (x["price_try"], x["sizes"], x["offers_in_stock"], x["supported"], x["on_ozon"]) == (499.95, 5, 3, 1, 0)
     assert x["ozon_type_id"] == 93244 and x["ozon_category_id"] == 200000933
-    assert x["category_map_status"] is None and x["size_map_status"] is None
+    # task #439: the category status comes from the name at the sync; sizes wait for the product page
+    assert x["category_map_status"] == "ok" and x["size_map_status"] is None and x["colour_map_status"] is None
     assert row("H&M", "1234567001")["code"] == "1234567001"
     assert all(x["status"] in pdb.STATUSES for x in pdb.rows())
     m = pdb.meta()

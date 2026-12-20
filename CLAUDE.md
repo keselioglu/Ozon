@@ -884,19 +884,40 @@ pick ready products. **This phase builds the database only: no job reads from it
   - `colour_map_status` ok / check (`map_color_to_ozon` / `hm_color`), `colour_map_detail` = the colour text.
   - **When**: after every detail read (`product_details_reader.store_ok` -> `mapping_of`), at the end of every
     sync (`sync_from_site_products`, result key `mapping`), and `python product_db.py --remap [--dry-run]` (one
-    transaction, a second run changes no row; meta `mapping` = the last remap). Last line `Product mapping: M&S
-    ready a, needs_mapping b; H&M ready c, needs_mapping d; saved product_db.sqlite`.
+    transaction, a second run changes no row; meta `mapping` = the last remap, with `dictionaries` true /
+    false). Last line `Product mapping: M&S ready a, needs_mapping b; H&M ready c, needs_mapping d; saved
+    product_db.sqlite`.
+  - **Category status without details** (`product_mapping.category_of`): the type is an offline keyword
+    cascade on the name, so every sync / remap also sets `category_map_status` (+ detail) of EVERY product that
+    is not on Ozon and not gone, from its list name, with no stored details and no dictionary cache (supported
+    -> ok / check, a department the job does not add -> not_supported; result keys `category_rows`,
+    `category_changed` per brand). A product with details gets it from the page's name as before. Size and
+    colour status still need stored details and the dictionaries. So the worklist's category groups and the
+    tab's "category mapped" bar carry real numbers from the first sync. Status rules are unchanged (no details
+    -> needs_details); a product with details but no size / colour status yet says "mapping not worked out yet".
+    About 15,000 rows, well under a second per sync (the whole 22,000-row demo build takes 11 s).
   - **Dictionaries offline**: `ozon_mapping` saves the size / colour / per-type size dictionaries a job loads to
     gitignored `ozon_dictionaries.json` (`use_cached_dictionaries()`, `offline_dictionaries()`: no loader calls
-    Ozon inside it). Without the file nothing is mapped: `Mapping not worked out: Ozon dictionaries not cached
-    yet ...` (exit 1), products read meanwhile say "mapping not worked out yet". `python product_mapping.py
-    --cache-dictionaries` reads them once (read-only); the 00:10 job writes them too. A bra is "check" ("Ozon's
-    bra size list not cached yet") until the Bra list is on file.
+    Ozon inside it). **No manual step**: the 00:10 new products job writes the file the first time its build
+    maps a size or a colour (a test runs the build's `map_row_size` over a fake Ozon read). Without the file a
+    sync still succeeds and sets the category status; sizes and colours wait, one line `Sizes and colours not
+    mapped: Ozon dictionaries not cached yet (ozon_dictionaries.json, written by the 00:10 new products job;
+    ...); category status of N product(s) worked out` (`python product_db.py --remap` then exits 1), and
+    products read meanwhile say "mapping not worked out yet". `python product_mapping.py --cache-dictionaries
+    [--out FILE]` reads them by hand (read-only). A bra is "check" ("Ozon's bra size list not cached yet")
+    until the Bra list is on file.
   - **Worklist** `product_mapping.mapping_worklist(db)` (pure, [] on any problem; `worklist_cells(row)` = the
     Treeview cells Brand | Kind | Group | Products | Labels | Examples) and `python product_db.py --worklist`:
     unmapped size labels grouped by pattern (`size_group`: petite, leg length, men's waist+leg, length in
-    inches, age sizes, bra cups, XXXL letters, shoe sizes, one size, other with the raw labels), unmapped
+    inches, age sizes, bra cups, XXXL letters, men's collar sizes, men's waist sizes, shoe sizes, one size,
+    other with the raw labels), unmapped
     colours and categories, per brand, most products first, each with its top labels and 3 examples.
+    Men's waist+leg is ONE group for "30 (UK 3029)", the inch-tail form "34 (UK 3431) - 31 in" (the tail = the
+    code's last two digits) and the form without a leading number (" (UK 3231)", waist 26-56 and leg 27-37);
+    "36 (UK 819) - 19 in" (a 3-digit code) stays "length in inches". "15 (UK 15)" / "16.5 (UK 16.5)" (leading
+    number = the UK value, 14-20) is "men's collar sizes (shirts)", and "38 (UK 38REG)" / "48 (UK 32REG)" (UK
+    value 26-56 = the waist, leading number the same or + 16) is "men's waist sizes"; neither carries the owner
+    note (the owner's answer covered waist+leg, kids, shoes, accessories). Grouping only: no mapper changed.
     `mapping_progress(db)` = per brand with_details / category_ok / size_ok (ok + partial) / colour_ok / ready.
   - **Not added yet, owner 2026-12-20 "All four"**: men's waist+leg trousers ("30 (UK 3029)"), kids, shoes and
     accessories are approved as the next things to add (follow-up tasks of epic #435). Here they stay check /
@@ -904,26 +925,41 @@ pick ready products. **This phase builds the database only: no job reads from it
     to be added next".
   - **Product DB tab**: the Category map / Size map / Colour map columns, the "sizes mapped" bar (ok + partial)
     and the "Mapping worklist" view read these columns (see "Product DB tab" below).
-  - **First build on this PC** (owner, once after the merge; none of it writes to Ozon): `python
-    product_mapping.py --cache-dictionaries` (Ozon's size / colour lists, read-only), `python product_db.py`
-    (the database from the saved product list), `python install_product_details_task.py` (task #438's reader),
-    then `python product_db.py --remap` once pages have been read. Until pages are read the worklist shows only
-    the departments the job does not add (2026-12-20, live list: M&S Kids 1,483, Accessories 217, Shoes 83; H&M
-    Accessories 640, Shoes 307, Kids 11) and no size group.
+  - **First days on this PC** (nothing here writes to Ozon; the only owner step is task #438's `python
+    install_product_details_task.py`): the first 00:10 job after the merge builds the database in its product
+    list step (category status and the worklist's category groups at once: 2026-12-20, live list: M&S Kids
+    1,483, Accessories 217, Shoes 83; H&M Accessories 640, Shoes 307, Kids 11) and writes the dictionary cache
+    when it builds its first product; from then every detail read and every sync maps sizes and colours, so
+    "sizes mapped" and "ready to push" rise as the details task reads pages. No `--remap` or
+    `--cache-dictionaries` by hand is needed.
+  - **Offline proof database** (dev tool, never scheduled): `python product_mapping.py --demo-db PATH [--repo
+    LIVE_FOLDER] [--dictionaries FILE] [--old-mappers]` builds a throwaway database at PATH from the folder's
+    `site_products.json` (the normal sync) and stores the crawler rows of its `products.csv` as the details of
+    the M&S products that wait for details (matched by page SKU or url, identity-checked and stored with the
+    reader's own `ms_identity` / `ms_details` / `store_ok`, `stock_source` "products.csv"); H&M gets no
+    details (no offline source). No site or Ozon request; it writes only PATH and refuses (exit 2) the live
+    database of the folder or of the code folder and any existing file inside them. Dictionaries: the folder's
+    `ozon_dictionaries.json`, else `--dictionaries`; none -> the no-dictionaries line, exit 1. It prints the
+    worklist, the `Product mapping: ...` line and `Demo database: M&S N products with details, ready R,
+    needs_mapping M`. `--old-mappers` = fit sizes map to nothing, as before the task (the BEFORE numbers).
+    `python product_db.py --remap | --worklist | --summary --db PATH` and `python health_product_db_check.py
+    --db PATH` then work on it.
   - **Now added, shown last**: the worklist ends with `KIND_ADDED` ("size (now added)") groups, "petite (PET)"
     and "leg length (...)", counting the products that have such a size in stock and mapped (note `ADDED_NOTE`).
     They are done, not work. A petite / leg-length label that still does not map (a men's "34 (UK 34LNG) -
     Long": UK 34 is outside the chart) stays in the plain "size" group of the same name.
   - 2026-12-20: the live folder had no product_db.sqlite and no stored details yet (the reader's task was not
-    registered), so the live database's ready count is 0 before and after. Measured instead on a temporary
-    database built from the live product list, with the stored pages of products.csv as the details of the 398
-    M&S products that wait for details and have a page there (Ozon ids from local files: 196 colours, Russian
-    sizes 38-62 only, so men's sizes above 62 count as unmapped; default price rules): **ready M&S 304 before
-    -> 308 after** (needs_mapping 94 -> 90; sizes ok 297, partial 16, none 85), and `health_product_db_check.py`
-    ended `Product database OK` on it. The gain is small there because the products already crawled and not on
-    Ozon are mostly men's trousers (waist+leg 30 products, inches 27, men's leg lengths outside the chart 22);
-    the wider products.csv numbers are under "Size handling". The real numbers come once the reader has read
-    pages (first build above).
+    registered), so the live database's ready count is 0 before and after. Measured instead with `--demo-db`
+    on the live product list and products.csv: 422 M&S products that wait for details have a page there that
+    passes the identity check (stand-in dictionaries from local files: the 196 colours of
+    colors_dictionary.txt, Russian sizes 38-62 and "universal", so men's sizes above 62 count as unmapped;
+    default price rules): **ready M&S 314 before (`--old-mappers`) -> 323 after** (needs_mapping 108 -> 99;
+    sizes ok 313, partial 16), a second `--remap` changed no row, and `health_product_db_check.py --db` ended
+    `Product database OK` with M&S category mapped 99%, sizes mapped 78%, ready to push 323 of 1,832. The gain
+    is small there because the products already crawled and not on Ozon are mostly men's trousers (waist+leg 51
+    products, men's waist sizes 24, men's leg lengths outside the chart 24); 69 products have a leg-length and
+    8 a petite size in stock that maps now. The wider products.csv numbers are under "Size handling". The real
+    numbers come once the reader has read pages.
 - **Sync** `sync_from_site_products(doc, now, path=None, brands=None, mark_seen=True, dry_run=False)` ->
   `(result, error)`, one transaction, idempotent:
   - every entry is upserted; first_seen is kept; last_seen and gone_at use the list's `built_at` (when the sites
@@ -1618,11 +1654,17 @@ What the Ozon checks cover:
   choices, or the table shows fewer rows than a brand has.
   Task #439 (`mapping_check`): also fails when a product with fresh details (read in the last 14 days,
   supported, not on Ozon, not gone) has no category / size / colour map status after a remap has run, a map
-  status is outside its allowed set (first 5 keys named), or the mapping worklist can't be built. Notes, not
-  failures: a database from before the map columns, no product with details yet, products waiting for their
-  first mapping because Ozon's dictionaries were never cached. Prints `map status: N of M product(s) with fresh
-  details mapped - category ok a, sizes ok b (partial c), colour ok d, ready e` and `mapping worklist: G
-  group(s): ...`.
+  status is outside its allowed set (first 5 keys named), or the mapping worklist can't be built. Since the
+  category status is set at every sync, it also fails when a product that is not on Ozon and not gone (with or
+  without details) has no category map status after a remap has run. Notes, not failures: a database from
+  before the map columns, no product with details yet, and products with details waiting for their size /
+  colour status while the last remap had no dictionaries (meta `mapping.dictionaries` false:
+  `ozon_dictionaries.json` is written by the 00:10 new products job; the note names the file and asks for no
+  command); once a remap ran with dictionaries a missing status is a problem. Prints `category status: N
+  product(s) not on Ozon have one`, `map status: N of M product(s) with fresh details mapped - category ok a,
+  sizes ok b (partial c), colour ok d, ready e` and `mapping worklist: G group(s): ...`. The live check keeps
+  failing with "product_db.sqlite missing" until the first 00:10 job after the merge has built the database
+  (the same on main since task #436); verify a branch on a `--demo-db` database with `--db`.
 - `job-product-details` / `product-details` (task #438, not pre_merge: live data). `job-product-details`: the
   scheduled task `OzonSales_ProductDetails` ran in the last 26 h with result 0. `product-details`:
   `health_product_details_check.py` (stdlib + product_db + the reader's queue rules, read-only, no site or Ozon

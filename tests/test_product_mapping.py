@@ -409,19 +409,21 @@ def test_remap_is_offline_idempotent_and_reports(dicts, capsys):
                  "size_map_detail = NULL, status = 'needs_details'")
     conn.close()
     dry, err = pdb.remap(now=NOW, dry_run=True)
-    assert err is None and dry["changed"] == 3 and dry["saved"] is False
+    assert err is None and dry["changed"] == 4 and dry["saved"] is False     # 3 with details + 1 category only
     assert product("M&S", a["sku"])["size_map_status"] is None                # a dry run writes nothing
     result, err = pdb.remap(now=NOW)
-    assert err is None and result["saved"] and result["changed"] == 3
+    assert err is None and result["saved"] and result["changed"] == 4
     assert result["brands"]["M&S"] == {"with_details": 2, "changed": 2, "ready": 1, "needs_mapping": 1,
-                                       "by_status": {"ready": 1, "needs_mapping": 1}}
+                                       "by_status": {"ready": 1, "needs_mapping": 1},
+                                       "category_rows": 1, "category_changed": 1}
     assert pm.remap_line(result) == ("Product mapping: M&S ready 1, needs_mapping 1; H&M ready 1, needs_mapping 0; "
                                      "saved product_db.sqlite")
     stamps = {k: product(b_, k)["updated_at"] for b_, k in (("M&S", a["sku"]), ("M&S", b["sku"]))}
     again, err = pdb.remap(now="2026-12-20T12:00:00")
     assert err is None and again["changed"] == 0                              # a second run changes no row
     assert {k: product("M&S", k)["updated_at"] for k in stamps} == stamps
-    assert product("M&S", "900000003")["status"] == "needs_details"           # no details: untouched
+    bare = product("M&S", "900000003")                                        # no details: the category only
+    assert (bare["status"], bare["category_map_status"], bare["size_map_status"]) == ("needs_details", "ok", None)
     assert pdb.meta()["mapping"]["brands"]["H&M"]["ready"] == 1
     assert pdb.counts()["M&S"] == {"ready": 1, "needs_mapping": 1, "needs_details": 1}
     # the CLI
@@ -445,7 +447,8 @@ def test_without_cached_dictionaries_nothing_is_mapped_and_nothing_is_called(mon
     result, err = pdb.remap(now=NOW)
     assert err is None and result["dictionaries"] is False and result["changed"] == 0
     assert pdb.main(["--remap"]) == 1
-    assert capsys.readouterr().out.strip() == pm.NO_DICTIONARIES
+    assert capsys.readouterr().out.strip().splitlines()[-1] ==         pm.NO_DICTIONARIES + "; category status of 1 product(s) worked out"
+    assert product("M&S", a["sku"])["category_map_status"] == "ok"            # the category needs no dictionaries
     # once the dictionaries are on file the same remap maps it
     with open(om.DICT_CACHE_FILE, "w", encoding="utf-8") as f:
         json.dump({"version": 1, "sizes": SIZES, "colours": COLOURS}, f)
@@ -496,6 +499,17 @@ def test_no_ozon_write_in_the_new_code():
     ("70 (UK 32E)", "bra_big"), ("75 (UK 34GG) - GG", "bra_big"), ("70 (UK 32B)", "bra"), ("75B", "bra"),
     ("XXXL (UK XXXLREG)", "big_letter"), ("XXXL (UK XXXLLNG) - Long", "big_letter"), ("6XL (UK 6XL)", "big_letter"),
     ("39.5 (UK 6)", "shoe"), ("ONESIZE", "one_size"), ("Standart (UK 1SIZE)", "one_size"),
+    # men's waist+leg with the leg as an inch tail is the same group as the plain 4-digit form
+    ("34 (UK 3431) - 31 in", "waist_leg"), ("32 (UK 3229) - 29", "waist_leg"), ("34 (UK 3431) - 33 in", "inches"),
+    # men's shirts by collar size: the leading number is the UK value, 14-20 in half steps
+    ("15 (UK 15)", "collar"), ("16.5 (UK 16.5)", "collar"), ("16 (UK 16)", "collar"), ("14 (UK 14)", "collar"),
+    ("20 (UK 20)", "collar"), ("39-42", "shoe"), ("37.5", "shoe"), ("35.5-38", "shoe"), ("21 (UK 21)", "shoe"),
+    ("44 (UK 16)", "shoe"),
+    # no leading number: a waist + leg code only when it reads as one
+    (" (UK 3231)", "waist_leg"), (" (UK 3231) - 31 in", "waist_leg"), (" (UK 1026) - 26", "inches"),
+    # men's waist-only sizes (the UK value is the waist; the leading number the same or the EU size)
+    ("38 (UK 38REG) - Regular", "men_waist"), ("48 (UK 32REG) - Regular", "men_waist"), ("38 (UK 38)", "men_waist"),
+    ("42 (UK 14REG)", "other"), ("36 (UK 8REG)", "other"),
     ("Tuhaf beden", "other"), ("", "other"), (None, "other"),
 ])
 def test_size_labels_are_grouped_by_pattern(label, group):
@@ -579,7 +593,8 @@ def test_health_check_passes_on_a_mapped_database(dicts, capsys):
     a, b = ms_entry(1), ms_entry(2)
     make_db([a, b, hm_entry(1)], built="2026-12-20T00:30:00")
     code, out = run_check(capsys)
-    assert code == 0 and "map status: no product with fresh details yet - not checked" in out
+    assert code == 0 and "map status: no product with fresh details yet - sizes and colours not checked" in out
+    assert "category status: 3 product(s) not on Ozon have one" in out
     store_ms(a, [("36 (UK 8REG)", 2)])
     store_ms(b, [("30 (UK 3029)", 2)])
     code, out = run_check(capsys)
@@ -647,3 +662,206 @@ def test_schema_version_3_adds_the_map_columns_to_an_older_database(tmp_path):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(products)")}
     assert set(pdb.ALL_COLS) <= cols and conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] == 1
     conn.close()
+
+
+# --- re-plan 2026-12-20: groups, category status without details, the offline demo database -------------------
+
+def test_collar_group_has_no_owner_note_and_waist_leg_is_one_group(dicts):
+    notes = {k: note for k, _title, note in pm.SIZE_GROUPS}
+    assert notes["collar"] == "" and notes["waist_leg"] == pm.OWNER_NEXT_NOTE and notes["shoe"] == pm.OWNER_NEXT_NOTE
+    ms = [ms_entry(n) for n in range(1, 5)]
+    make_db(ms)
+    store_ms(ms[0], [("30 (UK 3029)", 2)])
+    store_ms(ms[1], [("34 (UK 3431) - 31 in", 2), ("36 (UK 3633) - 33 in", 1)])
+    store_ms(ms[2], [("15 (UK 15)", 2), ("17 (UK 17)", 1)])    # odd collar sizes: the ones no mapper reads
+    store_ms(ms[3], [("36 (UK 819) - 19 in", 2)])
+    by = {r["group"]: r for r in pm.mapping_worklist() if r["kind"] == "size"}
+    assert by["men's waist+leg, e.g. 30 (UK 3029) / 30/32"]["products"] == 2          # both forms, one group
+    assert by["men's collar sizes (shirts), e.g. 15 (UK 15)"]["products"] == 1
+    assert by["men's collar sizes (shirts), e.g. 15 (UK 15)"]["note"] == ""
+    assert by["length in inches, e.g. 36 (UK 819) - 19 in"]["products"] == 1
+    for row in (product("M&S", e["sku"]) for e in ms):                                # the mappers did not move
+        assert row["size_map_status"] == "check"
+
+
+def test_category_status_is_set_at_the_sync_without_details_or_dictionaries(monkeypatch, capsys):
+    def no_call(*a, **k):
+        raise AssertionError("Ozon called")
+    monkeypatch.setattr(om, "call", no_call)
+    monkeypatch.setattr(ozon_client, "call", no_call)
+    monkeypatch.setattr(om, "_size_dict_cache", None)
+    monkeypatch.setattr(om, "_color_dict_cache", None)
+    ok, odd = ms_entry(1), ms_entry(2, name="Deri Kemer")
+    kids = ms_entry(3, department="Kids", category="Kids T-Shirt", label="T-Shirt", supported=False)
+    live = ms_entry(4, on_ozon=True)
+    dress = hm_entry(1)
+    doc = {"built_at": "2026-12-20T00:30:00", "sources": {}, "products": [ok, odd, kids, live, dress]}
+    result, err = pdb.sync_from_site_products(doc, now="2026-12-20T00:40:00")
+    assert err is None and result["saved"]                       # no dictionary cache: the sync still succeeds
+    assert result["mapping"]["dictionaries"] is False
+    assert result["mapping"]["brands"]["M&S"]["category_rows"] == 3
+    rows = {e["sku"] or e["article"]: product(e["brand"], e["sku"] or e["article"]) for e in doc["products"]}
+    assert [(r["category_map_status"], r["status"]) for r in rows.values()] == [
+        ("ok", "needs_details"), ("check", "needs_details"), ("not_supported", "not_supported"),
+        (None, "on_ozon"), ("ok", "needs_details")]
+    assert rows[odd["sku"]]["category_map_detail"] == "Trousers: no Ozon type for the name"
+    assert all(r["size_map_status"] is None and r["colour_map_status"] is None for r in rows.values())
+    # the worklist's category groups and the tab's 'category mapped' bar carry these numbers at once
+    groups = {(r["brand"], r["group"]): r["products"] for r in pm.mapping_worklist()}
+    assert groups == {("M&S", "category to confirm"): 1, ("M&S", "Kids: not added by the job"): 1}
+    bar = pdb.progress_summary(pdb.load_view())["brands"]["M&S"]["category_mapped"]
+    assert (bar["n"], bar["of"]) == (2, 3)                       # on Ozon 1 + category ok 1, of 3 supported
+    # a second sync changes no row; the CLI prints one note line for the missing dictionaries
+    stamps = {k: r["updated_at"] for k, r in rows.items()}
+    again, err = pdb.sync_from_site_products(doc, now="2026-12-20T09:00:00")
+    assert err is None and again["mapping"]["changed"] == 0
+    assert {k: product(r["brand"], k)["updated_at"] for k, r in rows.items()} == stamps
+    assert pm.remap_line(again["mapping"]) == pm.NO_DICTIONARIES + "; category status of 4 product(s) worked out"
+    # the health check: sizes / colours waiting for the dictionaries are a note, never a problem
+    conn = pdb.connect(pdb.db_path())
+    pdr.store_ok(conn, rows[ok["sku"]], pdr.ms_details(rows[ok["sku"]], ms_page(ok, [("36 (UK 8REG)", 2)])),
+                 datetime.fromisoformat("2026-12-20T10:20:00"))
+    conn.close()
+    code, out = run_check(capsys)
+    assert code == 0 and out[-1] == "Product database OK"
+    assert any(line.startswith("map status: 1 product(s) with details wait for their first mapping") and
+               "ozon_dictionaries.json" in line and "python " not in line for line in out)
+    assert "category status: 4 product(s) not on Ozon have one" in out
+    # a product not on Ozon without a category status after a remap is a problem
+    conn = pdb.connect(pdb.db_path())
+    conn.execute("UPDATE products SET category_map_status = NULL WHERE product_key = ?", (odd["sku"],))
+    conn.close()
+    code, out = run_check(capsys)
+    assert code == 1
+    assert ("PROBLEM: 1 product(s) not on Ozon have no category map status after a remap: "
+            f"M&S {odd['sku']}") in out
+
+
+def test_the_build_path_writes_the_dictionary_cache(monkeypatch):
+    """The 00:10 job needs no manual step: the first size / colour the build maps loads Ozon's lists and
+    ozon_mapping saves them, so the next sync / detail read can map offline."""
+    def fake_call(path, body, **kw):
+        assert path == "/v1/description-category/attribute/values"           # a read
+        return {"result": [{"value": "42", "id": 7}] if body["attribute_id"] == om.ATTR_SIZE
+                else [{"value": "black", "id": 9}]}
+    monkeypatch.setattr(om, "call", fake_call)
+    monkeypatch.setattr(om, "_size_dict_cache", None)
+    monkeypatch.setattr(om, "_color_dict_cache", None)
+    monkeypatch.setattr(om, "_type_size_dict_cache", {})
+    row = ms_page(ms_entry(1), [("36 (UK 8REG)", 2)])[0]
+    assert up.map_row_size(row)[:2] == (7, "42") and om.map_color_to_ozon("BLACK")[0] == 9
+    saved = json.load(open(om.DICT_CACHE_FILE, encoding="utf-8"))
+    assert saved["sizes"] == {"42": 7} and saved["colours"] == {"black": 9}
+    monkeypatch.setattr(om, "_size_dict_cache", None)
+    monkeypatch.setattr(om, "_color_dict_cache", None)
+    monkeypatch.setattr(om, "call", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(pm, "_load_rules", lambda: dict(RULES))
+    a = ms_entry(1)
+    make_db([a])
+    assert store_ms(a, [("36 (UK 8REG)", 2)])["status"] == "ready"           # mapped offline from the file
+
+
+CSV_COLS = ["url", "parent_sku", "ms_article_code", "gtin", "name", "brand", "description", "color", "price",
+            "currency", "availability", "rating_value", "review_count", "image_urls", "specs_json", "variant_sku",
+            "size_value", "size_label", "stock_count", "in_stock", "ms_article_code_source"]
+
+
+def _live_folder(tmp_path, entries, pages, dictionaries=True):
+    import csv
+    folder = tmp_path / "live"
+    folder.mkdir()
+    (folder / "site_products.json").write_text(json.dumps(
+        {"built_at": "2026-12-20T00:30:00", "sources": {}, "products": entries}), encoding="utf-8")
+    with open(folder / "products.csv", "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=CSV_COLS, extrasaction="ignore")
+        w.writeheader()
+        for rows in pages:
+            for r in rows:      # as pandas wrote it: stock as a float text, the flag as True / False
+                w.writerow(dict(r, stock_count=f"{float(r['stock_count']):.1f}", in_stock=str(r["in_stock"])))
+    if dictionaries:
+        (folder / "ozon_dictionaries.json").write_text(json.dumps(
+            {"version": 1, "sizes": SIZES, "colours": COLOURS}), encoding="utf-8")
+    return folder
+
+
+def test_demo_database_is_offline_and_stores_details_like_the_reader(tmp_path, monkeypatch, capsys):
+    import os
+    import socket
+
+    def no_net(*a, **k):
+        raise AssertionError("network used")
+    monkeypatch.setattr(socket, "create_connection", no_net)
+    monkeypatch.setattr(socket.socket, "connect", no_net)
+    monkeypatch.setattr(om, "call", no_net)
+    monkeypatch.setattr(ozon_client, "call", no_net)
+    monkeypatch.setattr(om, "_size_dict_cache", None)
+    monkeypatch.setattr(om, "_color_dict_cache", None)
+    monkeypatch.setattr(pm, "_load_rules", lambda: dict(RULES))
+    reg, fit, men, bare, live = (ms_entry(n) for n in range(1, 6))
+    live["on_ozon"] = True
+    pages = [ms_page(reg, [("36 (UK 8REG)", 2), ("38 (UK 10REG)", 0)]),
+             ms_page(fit, [("36 (UK 8SHT) - Short", 1), ("34 (UK 6LNG) - Long", 3)]),
+             ms_page(men, [("30 (UK 3029)", 2)]),
+             ms_page(live, [("36 (UK 8REG)", 2)]),
+             ms_page(dict(bare, article="T99999999"), [("36 (UK 8REG)", 2)])]      # another product's page
+    folder = _live_folder(tmp_path, [reg, fit, men, bare, live, hm_entry(1)], pages)
+    before_files = sorted(p.name for p in folder.iterdir())
+    demo = str(tmp_path / "demo.sqlite")
+    assert pm.main(["--demo-db", demo, "--repo", str(folder)]) == 0
+    out = capsys.readouterr().out.strip().splitlines()
+    assert out[-1] == "Demo database: M&S 3 products with details, ready 2, needs_mapping 1"
+    assert out[-2] == f"Product mapping: M&S ready 2, needs_mapping 1; H&M ready 0, needs_mapping 0; saved {demo}"
+    assert "H&M: no offline source of product pages - no H&M details in the demo database" in out
+    assert any("men's waist+leg" in line and "1 product(s)" in line for line in out)
+    assert sorted(p.name for p in folder.iterdir()) == before_files          # the folder is only read
+    assert not os.path.exists(pdb.db_path())                                 # and the default database untouched
+    conn = pdb.connect(demo, readonly=True)
+    stored = {r["product_key"]: dict(r) for r in conn.execute("SELECT * FROM product_details")}
+    status = {r["product_key"]: r["status"] for r in conn.execute("SELECT product_key, status FROM products")}
+    conn.close()
+    assert sorted(stored) == sorted(e["sku"] for e in (reg, fit, men))        # not the live one, not a wrong page
+    assert status[bare["sku"]] == "needs_details" and status[fit["sku"]] == "ready"
+    # the same shape the reader stores for the same crawler rows
+    row = dict(reg, product_key=reg["sku"], code=reg["article"])
+    want = pdr.ms_details(row, ms_page(reg, [("36 (UK 8REG)", 2), ("38 (UK 10REG)", 0)]))
+    got = stored[reg["sku"]]
+    assert got["stock_source"] == "products.csv" and got["result"] == "ok"
+    for col, value in want.items():
+        if col == "stock_source":
+            continue
+        if col == "raw_json":                 # the csv carries a few more (empty) columns per row: same variants
+            assert json.loads(got[col])["variants"] == json.loads(value)["variants"]
+            continue
+        assert got[col] == value, col
+    assert pdr.rows_from_raw(got["raw_json"])[0]["size_label"] == "36 (UK 8REG)"
+    # the health check passes on it, a second remap changes no row, the BEFORE numbers leave the fit sizes out
+    assert hc.main(["--db", demo, "--now", datetime.now().isoformat(timespec="seconds")]) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "Product database OK"
+    assert pdb.remap(demo)[0]["changed"] == 0
+    old = str(tmp_path / "before.sqlite")
+    assert pm.main(["--demo-db", old, "--repo", str(folder), "--old-mappers"]) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == (
+        "Demo database (mappers as before task #439): M&S 3 products with details, ready 1, needs_mapping 2")
+    assert up.map_row_size(pages[1][0])[0] is not None                        # the real mapper is back
+
+
+def test_demo_database_refuses_the_live_database_and_needs_dictionaries(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(om, "_size_dict_cache", None)
+    monkeypatch.setattr(om, "_color_dict_cache", None)
+    monkeypatch.setattr(om, "call", lambda *a, **k: 1 / 0)
+    folder = _live_folder(tmp_path, [ms_entry(1)], [], dictionaries=False)
+    live = folder / pdb.DB_FILE
+    other = folder / "notes.txt"
+    other.write_text("keep", encoding="utf-8")
+    for path in (str(live), pdb.db_path(), str(ROOT / pdb.DB_FILE), str(other)):
+        assert pm.main(["--demo-db", path, "--repo", str(folder)]) == 2
+        assert capsys.readouterr().out.startswith("Demo database not built: ")
+    assert not live.exists() and other.read_text(encoding="utf-8") == "keep"
+    demo = tmp_path / "demo.sqlite"
+    assert pm.main(["--demo-db", str(demo), "--repo", str(folder)]) == 1      # no dictionary cache anywhere
+    assert capsys.readouterr().out.splitlines()[0] == pm.NO_DICTIONARIES and not demo.exists()
+    cache = tmp_path / "dicts.json"
+    cache.write_text(json.dumps({"version": 1, "sizes": SIZES, "colours": COLOURS}), encoding="utf-8")
+    monkeypatch.setattr(pm, "_load_rules", lambda: dict(RULES))
+    assert pm.main(["--demo-db", str(demo), "--repo", str(folder), "--dictionaries", str(cache)]) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1].startswith("Demo database: M&S 0 products with details")

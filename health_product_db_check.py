@@ -19,9 +19,11 @@ Fails when:
 
 Task #439 (mapping_check): every product with fresh details (read in the last 14 days, supported, not on Ozon,
 not gone) has its three map statuses (category / size / colour), each from its allowed set (the count and the
-first 5 keys are named otherwise), and the mapping worklist helper runs on this database. Notes, not failures:
-a database from before the map columns, no product with details yet, and products that wait for their first
-mapping because no remap has run yet (Ozon's dictionaries not cached: ozon_dictionaries.json).
+first 5 keys are named otherwise), and the mapping worklist helper runs on this database. Every product that is
+not on Ozon and not gone (with or without details) has a category map status once a remap has run (every sync
+ends with one). Notes, not failures: a database from before the map columns, no product with details yet, and
+products with details that wait for their size / colour status while no remap has run with Ozon's dictionaries
+(ozon_dictionaries.json, written by the 00:10 new products job the first time it builds a product).
 
 Prints one line per brand, the last sync, one "Product DB tab ..." line per brand and total (the progress card's
 six bars), the last sync's notes, one PROBLEM: line per problem, then "Product
@@ -122,18 +124,41 @@ def mapping_check(path, now=None):
                 "FROM products WHERE supported = 1 AND on_ozon = 0 AND gone_at IS NULL "
                 "AND details_read_at IS NOT NULL AND details_read_at >= ? ORDER BY brand, product_key",
                 (cutoff,)).fetchall()
-            remapped = conn.execute("SELECT 1 FROM meta WHERE key = 'mapping'").fetchone() is not None
+            stored = conn.execute("SELECT value FROM meta WHERE key = 'mapping'").fetchone()
+            no_cat = conn.execute(
+                "SELECT brand, product_key FROM products WHERE on_ozon = 0 AND gone_at IS NULL "
+                "AND category_map_status IS NULL ORDER BY brand, product_key").fetchall()
+            cat_total = conn.execute("SELECT COUNT(*) FROM products WHERE on_ozon = 0 AND gone_at IS NULL "
+                                     "AND category_map_status IS NOT NULL").fetchone()[0]
         finally:
             conn.close()
+        remapped = stored is not None
+        with_dicts = False     # did the last remap have Ozon's dictionaries (a line from before the key: yes)
+        if remapped:
+            try:
+                last = json.loads(stored[0] or "{}")
+                with_dicts = bool(last.get("dictionaries", True)) if isinstance(last, dict) else True
+            except Exception:
+                with_dicts = True
+        if no_cat and remapped:
+            problems.append(f"{len(no_cat):,} product(s) not on Ozon have no category map status after a remap: "
+                            + ", ".join(f"{r[0]} {r[1]}" for r in no_cat[:5]))
+        elif no_cat:
+            notes.append(f"map status: {len(no_cat):,} product(s) wait for their category status (no remap has "
+                         f"run yet; the next sync runs one)")
+        lines.append(f"category status: {cat_total:,} product(s) not on Ozon have one"
+                     + (f", {len(no_cat):,} without" if no_cat else ""))
         if not rows:
-            notes.append("map status: no product with fresh details yet - not checked")
+            notes.append("map status: no product with fresh details yet - sizes and colours not checked")
         missing = [r for r in rows if None in (r[2], r[3], r[4])]
+        if no_cat and remapped:          # already reported above: here only the size / colour part
+            missing = [r for r in missing if None in (r[3], r[4])]
         allowed = ((2, "category", pdb.CATEGORY_MAP), (3, "size", pdb.SIZE_MAP), (4, "colour", pdb.COLOUR_MAP))
         bad = [(r, name) for r in rows for i, name, ok in allowed if r[i] is not None and r[i] not in ok]
-        if missing and not remapped:
+        if missing and not with_dicts:
             notes.append(f"map status: {len(missing):,} product(s) with details wait for their first mapping "
-                         f"(no remap has run yet: Ozon's dictionaries were not cached; python product_mapping.py "
-                         f"--cache-dictionaries, then python product_db.py --remap)")
+                         f"(no remap has run with Ozon's dictionaries yet: ozon_dictionaries.json is written by "
+                         f"the 00:10 new products job; the next sync or detail read maps them)")
         elif missing:
             problems.append(f"{len(missing):,} product(s) with fresh details have no category / size / colour "
                             f"map status: " + ", ".join(f"{r[0]} {r[1]}" for r in missing[:5]))
