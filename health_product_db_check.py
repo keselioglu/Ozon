@@ -11,7 +11,11 @@ Fails when:
   - product_db.sqlite is missing, not a SQLite database, has no products table or can't be read;
   - the last sync (meta last_sync_at) is missing, unreadable or older than 26 h (exactly 26 h passes);
   - M&S or H&M has no rows;
-  - a row has a status outside product_db.STATUSES (the count and the first 5 keys are named).
+  - a row has a status outside product_db.STATUSES (the count and the first 5 keys are named);
+  - (task #437) the app's Product DB tab helpers fail on this database: load_view / progress_summary /
+    db_rows / progress_text / db_asof / filter_options raise or can't read it, a brand or the total has no
+    progress entry, one of the six bars is missing, a percentage is outside 0-100, a bar has no text, or a
+    brand with products gets no table rows. Not checked for a missing file (reported above).
 
 Task #439 (mapping_check): every product with fresh details (read in the last 14 days, supported, not on Ozon,
 not gone) has its three map statuses (category / size / colour), each from its allowed set (the count and the
@@ -19,7 +23,8 @@ first 5 keys are named otherwise), and the mapping worklist helper runs on this 
 a database from before the map columns, no product with details yet, and products that wait for their first
 mapping because no remap has run yet (Ozon's dictionaries not cached: ozon_dictionaries.json).
 
-Prints one line per brand, the last sync, the last sync's notes, one PROBLEM: line per problem, then "Product
+Prints one line per brand, the last sync, one "Product DB tab ..." line per brand and total (the progress card's
+six bars), the last sync's notes, one PROBLEM: line per problem, then "Product
 database OK" or "Product database: N problem(s)"; exit 1 on a problem, 0 otherwise.
   python health_product_db_check.py
   python health_product_db_check.py --db PATH --now 2026-12-20T11:00:00
@@ -155,6 +160,53 @@ def mapping_check(path, now=None):
     return lines, problems, notes
 
 
+def tab_check(path, now=None):
+    """(lines, problems) for the app's Product DB tab (task #437): the same pure helpers the tab calls, on
+    the database at path (read-only). Never raises: a helper that raises is a problem."""
+    lines, problems = [], []
+    try:
+        snap = pdb.load_view(path)
+        if not isinstance(snap, dict) or snap.get("status") != "ok":
+            detail = (snap or {}).get("error") or (snap or {}).get("status") if isinstance(snap, dict) else snap
+            return lines, [f"Product DB tab: the database can't be loaded for the tab ({detail})"]
+        asof, _stale = pdb.db_asof(snap, now)
+        summary = pdb.progress_summary(snap)
+        options = pdb.filter_options(snap)
+        for name in ("brand", "status", "category", "map_status"):
+            if not (options.get(name) or [])[:1] == [pdb.ALL]:
+                problems.append(f"Product DB tab: the {name} filter has no choices")
+        have = {}
+        for r in snap.get("rows") or []:
+            have[r.get("brand")] = have.get(r.get("brand"), 0) + 1
+        entries = [(b, (summary.get("brands") or {}).get(b)) for b in pdb.BRANDS] + [("Total", summary.get("total"))]
+        for name, entry in entries:
+            if not isinstance(entry, dict):
+                problems.append(f"Product DB tab: no progress entry for {name}")
+                continue
+            texts = []
+            for key, title in pdb.PROGRESS_BARS:
+                bar = entry.get(key)
+                if not isinstance(bar, dict) or not all(k in bar for k in ("n", "of", "pct")):
+                    problems.append(f"Product DB tab: {name} has no '{title}' bar")
+                    continue
+                pct = bar["pct"]
+                if pct is not None and not (isinstance(pct, (int, float)) and 0 <= pct <= 100):
+                    problems.append(f"Product DB tab: {name} '{title}' is {pct!r}%, outside 0-100")
+                text = pdb.progress_text(bar)
+                if not isinstance(text, str) or not text:
+                    problems.append(f"Product DB tab: {name} '{title}' has no text")
+                texts.append(f"{title.lower()} {text}")
+            lines.append(f"Product DB tab {name}: " + ", ".join(texts))
+        for brand in pdb.BRANDS:
+            shown = len(pdb.db_rows(snap, {"brand": brand}, "", "code"))
+            if have.get(brand) and shown != have[brand]:
+                problems.append(f"Product DB tab: the table shows {shown:,} of {have[brand]:,} {brand} products")
+        lines.append(f"Product DB tab: {asof}, {pdb.count_text(len(snap.get('rows') or []), len(snap.get('rows') or []))}")
+    except Exception as e:
+        problems.append(f"Product DB tab: a helper failed ({type(e).__name__}: {e})")
+    return lines, problems
+
+
 def main(argv=None):
     if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -163,9 +215,12 @@ def main(argv=None):
     ap.add_argument("--db", default=None, metavar="PATH", help="the database file")
     ap.add_argument("--now", default=None, metavar="ISO", help="check as of this time (tests)")
     args = ap.parse_args(argv)
-    lines, problems, notes = check(args.db or pdb.db_path(), args.now)
-    if lines:   # the database could be read: the map statuses too (task #439)
-        more = mapping_check(args.db or pdb.db_path(), args.now)
+    path = args.db or pdb.db_path()
+    lines, problems, notes = check(path, args.now)
+    if lines:   # the database could be read (a missing / unreadable one is already reported)
+        tab_lines, tab_problems = tab_check(path, args.now)
+        lines, problems = lines + tab_lines, problems + tab_problems
+        more = mapping_check(path, args.now)   # the map statuses (task #439)
         lines, problems, notes = lines + more[0], problems + more[1], notes + more[2]
     for line in lines:
         print(line)

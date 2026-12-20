@@ -505,10 +505,11 @@ def test_sizes_and_catalog_freshness_are_gone():
     # task #400: the separate Products tab has its own 'Products' title and 'Sizes' column; the guard is
     # about the Overview, so only that tab's class and its PRODUCTS_* / TAB_PRODUCTS constants are left out
     # (2026-12-15: also New Product Adding's CATEGORY_TABLE_COLUMNS, the owner's Excel headings)
+    # (task #439: also the Product DB tab's PRODUCT_DB_* constants: its Mapping worklist has a 'Products' column)
     products_tab = {id(n) for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "ProductsTab"
                     for n in ast.walk(c)}
     products_tab |= {id(n) for a in tree.body if isinstance(a, ast.Assign)
-                     and any(isinstance(t, ast.Name) and (t.id.startswith("PRODUCTS_") or t.id in ("TAB_PRODUCTS", "CATEGORY_TABLE_COLUMNS"))
+                     and any(isinstance(t, ast.Name) and (t.id.startswith(("PRODUCTS_", "PRODUCT_DB_")) or t.id in ("TAB_PRODUCTS", "CATEGORY_TABLE_COLUMNS"))
                              for t in a.targets)
                      for n in ast.walk(a)}
     strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)

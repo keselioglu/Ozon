@@ -672,6 +672,312 @@ def due_for_details(brand=None, now=None, limit=None, max_age_days=DETAILS_MAX_A
     return _read(path, lambda conn: [dict(r) for r in conn.execute(sql, args)], [])
 
 
+# --- the app's Product DB tab (task #437): pure, Tk-free, read-only helpers that never raise -----------------
+
+VIEW_STALE_HOURS = 26
+VIEW_READ_TIMEOUT_S = 5
+NO_DB_TEXT = "No product database yet"
+UNREADABLE_DB_TEXT = f"{DB_FILE} is unreadable"
+DASH = "—"
+MAP_OK = "ok"                  # the category / colour map status compute_status accepts as mapped
+SIZE_MAPPED = SIZE_READY       # sizes: "partial" counts too (task #439: the product is added with the sizes that map)
+MAP_EMPTY = "empty"            # the map-status filter's choice for "not processed yet"
+ALL = "All"
+STATUS_LABELS = {"on_ozon": "On Ozon", "ready": "Ready", "needs_details": "Needs details",
+                 "needs_mapping": "Needs mapping", "not_supported": "Not supported", "gone": "Gone"}
+# the progress card's bars, in display order: (key, title)
+PROGRESS_BARS = (("codes_found", "Codes found"), ("details_read", "Details read"),
+                 ("category_mapped", "Category mapped"), ("sizes_mapped", "Sizes mapped"),
+                 ("ready_to_push", "Ready to push"), ("on_ozon", "On Ozon"))
+PROGRESS_NOTE = ("% of: codes found and on Ozon = the brand's products on the site (gone left out); details read, "
+                 "category mapped and sizes mapped = the products the job can add, with those already on Ozon "
+                 "counted as done (sizes: at least one in-stock size maps); ready to push = the products the job "
+                 "can add that are not on Ozon yet.")
+DB_SORTS = (("Code", "code"), ("Name", "name"), ("Status", "status"), ("Price", "price"),
+            ("Last details read", "details"))
+_VIEW_COLS = ("brand", "product_key", "code", "url", "name", "department", "category", "price_try", "gone_at",
+              "status", "details_read_at", "category_map_status", "size_map_status")
+_VIEW_MORE_COLS = ("colour_map_status",)   # task #439; a database from before that migration has none (dashes)
+_STATUS_ORDER = {s: i for i, s in enumerate(STATUSES)}
+
+
+def open_readonly(path=None):
+    """A read-only connection for the app (SQLite URI mode=ro: this connection can't write, and a WAL
+    database never makes a reader wait for a job's write). Never immutable=1: jobs write to the file. A missing
+    file is never created: None. None on any problem; never raises."""
+    try:
+        path = path or db_path()
+        if not os.path.isfile(path):
+            return None
+        from pathlib import Path
+        return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=VIEW_READ_TIMEOUT_S)
+    except Exception:
+        return None
+
+
+def _fold(text):
+    """Lower case for the search, Turkish dotted / dotless i folded to i."""
+    return str(text).replace("İ", "i").replace("ı", "i").lower()
+
+
+_SORT_LETTERS = str.maketrans("çğöşü", "cgosu")
+
+
+def _name_key(text):
+    """Sort key of a name: Turkish letters next to their plain ones (ç with c), not after z."""
+    return _fold(text).translate(_SORT_LETTERS)
+
+
+def _link_text(url):
+    try:
+        tail = str(url).split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+        return (tail[:47] + "...") if len(tail) > 50 else (tail or DASH)
+    except Exception:
+        return DASH
+
+
+def _view_row(rec):
+    brand, key, code, url, name, department, category, price, gone_at, status, read_at, cat_map, size_map = rec[:13]
+    colour_map = _text(rec[13]) if len(rec) > 13 else None
+    price = _float(price)
+    read = parse_time(read_at)
+    cat_map, size_map = _text(cat_map), _text(size_map)
+    code = _text(code) or _text(key) or ""
+    name = _text(name) or ""
+    return {"key": f"{brand}:{key}", "brand": brand, "code": code, "name": name or DASH,
+            "category": _text(category) or DASH, "department": _text(department) or "",
+            "status": STATUS_LABELS.get(status, str(status) if status else DASH), "status_key": status,
+            "category_map": cat_map or DASH, "size_map": size_map or DASH,
+            "colour_map": colour_map or DASH,
+            "category_map_key": cat_map, "size_map_key": size_map, "colour_map_key": colour_map,
+            "price": f"₺{price:,.2f}" if price is not None else DASH, "price_value": price,
+            "details_read": f"{read:%Y-%m-%d %H:%M}" if read else (_text(read_at) or DASH),
+            "details_at": _text(read_at) or "", "gone_at": _text(gone_at),
+            "link": _link_text(url) if url else DASH, "url": _text(url),
+            "search": _fold(f"{code} {name} {key}")}
+
+
+def load_view(path=None):
+    """The database as the Product DB tab's snapshot, read through open_readonly and closed again:
+    {status 'ok' | 'missing' | 'unreadable', error, path, synced_at, source_built_at, rows [display row]}.
+    A display row has the table's texts (brand, code, name, category, status, category_map, size_map, colour_map, price,
+    details_read, link; an empty value is a dash) plus key, url and the raw values the filters use. This is
+    the `db` argument of progress_summary / db_rows / filter_options / db_asof. Never raises."""
+    snap = {"status": "missing", "error": None, "path": None, "synced_at": None, "source_built_at": None,
+            "rows": []}
+    try:
+        path = path or db_path()
+        snap["path"] = str(path)
+        if not os.path.isfile(path):
+            return snap
+        conn = open_readonly(path)
+        if conn is None:
+            snap.update(status="unreadable", error="could not be opened")
+            return snap
+        try:
+            have = {r[1] for r in conn.execute("PRAGMA table_info(products)")}
+            cols = _VIEW_COLS + tuple(c for c in _VIEW_MORE_COLS if c in have)
+            recs = conn.execute(f"SELECT {', '.join(cols)} FROM products").fetchall()
+            try:
+                m = dict(conn.execute("SELECT key, value FROM meta").fetchall())
+            except Exception:
+                m = {}
+        finally:
+            conn.close()
+        snap["rows"] = [_view_row(r) for r in recs]
+        snap["synced_at"] = _text(m.get("last_sync_at"))
+        snap["source_built_at"] = _text(m.get("source_built_at"))
+        snap["status"] = "ok"
+    except Exception as e:
+        snap.update(status="unreadable", error=f"{type(e).__name__}: {e}", rows=[])
+    return snap
+
+
+def _view_rows(db):
+    try:
+        rows_ = db.get("rows") if isinstance(db, dict) and db.get("status") == "ok" else None
+        return [r for r in rows_ if isinstance(r, dict)] if isinstance(rows_, list) else []
+    except Exception:
+        return []
+
+
+def _bar(n, of):
+    pct = None if not of else max(0.0, min(100.0, 100.0 * n / of))
+    return {"n": n, "of": of, "pct": pct}
+
+
+def _progress_entry(by_status, cat_ok, size_ok, codes):
+    g = lambda s: by_status.get(s, 0)   # noqa: E731
+    site = sum(n for s, n in by_status.items() if s != "gone")
+    to_add = g("ready") + g("needs_details") + g("needs_mapping")     # supported, not on Ozon yet
+    supported = g("on_ozon") + to_add
+    return {"codes_found": _bar(site, site),
+            "details_read": _bar(g("on_ozon") + g("ready") + g("needs_mapping"), supported),
+            "category_mapped": _bar(g("on_ozon") + cat_ok, supported),
+            "sizes_mapped": _bar(g("on_ozon") + size_ok, supported),
+            "ready_to_push": _bar(g("ready"), to_add),
+            "on_ozon": _bar(g("on_ozon"), site),
+            "gone": g("gone"), "codes": codes}
+
+
+def progress_summary(db):
+    """The progress card's numbers: {brands: {'M&S': entry, 'H&M': entry}, total: entry, gone: {brand: n}}.
+    entry = the six PROGRESS_BARS keys, each {n, of, pct} (pct 0-100, None when `of` is 0), plus `gone` (rows
+    no longer on the site, left out of every bar) and `codes` (distinct product codes on the site: one M&S
+    T-code can have several colour pages).
+
+    With site = rows not gone and supported = site rows the job can add (status on_ozon, ready, needs_details
+    or needs_mapping; not_supported left out):
+      codes_found      n = of = site
+      details_read     n = on Ozon + details read and fresh (status ready or needs_mapping); of = supported
+      category_mapped  n = on Ozon + not on Ozon with category_map_status "ok";              of = supported
+      sizes_mapped     n = on Ozon + not on Ozon with size_map_status "ok" or "partial"      of = supported
+                       (task #439: at least one in-stock size maps, so the product can be added)
+      ready_to_push    n = status ready;  of = supported and not on Ozon (ready + needs_details + needs_mapping)
+      on_ozon          n = status on_ozon; of = site
+    A product already on Ozon counts as done for details and mapping, so a finished database reads 100% on
+    details, category, sizes and ready. Total = both brands summed, then the percentages. Never raises."""
+    data = {b: {"by": {}, "cat": 0, "size": 0, "codes": set()} for b in BRANDS}
+    try:
+        for r in _view_rows(db):
+            d = data.get(r.get("brand"))
+            if d is None:
+                continue
+            status = r.get("status_key")
+            d["by"][status] = d["by"].get(status, 0) + 1
+            if status in ("ready", "needs_details", "needs_mapping"):
+                d["cat"] += r.get("category_map_key") == MAP_OK
+                d["size"] += r.get("size_map_key") in SIZE_MAPPED
+            if status != "gone":
+                d["codes"].add(r.get("code"))
+    except Exception:
+        data = {b: {"by": {}, "cat": 0, "size": 0, "codes": set()} for b in BRANDS}
+    brands = {b: _progress_entry(d["by"], d["cat"], d["size"], len(d["codes"])) for b, d in data.items()}
+    total_by = {}
+    for d in data.values():
+        for s, n in d["by"].items():
+            total_by[s] = total_by.get(s, 0) + n
+    total = _progress_entry(total_by, sum(d["cat"] for d in data.values()),
+                            sum(d["size"] for d in data.values()), sum(len(d["codes"]) for d in data.values()))
+    return {"brands": brands, "total": total, "gone": {b: e["gone"] for b, e in brands.items()}}
+
+
+def progress_text(bar):
+    """A bar's text: '7,399 · 100%', '1,204 of 5,100 · 24%', or a dash when there is nothing to count (`of` 0
+    or not a bar). A share above 0 and under 1% reads '<1%'; under 100% never rounds up to 100%. Never raises."""
+    try:
+        n, of, pct = int(bar["n"]), int(bar["of"]), bar["pct"]
+        if not of or pct is None:
+            return DASH
+        pct = max(0.0, min(100.0, float(pct)))
+        share = "<1%" if 0 < pct < 1 else f"{int(pct)}%"
+        return f"{n:,} · {share}" if n == of else f"{n:,} of {of:,} · {share}"
+    except Exception:
+        return DASH
+
+
+def _sort_name(sort):
+    names = {key for _label, key in DB_SORTS}
+    return sort if sort in names else dict(DB_SORTS).get(sort, "code")
+
+
+def _wanted(filters, name):
+    try:
+        value = (filters or {}).get(name)
+    except Exception:
+        return None
+    if value is None or not str(value).strip() or str(value).strip() == ALL:
+        return None
+    return str(value).strip()
+
+
+def db_rows(db, filters=None, search="", sort="code"):
+    """The table's rows (load_view's display rows; do not change them), filtered and sorted.
+    filters = {brand, status, category, map_status}; 'All' / None / missing = no filter. status takes the label
+    ('Needs details') or the key; map_status matches ANY of the category / size / colour map columns, 'empty' =
+    category or size map not filled yet. search: case-insensitive, every word must be in code / name / page key.
+    sort (label or key of DB_SORTS): code, name, status, price (lowest first, none last), details (newest
+    first, never read last). Gone products are included (filter them with status Gone). [] on any problem."""
+    try:
+        out = _view_rows(db)
+        brand, status = _wanted(filters, "brand"), _wanted(filters, "status")
+        category, map_status = _wanted(filters, "category"), _wanted(filters, "map_status")
+        if brand:
+            out = [r for r in out if r["brand"] == brand]
+        if status:
+            out = [r for r in out if status in (r["status"], r["status_key"])]
+        if category:
+            out = [r for r in out if r["category"] == category]
+        if map_status == MAP_EMPTY:
+            out = [r for r in out if not r["category_map_key"] or not r["size_map_key"]]
+        elif map_status:
+            out = [r for r in out if map_status in (r["category_map_key"], r["size_map_key"],
+                                                    r.get("colour_map_key"))]
+        words = _fold(search or "").split()
+        for w in words:
+            out = [r for r in out if w in r["search"]]
+        sort = _sort_name(sort)
+        base = lambda r: (r["brand"], r["code"], r["key"])   # noqa: E731
+        if sort == "name":
+            out.sort(key=lambda r: (_name_key(r["name"]),) + base(r))
+        elif sort == "status":
+            out.sort(key=lambda r: (_STATUS_ORDER.get(r["status_key"], 99),) + base(r))
+        elif sort == "price":
+            out.sort(key=lambda r: (r["price_value"] is None, r["price_value"] or 0.0) + base(r))
+        elif sort == "details":
+            out.sort(key=base)
+            out.sort(key=lambda r: r["details_at"], reverse=True)   # stable: newest first, never read last
+        else:
+            out.sort(key=base)
+        return out
+    except Exception:
+        return []
+
+
+def filter_options(db):
+    """The comboboxes' choices: {brand, status, category, map_status}, each starting with 'All'. Categories and
+    map statuses are the ones in the database (sorted); map_status always offers 'empty'. Never raises."""
+    opts = {"brand": [ALL] + list(BRANDS), "status": [ALL] + [STATUS_LABELS[s] for s in STATUSES],
+            "category": [ALL], "map_status": [ALL, MAP_EMPTY]}
+    try:
+        rows_ = _view_rows(db)
+        opts["category"] += sorted({r["category"] for r in rows_ if r["category"] != DASH}, key=_name_key)
+        maps = {v for r in rows_ for v in (r["category_map_key"], r["size_map_key"], r.get("colour_map_key"))
+                if v and v != MAP_EMPTY}
+        opts["map_status"] += sorted(maps)
+    except Exception:
+        pass
+    return opts
+
+
+def db_asof(db, now=None):
+    """(text, stale) for the tab's header: 'database as of 2026-12-20 00:41', with ' (older than 26h)' and
+    stale True past VIEW_STALE_HOURS or without a readable last sync; no database -> ('No product database
+    yet', True); unreadable -> ('product_db.sqlite is unreadable', True). Never raises."""
+    try:
+        if not isinstance(db, dict) or db.get("status") in (None, "missing"):
+            return NO_DB_TEXT, True
+        if db.get("status") != "ok":
+            return UNREADABLE_DB_TEXT, True
+        synced = parse_time(db.get("synced_at"))
+        if synced is None:
+            return "database as of ? (no sync recorded)", True
+        text = f"database as of {synced:%Y-%m-%d %H:%M}"
+        if ((parse_time(now) or datetime.now()) - synced).total_seconds() > VIEW_STALE_HOURS * 3600:
+            return f"{text} (older than {VIEW_STALE_HOURS}h)", True
+        return text, False
+    except Exception:
+        return NO_DB_TEXT, True
+
+
+def count_text(shown, total):
+    """'1,204 of 21,975 products'. Never raises."""
+    try:
+        return f"{int(shown):,} of {int(total):,} products"
+    except Exception:
+        return ""
+
+
 # --- CLI --------------------------------------------------------------------------------------------------
 
 def load_list(repo=None):
