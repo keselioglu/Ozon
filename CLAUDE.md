@@ -1089,6 +1089,43 @@ been changed on Ozon.** The live listings change only on the owner's go.
   before); `run_new_products.bat`'s header; the `why` of `ru-size-rules` in `health_checks.json`; this section.
 - Check `ru-size-rules`. Tests: `tests/test_ru_size_rules.py`, `tests/test_size_edit_push.py`.
 
+## SEO dry-run pipeline (`seo_pipeline/`, owner 2026-12-19)
+
+Owner: implement `Ozon_SEO_Kit/Ozon_Claude_Code_Prompt.md` (the kit, from Downloads), with "product accuracy, Russian
+marketplace SEO visibility, natural Russian content and minimum AI operating cost", "deterministic code wherever
+possible", Haiku only for wording; no Ozon writes and no paid benchmark until the owner has seen the offline results.
+**A dry run only: nothing reads or writes Ozon, no job imports it, `improve_content.py` is unchanged.**
+- **Data**: `seo_kit/` (git-ignored, self-ignoring `.gitignore`): `Ozon_SEO_Rules.json` v2.0 (never modified),
+  `Ozon_Search_Queries_Normalized.csv` (9,969 rows; sha256 and count checked against the rulebook), `offers.jsonl`
+  (the 20 test offers), `schema_snapshot.json`, `baseline.json` (scoring only: read by `benchmark.py`, never by
+  generation or ranking; a test checks this). `SEO_KIT_DIR` overrides the folder.
+- **Flow** (`pipeline.run_offer`): `facts.extract` (confirmed / unknown / disputed with evidence; shell, lining,
+  gusset kept apart; holds for identity / article / colour / type conflicts and a pack count without a unit) ->
+  `retrieval.search` (stem index over all rows; a query with any unsupported word is rejected with its reason;
+  rank = intent, exact noun, audience, specificity capped at 2 concepts, popularity, conversion, csv_row; max 10
+  candidates, 1 primary, up to 5 supporting; measured / suggested / lookup_incomplete) -> `shade.preview` (10097
+  is never written: review until a colour group and approval exist) -> `fields.propose` (dictionary IDs only from
+  the schema, never invented; a live value that differs goes to review) -> `copygen` (one Haiku request per offer
+  not on hold: title and Russian text from verified facts only, JSON schema, at most one repair retry) ->
+  `validate` (4191 300-480 code points after CRLF->LF and trim, claim check against the facts, Latin, brands,
+  sizes, percentages) -> `decide` (hold -> changes [] always; review -> affected fields withheld; draft;
+  no_change; every export goes through `decide.enforce`).
+- **4191**: a change only on top of a person's approved base (`approve`); without one the text is a preview and
+  the offer is review. **Status**: with the kit's rules every offer is review until colour groups (10097) and
+  approved bases exist; the independent field changes are still in the change preview.
+- **State** `seo_state/` (git-ignored; `SEO_STATE_DIR`): copy cache (key = request + model + rules / query /
+  schema / pipeline / prompt versions: an identical rerun makes no call), approved bases, the observed live
+  baseline (`observe` only; a dry run never advances it; a live change since then locks that field), run outputs
+  `runs/<time>-<kind>/` (results.jsonl, summary.json, changes_preview.csv).
+- **CLI** `python -m seo_pipeline`: `verify-data`; `replay [--xlsx F]` (offline, the fake copy client, $0);
+  `estimate` (cost from the real prompts, nothing sent); `trial --paid --cap USD [--model claude-haiku-5-5]
+  [--limit 20] [--escalate-model M --escalate-cap USD]` (both flags required; the cap is checked before every call;
+  calls logged to `ai_usage.jsonl` as job "other"); `benchmark --results DIR`; `approve`; `observe`.
+- **Costs** (offline estimate 2026-12-20, 20 kit offers): 18 get one Haiku request (~1,500 input tokens),
+  expected about $0.011 for the set, worst case $0.032; about $0.54 per 1,000 products (worst $1.59).
+- Tests: `tests/test_seo_pipeline.py` (synthetic, always run), `tests/test_seo_pipeline_kit.py` (real kit files,
+  skipped without `seo_kit/`).
+
 ## Claude model and AI spend (owner 2026-12-16)
 
 Owner: "translation w anthropic api is very expensive" -> test, then "switch both to haiku low effort and add a
