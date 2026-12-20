@@ -47,6 +47,7 @@ ATTR_SIZE, ATTR_COLOUR, ATTR_COLOUR_NAME, ATTR_GENDER, ATTR_MAKER = 4295, 10096,
 LABELS_KEPT = 40            # size labels kept per list in size_map_detail
 WORKLIST_LABELS = 8         # raw labels shown per worklist group
 WORKLIST_EXAMPLES = 3
+SIZE_MAPPED_STATUSES = ("ok", "partial")
 
 
 def _json(value):
@@ -413,6 +414,11 @@ SIZE_GROUPS = (
     ("other", "other", ""),
 )
 OWNER_DEPARTMENTS = ("Kids", "Shoes", "Accessories")
+# Fit sizes the build maps since task #439: shown at the end of the worklist as done (kind KIND_ADDED), so the
+# owner sees how many products the petite / leg-length sizes opened. Nothing to do for these rows.
+KIND_ADDED = "size (now added)"
+ADDED_NOTE = "mapped since 2026-12-20: the regular size's Russian size, the fit in the name"
+ADDED_GROUPS = ("petite", "leg_length")
 
 
 def size_group(label):
@@ -466,8 +472,9 @@ def worklist_from_rows(rows):
     """The worklist of an iterable of products rows (dicts). Sizes / colours / unmapped categories come from the
     products that are supported, not on Ozon, not gone and have a map status; the departments the job does not
     add (Kids, Shoes, Accessories, ...) are counted over every product still on the site. -> [{brand, kind
-    ('size' | 'category' | 'colour'), group, products, labels [(raw label, products)], examples [{code, name,
-    url}], note}], most products first. Pure."""
+    ('size' | 'category' | 'colour' | KIND_ADDED), group, products, labels [(raw label, products)], examples
+    [{code, name, url}], note}], most products first; the KIND_ADDED groups (petite / leg-length sizes that
+    map now, with the products that have one in stock) come last: they are done, not work. Pure."""
     names = {k: (title, note) for k, title, note in SIZE_GROUPS}
     groups = OrderedDict()
 
@@ -492,8 +499,16 @@ def worklist_from_rows(rows):
             group(brand, "category", "category to confirm").add(row, [row.get("category") or "?"])
         if row.get("colour_map_status") == "check":
             group(brand, "colour", "colour not mapped").add(row, [row.get("colour_map_detail") or "?"])
+        detail = _json(row.get("size_map_detail")) or {}
+        if row.get("size_map_status") in SIZE_MAPPED_STATUSES:
+            added = {}
+            for label in detail.get("mapped") or []:
+                key = size_group(label)
+                if key in ADDED_GROUPS:
+                    added.setdefault(key, []).append(label)
+            for key, labels in added.items():
+                group(brand, KIND_ADDED, names[key][0], ADDED_NOTE).add(row, labels)
         if row.get("size_map_status") in ("partial", "check"):
-            detail = _json(row.get("size_map_detail")) or {}
             by_group = {}
             for label in detail.get("unmapped") or []:
                 by_group.setdefault(size_group(label), []).append(label)
@@ -503,7 +518,7 @@ def worklist_from_rows(rows):
                 title, note = names[key]
                 group(brand, "size", title, note).add(row, labels)
     out = [g.as_row() for g in groups.values()]
-    out.sort(key=lambda r: (-r["products"], r["brand"] or "", r["kind"], r["group"]))
+    out.sort(key=lambda r: (r["kind"] == KIND_ADDED, -r["products"], r["brand"] or "", r["kind"], r["group"]))
     return out
 
 

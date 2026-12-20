@@ -2258,7 +2258,8 @@ PRODUCT_DB_VIEWS = (PRODUCT_DB_VIEW_PRODUCTS, PRODUCT_DB_VIEW_WORKLIST)
 PRODUCT_DB_WORKLIST_EMPTY = ("Mapping worklist: nothing to map yet (no product has a map status, or everything "
                              "is mapped).")
 PRODUCT_DB_WORKLIST_HINT = ("Mapping worklist: what still has to be mapped before these products can be added, "
-                            "most products first. Double-click a group to open its first example.")
+                            "most products first; 'size (now added)' rows at the end are the petite / leg-length "
+                            "sizes that map now. Double-click a group to open its first example.")
 PRODUCT_DB_BARS = product_db.PROGRESS_BARS          # (key, title) of the progress card's six bars
 PRODUCT_DB_BRANDS = ("All", MS, HM)
 PRODUCT_DB_SORTS = product_db.DB_SORTS

@@ -515,11 +515,13 @@ def test_worklist_groups_counts_and_owner_groups(dicts, capsys):
     store_ms(ms[3], [("36 (UK 8REG)", 2), ("36 (UK 819) - 19 in", 1)])
     store_ms(ms[4], [("9-10 Yaş (UK 9-10YLNG) - Long", 1), ("Tuhaf beden", 1)])
     store_ms(ms[5], [("36 (UK 8REG)", 2)], color="XYZZY QWRT")
-    store_ms(ms[6], [("36 (UK 8REG)", 2), ("36 (UK 8SHT)", 1)])            # fully mapped: not in the list
+    store_ms(ms[6], [("36 (UK 8REG)", 2), ("36 (UK 8SHT)", 1), ("20 (UK 20PET)", 1)])   # fully mapped
     store_hm(hm, ("30/32", "S"), {"30/32": 2, "S": 2}, colour="Gri-bej")
     rows = pm.mapping_worklist()
     by = {(r["brand"], r["kind"], r["group"]): r for r in rows}
-    assert [r["products"] for r in rows] == sorted((r["products"] for r in rows), reverse=True)
+    todo = [r for r in rows if r["kind"] != pm.KIND_ADDED]
+    assert [r["products"] for r in todo] == sorted((r["products"] for r in todo), reverse=True)
+    assert rows[:len(todo)] == todo                                        # the done groups come last
     waist = by[("M&S", "size", "men's waist+leg, e.g. 30 (UK 3029) / 30/32")]
     assert waist["products"] == 3 and waist["note"] == pm.OWNER_NEXT_NOTE
     assert waist["labels"] == [("30 (UK 3029)", 3), ("32 (UK 3231)", 3)] and len(waist["examples"]) == 3
@@ -534,7 +536,12 @@ def test_worklist_groups_counts_and_owner_groups(dicts, capsys):
     assert by[("M&S", "category", "Kids: not added by the job")]["note"] == pm.OWNER_NEXT_NOTE
     assert by[("M&S", "category", "Shoes: not added by the job")]["products"] == 2
     assert by[("H&M", "category", "Accessories: not added by the job")]["note"] == pm.OWNER_NEXT_NOTE
-    assert not any("leg length" in r["group"] or "petite" in r["group"] for r in rows)
+    # petite / leg-length sizes map now: nothing to do, shown last as "now added" with their product counts
+    assert not any("leg length" in r["group"] or "petite" in r["group"] for r in todo)
+    leg = by[("M&S", pm.KIND_ADDED, "leg length (SHT / MID / LNG / XSH / TAL / extra long)")]
+    assert leg["products"] == 1 and leg["labels"] == [("36 (UK 8SHT)", 1)] and leg["note"] == pm.ADDED_NOTE
+    assert by[("M&S", pm.KIND_ADDED, "petite (PET)")]["labels"] == [("20 (UK 20PET)", 1)]
+    assert [r["kind"] for r in rows[len(todo):]] == [pm.KIND_ADDED, pm.KIND_ADDED]
     assert pm.worklist_cells(waist) == (
         "M&S", "size", f"men's waist+leg, e.g. 30 (UK 3029) / 30/32 - {pm.OWNER_NEXT_NOTE}", "3",
         "30 (UK 3029) (3), 32 (UK 3231) (3)", "T42000001 Geniş Paça Pantolon; T42000002 Geniş Paça Pantolon; "

@@ -910,9 +910,20 @@ pick ready products. **This phase builds the database only: no job reads from it
     then `python product_db.py --remap` once pages have been read. Until pages are read the worklist shows only
     the departments the job does not add (2026-12-20, live list: M&S Kids 1,483, Accessories 217, Shoes 83; H&M
     Accessories 640, Shoes 307, Kids 11) and no size group.
+  - **Now added, shown last**: the worklist ends with `KIND_ADDED` ("size (now added)") groups, "petite (PET)"
+    and "leg length (...)", counting the products that have such a size in stock and mapped (note `ADDED_NOTE`).
+    They are done, not work. A petite / leg-length label that still does not map (a men's "34 (UK 34LNG) -
+    Long": UK 34 is outside the chart) stays in the plain "size" group of the same name.
   - 2026-12-20: the live folder had no product_db.sqlite and no stored details yet (the reader's task was not
-    registered), so there is no before / after count of ready M&S products from the database: both are 0. The
-    products.csv numbers are under "Size handling".
+    registered), so the live database's ready count is 0 before and after. Measured instead on a temporary
+    database built from the live product list, with the stored pages of products.csv as the details of the 398
+    M&S products that wait for details and have a page there (Ozon ids from local files: 196 colours, Russian
+    sizes 38-62 only, so men's sizes above 62 count as unmapped; default price rules): **ready M&S 304 before
+    -> 308 after** (needs_mapping 94 -> 90; sizes ok 297, partial 16, none 85), and `health_product_db_check.py`
+    ended `Product database OK` on it. The gain is small there because the products already crawled and not on
+    Ozon are mostly men's trousers (waist+leg 30 products, inches 27, men's leg lengths outside the chart 22);
+    the wider products.csv numbers are under "Size handling". The real numbers come once the reader has read
+    pages (first build above).
 - **Sync** `sync_from_site_products(doc, now, path=None, brands=None, mark_seen=True, dry_run=False)` ->
   `(result, error)`, one transaction, idempotent:
   - every entry is upserted; first_seen is kept; last_seen and gone_at use the list's `built_at` (when the sites
