@@ -1,0 +1,653 @@
+"""
+Product database (task #436, epic #435 phase 1; owner 2026-12-20: "i need sth bigger to solve this product
+adding shortage everyday"): every M&S and H&M product of the local product list in one SQLite database with a
+status, so later tasks can read details slowly over days, map them, and let the nightly new-products job only
+pick ready products.
+
+The feed is site_products.json (site_products.py, the first step of the 00:10 new products job). This module
+never calls a site or Ozon: it only reads that list and writes product_db.sqlite (gitignored, next to its -wal
+and -shm files; WAL mode with a busy timeout, so a reader such as the app never blocks a job).
+
+Row unit: one row per entry of the list.
+  * H&M: the 10-digit article (one colour). product_key = code = the article.
+  * M&S: one colour page. The list has one entry per page, each with its own page SKU, and several pages can
+    share one T-code (2026-12-20: 9,645 pages, 7,038 T-codes). product_key = the page SKU (else the url);
+    code = the T-code (T + 5-9 digits + up to 2 capitals) when the entry's article is one, else the page SKU,
+    else the url. `code` is indexed: group by it for "one row per T-code".
+Primary key (brand, product_key).
+
+Status, exactly one of STATUSES, from compute_status(row, now), first match:
+  on_ozon        an offer of this code is on Ozon, live or archived (the list's on_ozon flag)
+  gone           no longer on the site (gone_at set)
+  not_supported  a department / category the job can't list yet (the list's `supported` is false)
+  needs_details  details never read, or older than DETAILS_MAX_AGE_DAYS (14)
+  needs_mapping  category_map_status or size_map_status is not "ok"
+  ready
+Nothing reads details yet, so today every supported product not on Ozon is needs_details.
+
+Sync (sync_from_site_products): upsert every entry, first_seen kept, last_seen = the list's built_at (when the
+sites were read, so importing the same list twice changes nothing). A product missing from a COMPLETE brand read
+(every source of the brand complete and not stopped) gets gone_at; an incomplete read marks nothing gone, and
+neither does a read that would mark over GONE_MAX_SHARE (40%) of the brand gone (a note instead). A product seen
+again loses gone_at.
+
+    python product_db.py              import site_products.json
+    python product_db.py --dry-run    the same, nothing written
+    python product_db.py --summary    last sync and the counts per brand and status (no write)
+Last line of an import: "Product database: M&S N products (+a new, -b gone), H&M M products (+c, -d); saved
+product_db.sqlite".
+
+Public helpers never raise: they return (result, error) or an empty value.
+Later tasks add migrations to MIGRATIONS (details, map status) and extend compute_status.
+"""
+import argparse
+import json
+import os
+import re
+import sqlite3
+import sys
+from datetime import datetime, timedelta
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DB_FILE = "product_db.sqlite"
+DB_PATH = None                 # an absolute path here wins over the repo folder (tests/conftest.py sets it)
+LIST_FILE = "site_products.json"
+BRANDS = ("M&S", "H&M")
+STATUSES = ("on_ozon", "ready", "needs_details", "needs_mapping", "not_supported", "gone")
+DETAILS_MAX_AGE_DAYS = 14
+GONE_MAX_SHARE = 0.40          # a "complete" read that drops more of a brand than this marks nothing gone
+BUSY_TIMEOUT_MS = 30000
+MS_TCODE_RE = re.compile(r"^T\d{5,9}[A-Z]{0,2}$")
+HM_ARTICLE_RE = re.compile(r"^\d{10}$")
+
+MIGRATIONS = [
+    (1, [
+        """CREATE TABLE products (
+            brand TEXT NOT NULL, product_key TEXT NOT NULL, code TEXT, sku TEXT, url TEXT, name TEXT,
+            department TEXT, category TEXT, label TEXT, ozon_type TEXT, ozon_category_id INTEGER,
+            ozon_type_id INTEGER, supported INTEGER NOT NULL DEFAULT 0, on_ozon INTEGER NOT NULL DEFAULT 0,
+            price_try REAL, sizes INTEGER, offers_in_stock INTEGER, source TEXT,
+            first_seen TEXT, last_seen TEXT, gone_at TEXT, status TEXT, status_reason TEXT,
+            details_read_at TEXT, category_map_status TEXT, size_map_status TEXT, updated_at TEXT,
+            PRIMARY KEY (brand, product_key))""",
+        "CREATE INDEX products_brand_status ON products (brand, status)",
+        "CREATE INDEX products_brand_code ON products (brand, code)",
+        "CREATE INDEX products_status_details ON products (status, details_read_at)",
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
+    ]),
+]
+SCHEMA_VERSION = MIGRATIONS[-1][0]
+
+# the columns a sync takes from the list entry (everything else belongs to the database or to later jobs)
+ENTRY_COLS = ("code", "sku", "url", "name", "department", "category", "label", "ozon_type", "ozon_category_id",
+              "ozon_type_id", "supported", "on_ozon", "price_try", "sizes", "offers_in_stock", "source")
+ALL_COLS = ("brand", "product_key") + ENTRY_COLS + (
+    "first_seen", "last_seen", "gone_at", "status", "status_reason", "details_read_at", "category_map_status",
+    "size_map_status", "updated_at")
+ORDERS = {"last_seen": "last_seen DESC, brand, product_key", "first_seen": "first_seen DESC, brand, product_key",
+          "code": "brand, code, product_key", "name": "name, brand, product_key",
+          "updated_at": "updated_at DESC, brand, product_key"}
+
+
+def db_path(repo=None):
+    return DB_PATH or os.path.join(repo or HERE, DB_FILE)
+
+
+# --- small pure helpers -----------------------------------------------------------------------------------
+
+def parse_time(value):
+    """A datetime (naive local) from a datetime or an ISO string, else None. Never raises."""
+    try:
+        if isinstance(value, datetime):
+            dt = value
+        elif isinstance(value, str) and value.strip():
+            dt = datetime.fromisoformat(value.strip())
+        else:
+            return None
+        return dt.astimezone().replace(tzinfo=None) if dt.tzinfo else dt
+    except Exception:
+        return None
+
+
+def _iso(dt):
+    return dt.isoformat(timespec="seconds")
+
+
+def _get(row, key):
+    try:
+        return row[key]
+    except Exception:
+        return None
+
+
+def _text(v):
+    if v is None:
+        return None
+    s = str(v).strip()
+    return s or None
+
+
+def _int(v):
+    try:
+        return None if v is None or isinstance(v, bool) else int(v)
+    except Exception:
+        return None
+
+
+def _float(v):
+    try:
+        f = float(v)
+        return f if f == f and not isinstance(v, bool) else None
+    except Exception:
+        return None
+
+
+def product_key(entry):
+    """The row key of a list entry: H&M = the 10-digit article; M&S = the page SKU, else the url. None when
+    the entry has neither (it is skipped)."""
+    try:
+        if entry.get("brand") == "H&M":
+            return _text(entry.get("article")) or _text(entry.get("key"))
+        if entry.get("brand") == "M&S":
+            return _text(entry.get("sku")) or _text(entry.get("url")) or _text(entry.get("key"))
+    except Exception:
+        pass
+    return None
+
+
+def product_code(entry):
+    """The product code: H&M = the 10-digit article; M&S = the T-code, and for an M&S product whose article is
+    not a T-code (8 on 2026-12-20, e.g. '013') its page SKU, else its url."""
+    try:
+        article = _text(entry.get("article"))
+        if entry.get("brand") == "M&S":
+            if article and MS_TCODE_RE.match(article):
+                return article
+            return _text(entry.get("sku")) or _text(entry.get("url")) or _text(entry.get("key"))
+        return article or _text(entry.get("key"))
+    except Exception:
+        return None
+
+
+_TYPE_CATEGORY = None
+
+
+def ozon_category_id(type_id):
+    """Ozon's description category id of a type id, offline from ozon_mapping.TYPE_CATEGORY; None when it is
+    not a type the job builds or the table can't be loaded (never guessed). Never raises."""
+    global _TYPE_CATEGORY
+    if _TYPE_CATEGORY is None:
+        try:
+            import ozon_mapping
+            _TYPE_CATEGORY = {int(k): int(v) for k, v in ozon_mapping.TYPE_CATEGORY.items()}
+        except Exception:
+            _TYPE_CATEGORY = {}
+    try:
+        return _TYPE_CATEGORY.get(int(type_id))
+    except Exception:
+        return None
+
+
+def entry_record(entry):
+    """A list entry as the columns a sync writes, or None for an entry that is not an M&S / H&M product with
+    a key. on_ozon is None when the entry doesn't say (an existing row then keeps its value). Never raises."""
+    try:
+        if not isinstance(entry, dict) or entry.get("brand") not in BRANDS:
+            return None
+        key = product_key(entry)
+        if not key:
+            return None
+        type_id = _int(entry.get("ozon_type_id"))
+        on_ozon = entry.get("on_ozon")
+        return {"brand": entry["brand"], "product_key": key, "code": product_code(entry) or key,
+                "sku": _text(entry.get("sku")), "url": _text(entry.get("url")), "name": _text(entry.get("name")),
+                "department": _text(entry.get("department")), "category": _text(entry.get("category")),
+                "label": _text(entry.get("label")), "ozon_type": _text(entry.get("ozon_type")),
+                "ozon_category_id": ozon_category_id(type_id), "ozon_type_id": type_id,
+                "supported": 1 if entry.get("supported") else 0,
+                "on_ozon": None if on_ozon is None else (1 if on_ozon else 0),
+                "price_try": _float(entry.get("price_try")), "sizes": _int(entry.get("sizes")),
+                "offers_in_stock": _int(entry.get("offers")), "source": _text(entry.get("source"))}
+    except Exception:
+        return None
+
+
+def compute_status(row, now=None):
+    """(status, reason) of a row (dict or sqlite3.Row). Pure, never raises; the first rule that applies:
+    on_ozon, gone, not_supported, needs_details, needs_mapping, ready. Later tasks extend it."""
+    try:
+        if _get(row, "on_ozon"):
+            return "on_ozon", "an offer of this code is on Ozon (live or archived)"
+        if _get(row, "gone_at"):
+            return "gone", f"no longer on the site since {_get(row, 'gone_at')}"
+        if not _get(row, "supported"):
+            if _get(row, "label") is None:
+                return "not_supported", "not a category the job adds"
+            return "not_supported", f"{_get(row, 'department') or 'Other'} product"
+        read_at = parse_time(_get(row, "details_read_at"))
+        if read_at is None:
+            return "needs_details", "details not read yet"
+        if (parse_time(now) or datetime.now()) - read_at > timedelta(days=DETAILS_MAX_AGE_DAYS):
+            return "needs_details", f"details older than {DETAILS_MAX_AGE_DAYS} days"
+        waiting = [n for n, c in (("category", "category_map_status"), ("size", "size_map_status"))
+                   if _get(row, c) != "ok"]
+        if waiting:
+            return "needs_mapping", " and ".join(waiting) + " not mapped"
+        return "ready", ""
+    except Exception as e:
+        return "needs_details", f"status not worked out ({type(e).__name__})"
+
+
+def brand_of_source(url, src):
+    try:
+        if isinstance(src, dict) and src.get("brand") in BRANDS:
+            return src["brand"]
+        host = str(url).lower()
+        if "marksandspencer" in host:
+            return "M&S"
+        if "hm.com" in host:
+            return "H&M"
+    except Exception:
+        pass
+    return None
+
+
+def brand_read_complete(doc, brand):
+    """True when the list read this brand completely: it has at least one source of the brand and every one
+    of them is complete and not stopped. Never raises."""
+    try:
+        srcs = [s for u, s in (doc.get("sources") or {}).items() if brand_of_source(u, s) == brand]
+        return bool(srcs) and all(isinstance(s, dict) and s.get("complete") and not s.get("stopped")
+                                  for s in srcs)
+    except Exception:
+        return False
+
+
+# --- the database -----------------------------------------------------------------------------------------
+
+def connect(path=None, readonly=False):
+    """A connection in WAL mode with a busy timeout (autocommit; writers use explicit transactions).
+    readonly: query_only, nothing is created or changed, and a missing file raises FileNotFoundError."""
+    path = path or db_path()
+    if readonly and not os.path.isfile(path):
+        raise FileNotFoundError(f"{os.path.basename(path)} missing")
+    conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        if readonly:
+            conn.execute("PRAGMA query_only=ON")
+        else:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def schema_version(conn):
+    """The stored schema version, 0 for a database without one."""
+    has = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").fetchone()
+    if not has:
+        return 0
+    row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
+    return int(row[0] or 0)
+
+
+def migrate(conn):
+    """Apply every migration above the stored version, in one transaction. -> error text or None. A database
+    newer than this code is refused and left alone."""
+    try:
+        have = schema_version(conn)
+        if have > SCHEMA_VERSION:
+            return (f"{DB_FILE} is schema version {have}, this code knows {SCHEMA_VERSION} "
+                    f"(written by newer code) - not touched")
+        if have == SCHEMA_VERSION:
+            return None
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+            for version, statements in MIGRATIONS:
+                if version <= have:
+                    continue
+                for sql in statements:
+                    conn.execute(sql)
+                conn.execute("DELETE FROM schema_version")
+                conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        return None
+    except Exception as e:
+        return f"{DB_FILE} schema not updated: {type(e).__name__}: {e}"
+
+
+def _dry_run_connection(path):
+    """An in-memory copy of the database (empty when there is none): a dry run never writes the file."""
+    mem = sqlite3.connect(":memory:", isolation_level=None)
+    mem.row_factory = sqlite3.Row
+    if os.path.isfile(path):
+        src = connect(path, readonly=True)
+        try:
+            src.backup(mem)
+        finally:
+            src.close()
+    return mem
+
+
+def _empty_result(dry_run=False):
+    return {"brands": {}, "notes": [], "source_built_at": None, "saved": False, "dry_run": bool(dry_run)}
+
+
+def sync_from_site_products(doc, now=None, path=None, brands=None, mark_seen=True, dry_run=False):
+    """Bring the database in line with a site_products.json document. -> (result, error or None); never raises.
+
+    brands: None = every brand with products in the doc; a list restricts the sync (site_products.build passes
+    the brands it really read in that run: a brand that failed keeps its old products and its old source entry).
+    mark_seen False (after a recount: no site was read) refreshes classification, on_ozon and status only:
+    last_seen and gone_at of existing rows are left alone and nothing is marked gone.
+    result = {brands: {brand: {rows, on_site, new, gone, reopened, changed, complete, by_status}}, notes,
+    source_built_at, saved, dry_run}."""
+    try:
+        return _sync(doc, now, path or db_path(), brands, mark_seen, dry_run)
+    except Exception as e:
+        return _empty_result(dry_run), f"{type(e).__name__}: {e}"
+
+
+def _sync(doc, now, path, brands, mark_seen, dry_run):
+    result = _empty_result(dry_run)
+    if not isinstance(doc, dict) or not isinstance(doc.get("products"), list):
+        return result, f"{LIST_FILE} missing or not a product list"
+    now = parse_time(now) or datetime.now()
+    now_s = _iso(now)
+    seen = parse_time(doc.get("built_at"))
+    seen_s = _iso(seen) if seen else now_s
+    result["source_built_at"] = _iso(seen) if seen else None
+    notes = result["notes"]
+
+    by_brand, skipped, dupes = {b: {} for b in BRANDS}, 0, 0
+    for entry in doc["products"]:
+        rec = entry_record(entry)
+        if rec is None:
+            skipped += 1
+            continue
+        dupes += rec["product_key"] in by_brand[rec["brand"]]
+        by_brand[rec["brand"]][rec["product_key"]] = rec
+    if skipped:
+        notes.append(f"{skipped:,} list entr{'y' if skipped == 1 else 'ies'} skipped (not an M&S / H&M product "
+                     f"with a key)")
+    if dupes:
+        notes.append(f"{dupes:,} list entr{'y' if dupes == 1 else 'ies'} with a key already in the list "
+                     f"(the last one kept)")
+    todo = [b for b in BRANDS if (by_brand[b] if brands is None else b in brands)]
+
+    conn = _dry_run_connection(path) if dry_run else connect(path)
+    try:
+        err = migrate(conn)
+        if err:
+            return result, err
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for brand in todo:
+                result["brands"][brand] = _sync_brand(conn, doc, brand, by_brand[brand], now, now_s, seen_s,
+                                                      mark_seen, notes)
+            all_counts = _counts(conn)
+            for brand in todo:
+                result["brands"][brand]["by_status"] = all_counts.get(brand, {})
+            stored = {"at": now_s, "source_built_at": result["source_built_at"], "mark_seen": bool(mark_seen),
+                      "brands": result["brands"], "notes": notes}
+            for key, value in (("last_sync_at", now_s), ("source_built_at", result["source_built_at"] or ""),
+                               ("last_sync_result", json.dumps(stored, ensure_ascii=False)),
+                               ("counts", json.dumps(all_counts, ensure_ascii=False))):
+                conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
+                             "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+    result["saved"] = not dry_run
+    return result, None
+
+
+def _sync_brand(conn, doc, brand, records, now, now_s, seen_s, mark_seen, notes):
+    existing = {r["product_key"]: dict(r)
+                for r in conn.execute("SELECT * FROM products WHERE brand = ?", (brand,))}
+    on_site_before = sum(1 for r in existing.values() if not r["gone_at"])
+    stats = {"rows": 0, "on_site": 0, "new": 0, "gone": 0, "reopened": 0, "changed": 0,
+             "complete": brand_read_complete(doc, brand)}
+    inserts, updates = [], {}
+
+    for key, rec in records.items():
+        old = existing.get(key)
+        if old is None:
+            row = dict.fromkeys(ALL_COLS)
+            row.update(rec, on_ozon=rec["on_ozon"] or 0, first_seen=seen_s, last_seen=seen_s, updated_at=now_s)
+            row["status"], row["status_reason"] = compute_status(row, now)
+            inserts.append(row)
+            stats["new"] += 1
+            continue
+        upd = {c: rec[c] for c in ENTRY_COLS
+               if old[c] != rec[c] and not (c == "on_ozon" and rec[c] is None)}
+        if mark_seen:
+            if (old["last_seen"] or "") < seen_s:
+                upd["last_seen"] = seen_s
+            if old["gone_at"] and old["gone_at"] < seen_s:   # seen again in a newer read
+                upd["gone_at"] = None
+                stats["reopened"] += 1
+        if upd:
+            updates[key] = upd
+            old.update(upd)
+
+    if mark_seen and stats["complete"] and records:
+        missing = [k for k, r in existing.items()
+                   if k not in records and not r["gone_at"] and (r["last_seen"] or "") < seen_s]
+        if missing and len(missing) > GONE_MAX_SHARE * on_site_before:
+            notes.append(f"{brand}: {len(missing):,} of {on_site_before:,} products missing from the list - "
+                         f"not marked gone (over {GONE_MAX_SHARE:.0%})")
+        else:
+            for k in missing:
+                updates.setdefault(k, {})["gone_at"] = seen_s
+                existing[k]["gone_at"] = seen_s
+            stats["gone"] = len(missing)
+
+    for key, row in existing.items():
+        status, reason = compute_status(row, now)
+        if (row["status"], row["status_reason"]) != (status, reason):
+            updates.setdefault(key, {}).update(status=status, status_reason=reason)
+
+    if inserts:
+        conn.executemany(
+            f"INSERT INTO products ({', '.join(ALL_COLS)}) VALUES ({', '.join('?' * len(ALL_COLS))})",
+            [tuple(row[c] for c in ALL_COLS) for row in inserts])
+    for key, upd in updates.items():
+        cols = list(upd) + ["updated_at"]
+        conn.execute(f"UPDATE products SET {', '.join(c + ' = ?' for c in cols)} "
+                     f"WHERE brand = ? AND product_key = ?",
+                     [upd[c] for c in upd] + [now_s, brand, key])
+    stats["changed"] = len(updates)
+    total, gone = conn.execute("SELECT COUNT(*), COUNT(gone_at) FROM products WHERE brand = ?",
+                               (brand,)).fetchone()
+    stats["rows"], stats["on_site"] = total, total - gone
+    return stats
+
+
+def _counts(conn):
+    out = {}
+    for brand, status, n in conn.execute("SELECT brand, status, COUNT(*) FROM products GROUP BY brand, status"):
+        out.setdefault(brand, {})[status if status is not None else ""] = n
+    return out
+
+
+def summary_line(result):
+    """'Product database: M&S N products (+a new, -b gone), H&M M products (+c, -d); saved product_db.sqlite'.
+    N = the brand's products on the site (rows not gone). Never raises."""
+    try:
+        parts = []
+        for i, brand in enumerate(BRANDS):
+            s = (result.get("brands") or {}).get(brand)
+            if not s:
+                parts.append(f"{brand} not synced")
+            elif i == 0:
+                parts.append(f"{brand} {s['on_site']:,} products (+{s['new']:,} new, -{s['gone']:,} gone)")
+            else:
+                parts.append(f"{brand} {s['on_site']:,} products (+{s['new']:,}, -{s['gone']:,})")
+        tail = f"saved {DB_FILE}" if result.get("saved") else "dry run, nothing saved"
+        return f"Product database: {', '.join(parts)}; {tail}"
+    except Exception as e:
+        return f"Product database: summary not available ({type(e).__name__})"
+
+
+# --- read-only queries (for the app and later jobs) --------------------------------------------------------
+
+def _read(path, fn, default):
+    try:
+        conn = connect(path or db_path(), readonly=True)
+    except Exception:
+        return default
+    try:
+        return fn(conn)
+    except Exception:
+        return default
+    finally:
+        conn.close()
+
+
+def counts(path=None):
+    """{brand: {status: rows}}; {} for a missing / unreadable database."""
+    return _read(path, _counts, {})
+
+
+def meta(path=None):
+    """The meta table as a dict (last_sync_at, source_built_at as text; last_sync_result, counts parsed);
+    {} for a missing / unreadable database."""
+    def fn(conn):
+        out = {}
+        for key, value in conn.execute("SELECT key, value FROM meta"):
+            if key in ("last_sync_result", "counts"):
+                try:
+                    value = json.loads(value)
+                except Exception:
+                    value = None
+            out[key] = value
+        return out
+    return _read(path, fn, {})
+
+
+def rows(brand=None, status=None, department=None, category=None, code=None, search=None, limit=None,
+         offset=0, order="last_seen", path=None):
+    """Rows as dicts, filtered; search looks in code, product_key and name. [] on any problem."""
+    where, args = [], []
+    for col, value in (("brand", brand), ("status", status), ("department", department),
+                       ("category", category), ("code", code)):
+        if value is not None:
+            where.append(f"{col} = ?")
+            args.append(value)
+    if search:
+        like = f"%{str(search).strip()}%"
+        where.append("(code LIKE ? OR product_key LIKE ? OR name LIKE ?)")
+        args += [like, like, like]
+    sql = "SELECT * FROM products"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY " + ORDERS.get(order, ORDERS["last_seen"])
+    try:
+        sql += f" LIMIT {int(limit) if limit is not None else -1} OFFSET {max(0, int(offset or 0))}"
+    except Exception:
+        return []
+    return _read(path, lambda conn: [dict(r) for r in conn.execute(sql, args)], [])
+
+
+def due_for_details(brand=None, now=None, limit=None, max_age_days=DETAILS_MAX_AGE_DAYS, path=None):
+    """The products whose details a later job should read: supported, not on Ozon, not gone, details never
+    read or older than max_age_days; never-read first, then the oldest read, then the oldest first_seen.
+    [] on any problem."""
+    try:
+        cutoff = _iso((parse_time(now) or datetime.now()) - timedelta(days=max_age_days))
+        sql = ("SELECT * FROM products WHERE supported = 1 AND on_ozon = 0 AND gone_at IS NULL "
+               "AND (details_read_at IS NULL OR details_read_at < ?)")
+        args = [cutoff]
+        if brand is not None:
+            sql += " AND brand = ?"
+            args.append(brand)
+        sql += (" ORDER BY details_read_at IS NOT NULL, details_read_at, first_seen, brand, product_key "
+                f"LIMIT {int(limit) if limit is not None else -1}")
+    except Exception:
+        return []
+    return _read(path, lambda conn: [dict(r) for r in conn.execute(sql, args)], [])
+
+
+# --- CLI --------------------------------------------------------------------------------------------------
+
+def load_list(repo=None):
+    """site_products.json of the folder, or None (missing / broken). Never raises."""
+    try:
+        with open(os.path.join(repo or HERE, LIST_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def summary_lines(path=None):
+    """The --summary text: last sync, the list's time and one line per brand with its statuses."""
+    path = path or db_path()
+    if not os.path.isfile(path):
+        return [f"{os.path.basename(path)} missing: run python product_db.py"]
+    m, by = meta(path), counts(path)
+    lines = [f"Last sync {m.get('last_sync_at') or 'never'} (list built {m.get('source_built_at') or '?'})"]
+    for brand in BRANDS:
+        lines.append(brand_line(brand, by.get(brand) or {}))
+    return lines
+
+
+def brand_line(brand, by_status):
+    total = sum(by_status.values())
+    known = [f"{s} {by_status.get(s, 0):,}" for s in STATUSES]
+    other = [f"{s or '(none)'} {n:,}" for s, n in sorted(by_status.items()) if s not in STATUSES]
+    return f"{brand}: {total:,} products - " + ", ".join(known + other)
+
+
+def main(argv=None):
+    if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser(description="Product database: every M&S and H&M product of the local "
+                                             "product list with a status (task #436).")
+    ap.add_argument("--summary", action="store_true", help="print the counts per brand and status (no write)")
+    ap.add_argument("--dry-run", action="store_true", help="work out the import, write nothing")
+    ap.add_argument("--repo", default=HERE, help="the folder with site_products.json")
+    ap.add_argument("--db", metavar="PATH", help="the database file (default: product_db.sqlite in the repo)")
+    a = ap.parse_args(argv)
+    path = a.db or db_path(a.repo)
+    if a.summary:
+        for line in summary_lines(path):
+            print(line)
+        return 0 if os.path.isfile(path) else 1
+    doc = load_list(a.repo)
+    if doc is None:
+        print(f"Product database not updated: {LIST_FILE} missing or unreadable")
+        return 1
+    result, err = sync_from_site_products(doc, datetime.now(), path=path, dry_run=a.dry_run)
+    if err:
+        print(f"Product database not updated: {err}")
+        return 1
+    print(f"List built {result['source_built_at'] or '?'}")
+    for brand in BRANDS:
+        s = result["brands"].get(brand)
+        if not s:
+            print(f"{brand}: no products in the list - not synced")
+            continue
+        print(f"{brand}: {s['rows']:,} rows, {s['new']:,} new, {s['gone']:,} gone, {s['reopened']:,} seen again, "
+              f"source read complete: {'yes' if s['complete'] else 'no'}; "
+              + ", ".join(f"{k} {v:,}" for k, v in sorted(s["by_status"].items())))
+    for note in result["notes"]:
+        print(note)
+    print(summary_line(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

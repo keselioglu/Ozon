@@ -821,7 +821,75 @@ medium / never, and "make a list of products and keep local so daily job doesnt 
   call, after a `RULES` change), `--excel PATH` (the table as .xlsx with the priorities, clickable URLs).
 - **Task**: none since 2026-12-16 (`OzonSales_ProductList`, 00:15, was deleted): the 00:10 new products job builds the list as its first step. Manual: `run_product_list.bat` / `python site_products.py`; `install_product_list_task.py` would register the old task again (not wanted). Was: daily 00:15 (hidden, PT2H, IgnoreNew, start when available), `python
   install_product_list_task.py` (`--dry-run`); undo `schtasks /delete /tn OzonSales_ProductList /f`. A missing list only means the 03:00 job reads the sites itself. Checks `job-product-list`, `log-product-list`, `new-products-all-products`.
+- **Product database** (task #436): `build()` ends by syncing `product_db.sqlite` from the list it just saved (only
+  the brands it read in that run), and `recount()` does the same without touching last_seen / gone. One log line,
+  `Product database: ...` or `WARNING: product database not updated: ...`; the Done line and exit code never change.
+  `--table` does not sync. See "Product database" below.
 - Tests: `tests/test_site_products.py`.
+
+## Product database (`product_db.py`, task #436)
+
+Epic #435, phase 1 (owner 2026-12-20: "i need sth bigger to solve this product adding shortage everyday"; the 00:10
+run made 1,202 of 2,000). Goal of the epic: stop discovering and reading products inside the night window; keep every
+product of both sites in a local database, read details slowly over days, map them, and let the nightly job only
+pick ready products. **This phase builds the database only: no job reads from it yet.**
+- **File** `product_db.sqlite` (gitignored, repo root; `product_db.DB_PATH` overrides it, conftest points it at a
+  tmp file). SQLite in WAL mode with a 30 s busy timeout, so a reader (the app) never blocks a job. Its
+  `-wal` / `-shm` files sit next to it: copy all three, or a copy made while a job writes can be stale.
+  `product_db.py` is stdlib only (no site, Ozon, pandas, playwright or Tk import; `ozon_mapping` is imported lazily
+  for the description category id). It never calls a site or Ozon. Public helpers never raise.
+- **Feed**: `site_products.json` (the local product list). No second listing read.
+- **Row unit**: one row per entry of the list, primary key (`brand`, `product_key`).
+  - H&M: the 10-digit article (one colour). `product_key` = `code` = the article.
+  - M&S: one colour page. The list has one entry per page with its own page SKU, and several pages share one T-code
+    (2026-12-20: 9,645 pages, 7,038 T-codes), so `product_key` = the page SKU (else the url) and `code` = the T-code.
+    An M&S entry whose article is not a T-code (`T\d{5,9}[A-Z]{0,2}`; 8 on 12-20, e.g. "013") gets `code` = its
+    page SKU, else its url. `code` is indexed: group by it for one row per T-code.
+- **Columns**: brand, product_key, code, sku, url, name, department, category, label, ozon_type, ozon_category_id
+  (from `ozon_mapping.TYPE_CATEGORY` by type id; empty when it is not a type the job builds, never guessed),
+  ozon_type_id, supported, on_ozon, price_try, sizes, offers_in_stock, source, first_seen, last_seen, gone_at,
+  status, status_reason, details_read_at / category_map_status / size_map_status (empty until later tasks fill
+  them), updated_at (changes only when the row changed). Table `meta`: `last_sync_at`, `source_built_at`,
+  `last_sync_result` (JSON per brand: rows, on_site, new, gone, reopened, changed, complete, by_status, plus notes),
+  `counts` (JSON brand x status).
+- **Schema versions**: table `schema_version` and `product_db.MIGRATIONS` = `[(1, [sql...])]`; `migrate()` applies
+  every migration above the stored version in one transaction. A later task appends `(2, [...])`. A database with
+  a higher version than the code knows is refused and left alone.
+- **Status**, exactly one of `STATUSES`, from the pure `compute_status(row, now)`, first match:
+  `on_ozon` (the list's on_ozon flag: an offer of this code is live or archived on Ozon; it wins even when the
+  product left the site), `gone` (gone_at set), `not_supported` (not `supported` in site_categories terms: Kids,
+  Shoes, Accessories, Home, Beauty, ...; reason "<department> product" / "not a category the job adds"),
+  `needs_details` (details never read or older than `DETAILS_MAX_AGE_DAYS` 14), `needs_mapping` (category or
+  size map status not "ok"), `ready`. Nothing reads details yet, so every supported product not on Ozon is
+  needs_details; ready / needs_mapping are defined but not reached.
+- **Sync** `sync_from_site_products(doc, now, path=None, brands=None, mark_seen=True, dry_run=False)` ->
+  `(result, error)`, one transaction, idempotent:
+  - every entry is upserted; first_seen is kept; last_seen and gone_at use the list's `built_at` (when the sites
+    were read), so importing the same list twice changes no row (only `meta.last_sync_at`);
+  - **gone**: a product missing from a COMPLETE brand read gets gone_at. Complete = the brand has at least one
+    source in the list and every one is `complete` and not `stopped` (H&M: all 6). An incomplete read marks
+    nothing gone. Safety guard: a read that would mark more than `GONE_MAX_SHARE` (40%) of a brand gone marks
+    none and leaves a note ("M&S: N of M products missing from the list - not marked gone (over 40%)");
+  - a gone product seen again in a newer list loses gone_at and keeps first_seen (`reopened`);
+  - `brands`: `site_products.build()` passes only the brands it read in that run (a failed brand keeps its old
+    products and its old "complete" source entry in the list, which must not refresh or drop anything);
+  - `mark_seen=False` (after `--recount`: no site was read): classification, on_ozon and status only;
+  - `dry_run` works on an in-memory copy and never creates or changes the file.
+- **Log line** (site_products.py, the CLI): `Product database: M&S N products (+a new, -b gone), H&M M products
+  (+c, -d); saved product_db.sqlite` (N = rows not gone; `M&S not synced` for a brand left out; `; dry run, nothing
+  saved`).
+- **CLI**: `python product_db.py` imports the folder's site_products.json (one line per brand, notes, the line
+  above); `--dry-run`; `--summary` (last sync and brand x status, no write); `--repo PATH`, `--db PATH`. A missing
+  list: `Product database not updated: site_products.json missing or unreadable`, exit 1.
+- **Queries** (read-only connection, [] / {} on any problem): `counts()`, `meta()`, `rows(brand, status,
+  department, category, code, search, limit, offset, order)`, `due_for_details(brand, now, limit, max_age_days)`
+  (supported, not on Ozon, not gone; never read first, then the oldest read).
+- 2026-12-20 dry run on the live list: M&S 9,645 rows (on_ozon 5,203, needs_details 1,832, not_supported 2,610),
+  H&M 12,330 (on_ozon 1,904, needs_details 9,371, not_supported 1,055).
+- **Known limits**: 5 M&S T-codes have colour pages classified differently (supported vs not), so one T-code can
+  show two statuses; H&M `supported` includes men's and sport-page products the job only builds from its two
+  view-all pages.
+- Check `product-db`. Tests: `tests/test_product_db.py`.
 
 ## Lookalike colour merge (`lookalike_merge.py`, task #407)
 
@@ -1338,6 +1406,13 @@ What the Ozon checks cover:
   manifest) or shows another Russian size than its rule (`ru_rule_sizes`), or `size_chart_push_log.jsonl` has
   verified size changes while `ru_size_rules.NEW_PRODUCTS_LIVE` is False. No manifest is a note. Ends `Russian
   size rules OK` or `Russian size rules: N problem(s)`.
+- `product-db` (task #436, not pre_merge: it reads live data): `health_product_db_check.py` (stdlib + product_db,
+  a read-only connection, no site or Ozon call, no writes; `--db PATH`, `--now ISO`). Fails when
+  `product_db.sqlite` is missing, not a readable product database, its last sync (`meta.last_sync_at`) is missing
+  or older than 26 h (exactly 26 h passes), M&S or H&M has no rows, or a row has a status outside the six (count
+  and first 5 keys named). Prints one line per brand ("M&S: 9,645 products - on_ozon a, ready b, ..."), the last
+  sync, the last sync's notes, `PROBLEM:` lines, then `Product database OK` or `Product database: N problem(s)`.
+  It fails until the database is first built (`python product_db.py`, or the next 00:10 job).
 - `products-list` (task #400, not pre_merge: it reads live data): `health_products_check.py` (stdlib,
   read-only, no Ozon, M&S or H&M call, no writes; `--register PATH`, `--live-ids PATH`). Fails when
   `product_register.json` is missing or corrupt or its `built_at` is older than 26 h (or unreadable); when

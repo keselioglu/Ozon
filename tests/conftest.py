@@ -46,6 +46,17 @@ def _no_real_keep_list(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_product_db(monkeypatch, tmp_path):
+    """Task #436: site_products.build() / recount() sync product_db.sqlite; no test may create or change the
+    live database. An absolute DB_PATH wins over the repo folder."""
+    try:
+        import product_db
+    except Exception:
+        return
+    monkeypatch.setattr(product_db, "DB_PATH", str(tmp_path / "product_db.sqlite"))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_price_push_lock(monkeypatch, tmp_path):
     """Task #432: the price job and the content jobs share price_push.lock; tests must not touch the live one."""
     try:

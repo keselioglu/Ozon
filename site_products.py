@@ -450,7 +450,25 @@ def build(repo=None, log=log):
     if brands_listing:
         pr.save_listing(brands_listing, repo or HERE)
     summary["rows"] = len(rows)
+    _sync_product_db(data, [b for b in ("M&S", "H&M") if summary[b] is not None], True, repo, log)
     return summary
+
+
+def _sync_product_db(data, brands, mark_seen, repo=None, log=log):
+    """Task #436: bring product_db.sqlite in line with the list (no site / Ozon call). One log line, the
+    summary or a WARNING; never raises and never changes the job's result."""
+    try:
+        import product_db
+        result, err = product_db.sync_from_site_products(data, datetime.now(), path=product_db.db_path(repo),
+                                                         brands=brands, mark_seen=mark_seen)
+        if err:
+            raise RuntimeError(err)
+        log(product_db.summary_line(result))
+    except Exception as e:
+        try:
+            log(f"WARNING: product database not updated: {type(e).__name__}: {str(e)[:200]}")
+        except Exception:
+            pass
 
 
 def recount(repo=None, log=log):
@@ -482,13 +500,25 @@ def recount(repo=None, log=log):
                     hits.setdefault(a, (h, []))
                     if path not in hits[a][1]:
                         hits[a][1].append(path)
+    hm_fresh = []
     if hits and isinstance(listing.get("H&M"), dict):
-        cands, skips = hm_candidates(hm_products(hits), all_ids)
+        hm_fresh = hm_products(hits)
+        cands, skips = hm_candidates(hm_fresh, all_ids)
         new["H&M"] = dict(listing["H&M"], candidates=cands, skips=skips)
         out["H&M"] = len(cands)
     if new:
         pr.save_listing(new, repo or HERE)
     log(f"Recount: candidates {out}")
+    # task #436: the product database follows the new classification and "on Ozon" (no site was read, so
+    # last_seen / gone are left alone); the fresh H&M on_ozon is copied in memory only
+    try:
+        on_ozon = {p["article"]: p.get("on_ozon") for p in hm_fresh}
+        for p in data.get("products") or []:
+            if p.get("brand") == "H&M" and on_ozon.get(p.get("article")) is not None:
+                p["on_ozon"] = on_ozon[p["article"]]
+    except Exception:
+        pass
+    _sync_product_db(data, None, False, repo, log)
     return out
 
 
