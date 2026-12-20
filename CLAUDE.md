@@ -893,6 +893,56 @@ pick ready products. **This phase builds the database only: no job reads from it
   view-all pages.
 - Check `product-db`. Tests: `tests/test_product_db.py`.
 
+### Product DB tab (`planner_ui.ProductDBTab`, task #437)
+
+Epic #435, phase 2: the owner's live view of the database, right after the Products tab. View only: no Ozon call, no
+site request, no subprocess, no write to the database; Refresh (the tab's only button) just reads it again.
+- **Read-only open**: `product_db.open_readonly(path)` = SQLite URI `?mode=ro` (a write through it fails; never
+  `immutable=1`, which would show stale data while jobs write; a missing file is never created -> None). The
+  database is WAL, so the read never waits for a job's write transaction (a test holds one open).
+  `product_db.load_view(path)` reads it once and closes: `{status ok | missing | unreadable, error, synced_at
+  (meta last_sync_at), source_built_at, rows}`; a row carries the table's texts (an empty details / map / price
+  value is "—") plus key, url and the raw values the filters use. This snapshot is the `db` of every helper below.
+- **'Product DB progress' card**: rows M&S, H&M, Total x six bars (`PROGRESS_BARS`), each a Canvas bar in the
+  brand colour (`BRAND_COLORS`, Total in `ACCENT`) with `progress_text(bar)` above it ("5,203 of 7,035 · 73%",
+  "9,645 · 100%", "—" when there is nothing to count; under 1% reads "<1%", never rounds up to 100%). The 18
+  canvases are made once and only re-drawn. `progress_summary(db)` -> `{brands: {M&S, H&M}, total, gone}`, each
+  entry the six bars `{n, of, pct}` plus `gone` and `codes` (distinct codes; an M&S T-code can have several colour
+  pages). **Denominators**, with site = rows not gone and supported = site rows with status on_ozon / ready /
+  needs_details / needs_mapping (not_supported left out):
+  - codes found: n = of = site (the number is the point);
+  - details read: on Ozon + status ready or needs_mapping (details read and not older than 14 days), of supported;
+  - category mapped / sizes mapped: on Ozon + not on Ozon with `category_map_status` / `size_map_status` "ok", of
+    supported;
+  - ready to push: status ready, of supported not on Ozon (ready + needs_details + needs_mapping);
+  - on Ozon: status on_ozon, of site.
+  A product already on Ozon counts as done for details and mapping, so a finished database reads 100% on details,
+  category, sizes and ready. Gone products are left out of every bar (the note under the bars,
+  `product_db.PROGRESS_NOTE`, names them: "No longer on the site ...: M&S 12"). Until later phases read details
+  and map, the three middle bars sit at the on-Ozon share (2026-12-20 live list: M&S 73%, H&M 16%, total 38%) and
+  ready to push at 0%.
+- **Table**: ONE `ttk.Treeview` (`PRODUCT_DB_TABLE_COLUMNS`: Brand | Code | Name | Category | Status | Category
+  map | Size map | Price (TRY) | Last details read | Link), about 22,000 rows. `db_rows(db, filters, search, sort)`
+  filters and sorts in memory (about 10 ms; the 22,000-row load about 0.2 s on the worker thread), then `_fill`
+  inserts `PRODUCT_DB_INSERT_CHUNK` (2,000) rows per UI tick; a newer filter / load cancels an older fill
+  (`_fill_gen`), so the window never freezes or mixes two filters. **Never go back to one widget per cell.**
+  Double-click opens the product's source URL. Statuses in plain words (`STATUS_LABELS`: On Ozon, Ready, Needs
+  details, Needs mapping, Not supported, Gone); gone products stay in the table (Status = Gone).
+- **Filters** (comboboxes from `filter_options(db)`, the current choice kept when still there): Brand, Status,
+  Category, Map status (matches either map column; "empty" = one of them not filled yet), Search (250 ms after
+  the last key; every word must be in code / name / page key, Turkish İ / ı folded), Sort (`DB_SORTS`: Code,
+  Name, Status, Price, Last details read). Count line `count_text` "N of M products".
+- **Header**: `db_asof(db, now)` "database as of 2026-12-20 00:41", in the warning colour with " (older than 26h)"
+  past 26 h or without a sync time; no file -> "No product database yet" (header, count line and the line under
+  the table, bars "—", no traceback); a broken file -> "product_db.sqlite is unreadable".
+- **Loads**: worker thread -> `app.post`, never two at once (`self.busy`); on open and every 15 min
+  (`PRODUCT_DB_AUTO_EVERY_MS`) keeping the scroll position and selection.
+- `planner_ui` exposes `progress_summary`, `db_rows`, `progress_text`, `db_asof` under the same names. All
+  helpers are pure, Tk-free and never raise (None / garbage gives empty results).
+- Check `product-db` (its "Product DB tab" part). Tests: `tests/test_product_db_tab.py` (22,000 synthetic rows:
+  load + filter under 2 s, each filter / search / sort under 1 s; one Treeview, one button, no widget made outside
+  `__init__`).
+
 ## Product details reader (`product_details_reader.py`, task #438)
 
 Epic #435, phase 3. A separate slow job reads the product pages of the products that are not on Ozon yet and
@@ -1488,6 +1538,12 @@ What the Ozon checks cover:
   and first 5 keys named). Prints one line per brand ("M&S: 9,645 products - on_ozon a, ready b, ..."), the last
   sync, the last sync's notes, `PROBLEM:` lines, then `Product database OK` or `Product database: N problem(s)`.
   It fails until the database is first built (`python product_db.py`, or the next 00:10 job).
+  Task #437, for a database it could read (`tab_check`): it runs the Product DB tab's helpers on it (`load_view`,
+  `progress_summary`, `db_rows`, `progress_text`, `db_asof`, `filter_options`) and prints one `Product DB tab
+  <M&S | H&M | Total>: codes found ..., details read ..., ...` line each plus `Product DB tab: database as of ...,
+  N of N products`. Fails when a helper raises ("Product DB tab: a helper failed (...)"), a brand or the total has
+  no progress entry, one of the six bars is missing or has no text, a percentage is outside 0-100, a filter has no
+  choices, or the table shows fewer rows than a brand has.
 - `job-product-details` / `product-details` (task #438, not pre_merge: live data). `job-product-details`: the
   scheduled task `OzonSales_ProductDetails` ran in the last 26 h with result 0. `product-details`:
   `health_product_details_check.py` (stdlib + product_db + the reader's queue rules, read-only, no site or Ozon
@@ -1704,7 +1760,7 @@ task.
 
 **Ozon Sales app** (`planner_ui.pyw`, Desktop shortcut "Ozon Sales" via
 `install_desktop_shortcut.py`, see "Launching the app" below): a tabbed
-tkinter window with six tabs (the sixth, **Size Charts**, is described in "Size charts in Russian"; the fifth, **Price Management**, is described below; the fourth, **Products**, is described in "Product list
+tkinter window with seven tabs (the seventh, **Size Charts**, is described in "Size charts in Russian"; the sixth, **Price Management**, is described below; the fifth, **Product DB** (task #437), is described in "Product DB tab" under "Product database"; the fourth, **Products**, is described in "Product list
 (`product_register.py`) and Products tab" below):
 
 - **Overview**: account snapshot from `account_snapshot.json`. The 4am
@@ -2265,7 +2321,7 @@ helpers never raise) never calls Ozon, M&S or H&M, and neither does the tab.
   lock and writes nothing; `--repo PATH`. 2026-12-14 dry run on the live folder: M&S 2,419 products (2,299
   articles, 12,958 offers), H&M 1,792 colour articles (1,105 products, 7,158 offers), 1,738 H&M checks.
 - **Products tab** (`planner_ui.ProductsTab`, `TAB_NAMES` = Overview, Daily tasks, New Product Adding,
-  Products; `DEFAULT_TAB` unchanged): header (title, "list as of <built_at>" in the warning colour past
+  Products, Product DB, Price Management, Size Charts; `DEFAULT_TAB` unchanged): header (title, "list as of <built_at>" in the warning colour past
   26 h or when missing, one **Refresh** button: `refresh_from_local` + reload on a worker thread through
   `app.post`, never two at once; on open (100 ms) and every 15 min (`PRODUCTS_AUTO_*_MS`) `_auto_check`
   runs `products_load(repo, auto=True)` on the same worker-thread path: it reloads the list and first

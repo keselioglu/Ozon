@@ -131,6 +131,7 @@ if str(HERE) not in sys.path:
 import daily_plan  # noqa: E402  (pure logic + local JSON; never calls Ozon)
 import new_product_plan  # noqa: E402  (pure logic + local JSON; never calls Ozon)
 import new_sources  # noqa: E402  (offline: local JSON + TASKS.md; never fetches the URL)
+import product_db  # noqa: E402  (the Product DB tab: a read-only SQLite connection, never calls Ozon / M&S / H&M)
 import product_register  # noqa: E402  (the Products tab's list: local job files only, never calls Ozon / M&S / H&M)
 import product_rules  # noqa: E402  (pure logic + local JSON; refresh_live_snapshot pages the Ozon product list via catalog_status, worker thread only)
 import task_status  # noqa: E402  (read-only: local JSON + a scheduler query, never changes a task)
@@ -2236,6 +2237,45 @@ def products_count_text(shown, total):
         return ""
 
 
+# --- Product DB tab (task #437, epic #435 phase 2): the product database, view only -----------------------
+# Every number and row comes from product_db's pure helpers (also called by the product-db health check).
+
+PRODUCT_DB_TABLE_COLUMNS = (  # (key, heading, width)
+    ("brand", "Brand", 50), ("code", "Code", 100), ("name", "Name", 250), ("category", "Category", 110),
+    ("status", "Status", 100), ("category_map", "Category map", 90), ("size_map", "Size map", 70),
+    ("price", "Price (TRY)", 85), ("details_read", "Last details read", 120), ("link", "Link", 170),
+)
+PRODUCT_DB_BARS = product_db.PROGRESS_BARS          # (key, title) of the progress card's six bars
+PRODUCT_DB_BRANDS = ("All", MS, HM)
+PRODUCT_DB_SORTS = product_db.DB_SORTS
+PRODUCT_DB_FOOTNOTE = ("View only. The nightly product list and the detail reader fill this database; the app "
+                       "never calls Ozon or the sites for it.")
+PRODUCT_DB_HINT = "Double-click a product to open its page on the M&S / H&M site."
+PRODUCT_DB_NO_DB_TEXT = product_db.NO_DB_TEXT       # 'No product database yet'
+PRODUCT_DB_SEARCH_DELAY_MS = 250
+PRODUCT_DB_AUTO_FIRST_MS = 100
+PRODUCT_DB_AUTO_EVERY_MS = 15 * 60_000
+PRODUCT_DB_INSERT_CHUNK = 2000                      # table rows drawn per UI tick (the window never freezes)
+
+progress_summary = product_db.progress_summary      # (db) -> {brands, total, gone}: the card's numbers and %
+db_rows = product_db.db_rows                        # (db, filters, search, sort) -> the table's rows
+progress_text = product_db.progress_text            # (bar) -> '1,204 of 5,100 · 24%'
+db_asof = product_db.db_asof                        # (db, now) -> (text, stale)
+product_db_count_text = product_db.count_text       # (shown, total) -> 'N of M products'
+
+
+def product_db_gone_text(summary):
+    """'No longer on the site (left out of the bars): M&S 12, H&M 3.' or '' when none. Pure, never raises."""
+    try:
+        gone = {b: int(n) for b, n in (summary.get("gone") or {}).items() if n}
+        if not gone:
+            return ""
+        return ("No longer on the site (left out of the bars): "
+                + ", ".join(f"{b} {n:,}" for b, n in gone.items()) + ".")
+    except Exception:
+        return ""
+
+
 # --- Tabs (pure registration hook; no tkinter at module level) --------------------
 
 APP_TITLE = "Ozon Sales"
@@ -2248,9 +2288,11 @@ TAB_DAILY = "Daily tasks"
 TAB_PRIORITIZATION = "New Product Adding"
 TAB_NEW_PRODUCT_ADDING = TAB_PRIORITIZATION
 TAB_PRODUCTS = "Products"  # task #400
+TAB_PRODUCT_DB = "Product DB"  # task #437
 TAB_PRICE_MANAGEMENT = "Price Management"  # owner 2026-12-15
 TAB_SIZE_CHARTS = "Size Charts"  # owner 2026-12-18
-TAB_NAMES = (TAB_OVERVIEW, TAB_DAILY, TAB_PRIORITIZATION, TAB_PRODUCTS, TAB_PRICE_MANAGEMENT, TAB_SIZE_CHARTS)
+TAB_NAMES = (TAB_OVERVIEW, TAB_DAILY, TAB_PRIORITIZATION, TAB_PRODUCTS, TAB_PRODUCT_DB, TAB_PRICE_MANAGEMENT,
+             TAB_SIZE_CHARTS)
 DEFAULT_TAB = TAB_PRIORITIZATION  # New Product Adding opens first
 DAILY_REFRESH_MS = 60_000  # Daily tasks auto-refresh interval
 DAILY_FIRST_REFRESH_MS = 100
@@ -5030,6 +5072,272 @@ class ProductsTab(_WidgetHelpers):
 
 
 register_tab(TAB_PRODUCTS, ProductsTab)
+
+
+class ProductDBTab(_WidgetHelpers):
+    """Product DB (task #437, epic #435): the product database (product_db.sqlite) with the 'Product DB
+    progress' card (per brand and total, six bars: codes found, details read, category mapped, sizes mapped,
+    ready to push, on Ozon) and one table of every product, with brand / status / category / map-status
+    filters and a search. View only: the database is read through product_db.load_view (a mode=ro SQLite
+    connection, so the app never blocks or changes a job's writes) on a worker thread and handed back through
+    app.post; Refresh (the tab's only button) re-reads it, loads never overlap (self.busy), and it is re-read
+    on open and every 15 min keeping the scroll position and selection. The table is ONE Treeview filled in
+    chunks (a newer filter cancels an older fill); never one widget per cell. Double-click opens the
+    product's page."""
+
+    def __init__(self, app, parent):
+        self.app = app
+        self.tk, self.ttk = app.tk, app.ttk
+        self.dpi = app.dpi
+        self.busy = False
+        self.db = None
+        self._urls = {}
+        self._keys = {}
+        self._search_after = None
+        self._fill_gen = 0
+        self._bar_pct = {}
+        tk, ttk = self.tk, self.ttk
+
+        outer = tk.Frame(parent, bg=BG)
+        outer.pack(fill="both", expand=True)
+        head = tk.Frame(outer, bg=BG)
+        head.pack(fill="x")
+        self.tab_title(head, TAB_PRODUCT_DB)
+        self.refresh_btn = self.button(head, "Refresh", self.refresh)
+        self.refresh_btn.pack(side="right")
+        self.asof_label = self.label(head, "loading the product database…", 9, MUTED)
+        self.asof_label.pack(side="right", padx=(0, 10))
+
+        # the progress card: 3 rows (M&S, H&M, Total) x 6 bars, created once and only re-drawn on a load
+        box = tk.Frame(outer, bg=CARD, padx=12, pady=8)
+        box.pack(fill="x", pady=(10, 0))
+        self.card_title(box, "Product DB progress")
+        grid = tk.Frame(box, bg=CARD)
+        grid.pack(fill="x")
+        for col, (_key, title) in enumerate(PRODUCT_DB_BARS, start=1):
+            grid.columnconfigure(col, weight=1, uniform="bar")
+            self.label(grid, title, 9, MUTED, True).grid(row=0, column=col, sticky="w", padx=(10, 0))
+        self.bar_canvases, self.bar_labels = {}, {}
+        for row, (name, color) in enumerate(((MS, BRAND_COLORS[MS]), (HM, BRAND_COLORS[HM]), ("Total", ACCENT)),
+                                            start=1):
+            self.label(grid, name, 10, color, True).grid(row=row, column=0, sticky="w", pady=(3, 0))
+            for col, (key, _title) in enumerate(PRODUCT_DB_BARS, start=1):
+                cell = tk.Frame(grid, bg=CARD)
+                cell.grid(row=row, column=col, sticky="ew", padx=(10, 0), pady=(3, 0))
+                lbl = tk.Label(cell, text="—", bg=CARD, fg=FG, font=(FONT, 9), anchor="w")
+                lbl.pack(fill="x")
+                canvas = tk.Canvas(cell, height=self.px(7), bg=LINE, highlightthickness=0, bd=0)
+                canvas.pack(fill="x")
+                canvas.bind("<Configure>", lambda e, k=(name, key), c=color: self._draw_bar(k, c))
+                self.bar_canvases[(name, key)] = (canvas, color)
+                self.bar_labels[(name, key)] = lbl
+        self.progress_note = self.label(box, product_db.PROGRESS_NOTE, 8, MUTED, wraplength=self.px(1100))
+        self.progress_note.pack(anchor="w", pady=(6, 0))
+
+        filters = tk.Frame(outer, bg=BG)
+        filters.pack(fill="x", pady=(8, 0))
+        self.brand_var = tk.StringVar(value="All")
+        self.status_var = tk.StringVar(value="All")
+        self.category_var = tk.StringVar(value="All")
+        self.map_var = tk.StringVar(value="All")
+        self.search_var = tk.StringVar(value="")
+        self.sort_var = tk.StringVar(value=PRODUCT_DB_SORTS[0][0])
+        self.filter_boxes = {}
+        for name, text, var, values, width in (
+                ("brand", "Brand", self.brand_var, list(PRODUCT_DB_BRANDS), 5),
+                ("status", "Status", self.status_var, ["All"], 13),
+                ("category", "Category", self.category_var, ["All"], 16),
+                ("map_status", "Map status", self.map_var, ["All"], 9)):
+            self.label(filters, text, 9, MUTED).pack(side="left")
+            combo = ttk.Combobox(filters, textvariable=var, values=values, state="readonly", width=width)
+            combo.pack(side="left", padx=(4, 10))
+            combo.bind("<<ComboboxSelected>>", lambda e: self._render_table())
+            self.filter_boxes[name] = (combo, var)
+        self.label(filters, "Search", 9, MUTED).pack(side="left")
+        tk.Entry(filters, textvariable=self.search_var, width=20, bg="#3f3f3b", fg=FG, insertbackground=FG,
+                 relief="solid", bd=1, font=(FONT, 10)).pack(side="left", padx=(4, 10))
+        self.search_var.trace_add("write", lambda *a: self._search_changed())
+        self.label(filters, "Sort", 9, MUTED).pack(side="left")
+        sort_box = ttk.Combobox(filters, textvariable=self.sort_var, values=[s for s, _ in PRODUCT_DB_SORTS],
+                                state="readonly", width=15)
+        sort_box.pack(side="left", padx=(4, 10))
+        sort_box.bind("<<ComboboxSelected>>", lambda e: self._render_table())
+        self.count_label = self.label(filters, "", 9, MUTED)
+        self.count_label.pack(side="right")
+
+        table = tk.Frame(outer, bg=BG)
+        table.pack(fill="both", expand=True, pady=(6, 0))
+        self.tree = ttk.Treeview(table, columns=[c[0] for c in PRODUCT_DB_TABLE_COLUMNS], show="headings",
+                                 selectmode="browse", height=4)
+        for key, heading, width in PRODUCT_DB_TABLE_COLUMNS:
+            self.tree.heading(key, text=heading)
+            self.tree.column(key, width=self.px(width), anchor="e" if key == "price" else "w",
+                             stretch=key == "name")
+        brand_tags(self.tree)
+        ysb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=ysb.set)
+        ysb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Double-1>", self._open_product)
+
+        self.msg = self.label(outer, "", 9, MUTED, wraplength=self.px(1100))
+        self.msg.pack(anchor="w", pady=(6, 0))
+        self.label(outer, f"{PRODUCT_DB_FOOTNOTE} {PRODUCT_DB_HINT}", 8, MUTED,
+                   wraplength=self.px(1100)).pack(anchor="w", pady=(2, 0))
+
+        self.app.root.after(PRODUCT_DB_AUTO_FIRST_MS, self._auto_check)
+
+    # ---------- data (worker thread -> app.post -> UI thread) ----------
+    def _start(self, keep_view, manual=False):
+        """Re-reads the database on a daemon thread unless a load is already running."""
+        if self.busy:
+            return False
+        self.busy = True
+        self.refresh_btn.configure(state="disabled")
+
+        def work():  # worker thread: no Tk calls here; local read-only SQLite, never Ozon or a site
+            snap = product_db.load_view(product_db.db_path(str(HERE)))
+            self.app.post(self._loaded, snap, keep_view, manual)
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def _auto_check(self):
+        """On open and every 15 min (UI thread): re-reads the database, keeping the scroll position and
+        selection. Skipped while a load is running (the next tick tries again)."""
+        try:
+            self._start(keep_view=True)
+        finally:
+            self.app.root.after(PRODUCT_DB_AUTO_EVERY_MS, self._auto_check)
+
+    def refresh(self):
+        """Refresh button: read the database again (nothing is rebuilt or synced from here)."""
+        if self._start(keep_view=False, manual=True):
+            self.asof_label.configure(text=f"reading the product database since {datetime.now():%H:%M}…",
+                                      fg=STATUS["running"])
+
+    def _loaded(self, snap, keep_view=False, manual=False):
+        try:
+            self.db = snap
+            self.render(keep_view=keep_view)
+            if manual and isinstance(snap, dict) and snap.get("status") == "ok":
+                self.msg.configure(text=f"Read again {datetime.now():%H:%M}: {len(snap.get('rows') or []):,} "
+                                        f"products.", fg=STATUS["good"])
+        except Exception as e:
+            print(f"Product DB render failed: {e}")
+        finally:
+            self.busy = False
+            self.refresh_btn.configure(state="normal")
+
+    # ---------- drawing (UI thread only) ----------
+    def _draw_bar(self, key, color):
+        try:
+            canvas, _c = self.bar_canvases[key]
+            pct = self._bar_pct.get(key)
+            canvas.delete("all")
+            if pct:
+                width = max(2, int(canvas.winfo_width() * min(100.0, pct) / 100.0))
+                canvas.create_rectangle(0, 0, width, canvas.winfo_height() + 1, fill=color, width=0)
+        except Exception as e:
+            print(f"Product DB render failed: {e}")
+
+    def render(self, keep_view=False):
+        text, stale = db_asof(self.db, datetime.now())
+        self.asof_label.configure(text=text, fg=STATUS["warning"] if stale else MUTED)
+        status = self.db.get("status") if isinstance(self.db, dict) else "missing"
+        summary = progress_summary(self.db)
+        for (name, key), (_canvas, color) in self.bar_canvases.items():
+            entry = summary["total"] if name == "Total" else summary["brands"].get(name) or {}
+            bar = entry.get(key) or {}
+            self._bar_pct[(name, key)] = bar.get("pct")
+            self.bar_labels[(name, key)].configure(text=progress_text(bar))
+            self._draw_bar((name, key), color)
+        gone = product_db_gone_text(summary)
+        self.progress_note.configure(text=product_db.PROGRESS_NOTE + (f" {gone}" if gone else ""))
+        if status == "ok":
+            if self.msg.cget("text").startswith((PRODUCT_DB_NO_DB_TEXT, product_db.UNREADABLE_DB_TEXT)):
+                self.msg.configure(text="", fg=MUTED)
+        elif status == "missing":
+            self.msg.configure(text=f"{PRODUCT_DB_NO_DB_TEXT}: tonight's 00:10 new products job builds it "
+                                    f"(or run: python product_db.py).", fg=STATUS["warning"])
+        else:
+            err = (self.db or {}).get("error") if isinstance(self.db, dict) else None
+            self.msg.configure(text=product_db.UNREADABLE_DB_TEXT + (f" ({err})" if err else ""),
+                               fg=STATUS["critical"])
+        options = product_db.filter_options(self.db)
+        for name, (combo, var) in self.filter_boxes.items():
+            values = options.get(name) or ["All"]
+            combo.configure(values=values)
+            if var.get() not in values:
+                var.set("All")
+        self._render_table(keep_view=keep_view)
+
+    def _search_changed(self):
+        if self._search_after is not None:
+            try:
+                self.app.root.after_cancel(self._search_after)
+            except Exception:
+                pass
+        self._search_after = self.app.root.after(PRODUCT_DB_SEARCH_DELAY_MS, self._render_table)
+
+    def _render_table(self, keep_view=False):
+        """Filters / sorts in memory (product_db.db_rows), then fills the table in chunks; a newer call
+        cancels an older fill through the generation counter."""
+        try:
+            self._search_after = None
+            self._fill_gen += 1
+            top, selected = 0.0, None
+            if keep_view:  # a background reload: keep where the owner was looking
+                try:
+                    top = self.tree.yview()[0]
+                    sel = self.tree.selection()
+                    selected = self._keys.get(sel[0]) if sel else None
+                except Exception:
+                    top, selected = 0.0, None
+            self.tree.delete(*self.tree.get_children())
+            self._urls, self._keys = {}, {}
+            filters = {name: var.get() for name, (_combo, var) in self.filter_boxes.items()}
+            rows = db_rows(self.db, filters, self.search_var.get(), self.sort_var.get())
+            total = len((self.db or {}).get("rows") or []) if isinstance(self.db, dict) else 0
+            if not total:
+                self.count_label.configure(text=PRODUCT_DB_NO_DB_TEXT if not isinstance(self.db, dict)
+                                           or self.db.get("status") != "ok" else "")
+                return
+            self.count_label.configure(text=product_db_count_text(len(rows), total))
+            self._fill(self._fill_gen, rows, 0, top if keep_view else 0.0, selected)
+        except Exception as e:
+            print(f"Product DB render failed: {e}")
+
+    def _fill(self, gen, rows, start, top, selected):
+        try:
+            if gen != self._fill_gen:   # a newer filter / load took over
+                return
+            keys = [key for key, _h, _w in PRODUCT_DB_TABLE_COLUMNS]
+            insert = self.tree.insert
+            for r in rows[start:start + PRODUCT_DB_INSERT_CHUNK]:
+                iid = insert("", "end", values=tuple(r.get(k, "") for k in keys), tags=brand_tag(r.get("brand")))
+                self._urls[iid] = r.get("url")
+                self._keys[iid] = r.get("key")
+                if selected is not None and r.get("key") == selected:
+                    self.tree.selection_set(iid)
+            start += PRODUCT_DB_INSERT_CHUNK
+            if start < len(rows):
+                self.app.root.after(1, self._fill, gen, rows, start, top, selected)
+            elif top:
+                self.tree.yview_moveto(top)
+        except Exception as e:
+            print(f"Product DB render failed: {e}")
+
+    def _open_product(self, event):
+        url = self._urls.get(self.tree.identify_row(event.y))
+        if url:
+            try:
+                import webbrowser
+                webbrowser.open(url)
+            except Exception as e:
+                print(f"could not open {url}: {e}")
+
+
+register_tab(TAB_PRODUCT_DB, ProductDBTab)
 
 
 # The Russian size rule on the Daily tasks "New products upload" card (owner 2026-12-19; "put new logic in the

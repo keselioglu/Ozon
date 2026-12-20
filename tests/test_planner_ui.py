@@ -325,7 +325,7 @@ def test_shortcut_names(monkeypatch, tmp_path):
 def test_app_title_and_tabs():
     assert ui.APP_TITLE == "Ozon Sales"
     assert ui.TAB_NAMES == ("Overview", "Daily tasks", "New Product Adding", "Products",
-                           "Price Management", "Size Charts")  # task #400
+                           "Product DB", "Price Management", "Size Charts")  # task #400
     assert ui.tab_names() == list(ui.TAB_NAMES)
     assert ui.DEFAULT_TAB == "New Product Adding"
     assert ui.NewProductAddingTab is ui.PrioritizationTab
