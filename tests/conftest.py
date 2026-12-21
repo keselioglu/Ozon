@@ -87,6 +87,21 @@ def _no_real_product_details_files(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_weekly_check_files(monkeypatch, tmp_path):
+    """Task #442: product_weekly_check writes its report and history and sends one Telegram message; a test must
+    never touch the live files or send (tests pass their own fake sender)."""
+    try:
+        import product_weekly_check
+    except Exception:
+        return
+    for name in ("REPORT_FILE", "HISTORY_FILE"):
+        monkeypatch.setattr(product_weekly_check, name,
+                            str(tmp_path / os.path.basename(getattr(product_weekly_check, name))))
+    monkeypatch.setattr(product_weekly_check, "DB_PATH", None)
+    monkeypatch.setattr(product_weekly_check, "_default_send", lambda text: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_price_push_lock(monkeypatch, tmp_path):
     """Task #432: the price job and the content jobs share price_push.lock; tests must not touch the live one."""
     try:

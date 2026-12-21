@@ -36,6 +36,7 @@ start-when-available, no parallel instance):
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply` (ladder + Elastic Boosting price, owner 2026-12-15; rule of 2026-12-17), `price_verify.py` (every offer read back from Ozon), `archive_pending.py`, `price_management.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 100 --max-minutes 100`, then (task #397) `improve_content_hm.py --only annotation --limit-offers 50 --max-minutes 50` (150 offers a day in all, inside the task's PT3H limit; both parts always run, same log): content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the source page has real facts, written from them (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the source label where they differ. M&S facts: the M&S page; H&M facts: `hm_product_facts.json` from the H&M stock job's product-page reads (the 02:00 job until task #401's go-live, then `hm_rolling_stock.py`; the H&M part never opens H&M). Each part's log ends with `Descriptions (M&S): ...` / `Descriptions (H&M): candidates N offer(s), rewritten M offer(s), ...` then its `Done.` line (see Content rating); the Yandex media host Ozon downloads from is live since 2026-12-19 (MEDIA_S3_* in .env, `media_storage.py`, see "Size charts in Russian"), so photo/video uploads to Ozon are solved; this job still pushes descriptions only (`--only annotation`) until the owner turns photos/video on. A part whose brand's batch lowered the rating yesterday pushes nothing (`STOP:`, exit 2); the .bat exits with the first non-zero code of the two and writes one `Finished with exit code N` line |
+| Sun 12:00 | `OzonSales_WeeklyProductCheck` | `hidden_launch.pyw` -> `run_product_weekly.bat` | `product_weekly_check.py` (task #442, epic #435 phase 7): the week's new, reopened and gone products per brand from `product_db.sqlite` and its `product_events` (no site read, no Ozon call), products not on Ozon with details older than 14 days and reopened ones queued for the detail reader (`reread_requested_at`), `product_weekly_report.json` + `product_weekly_history.jsonl`, one Telegram message, the Product DB tab's Weekly check card. Registered by `python install_product_weekly_task.py`. Log `product_weekly_YYYY-MM-DD.log`, last line `Done. Weekly product check <date>: new N, reopened R, gone G, queued for re-read Q.` (see "Weekly product check") |
 | 05:45 | `OzonSales_DailyLookalikeMerge` | `hidden_launch.pyw` -> `run_lookalike_merge.bat [dryrun\|apply]` | `lookalike_merge.py` (task #407): single-colour Ozon pages of the same design in another colour (another source article) are put on one page, photo-checked by Claude vision; at most 30 pages a day and 20% of the remaining daily_update; earlier days' merges Ozon refused or split are reverted. Log `lookalike_merge_YYYY-MM-DD.log` ends with `Done. Lookalike merge <date>: candidates N pair(s), judged J (yes Y, no X), merged M page(s) (K offer(s)), refused R, reverted V.` (see "Lookalike colour merge") |
 
 `daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
@@ -926,7 +927,8 @@ pick ready products. **This phase builds the database only: no job reads from it
   `last_sync_result` (JSON per brand: rows, on_site, new, gone, reopened, changed, complete, by_status, plus notes),
   `counts` (JSON brand x status).
 - **Schema versions**: table `schema_version` and `product_db.MIGRATIONS` = `[(1, [sql...]), (2, [...])]`
-  (2 = task #438's `product_details` table, 3 = task #439's map columns); `migrate()` applies
+  (2 = task #438's `product_details` table, 3 = task #439's map columns, 4 = task #442's `product_events` table and
+  `reread_requested_at`); `migrate()` applies
   every migration above the stored version in one transaction. A later task appends `(4, [...])`. A database with
   a higher version than the code knows is refused and left alone.
 - **Status**, exactly one of `STATUSES`, from the pure `compute_status(row, now)`, first match:
@@ -1207,6 +1209,59 @@ reader never calls Ozon** (on_ozon comes from the database).
 - Checks `job-product-details`, `product-details`. Tests: `tests/test_product_details_reader.py`,
   `tests/test_install_product_details_task.py`, `tests/test_health_product_details_check.py`; conftest points the
   reader's history / state / lock / rules / listing-pages files at tmp and sets its pauses to 0.
+
+## Weekly product check (`product_weekly_check.py`, task #442)
+
+Epic #435, phase 7. Once a week (Sunday 12:00, `OzonSales_WeeklyProductCheck`, hidden: pythonw `hidden_launch.pyw` ->
+`run_product_weekly.bat`, PT1H, IgnoreNew, start when available) the owner gets what changed on the sites, and stale
+details are queued for re-reading. **No site read and no Ozon call**: only `product_db.sqlite` and one Telegram message.
+- **Events** (`product_db.MIGRATIONS` version 4): table `product_events` (`id, at, date, brand, product_key, code,
+  event, detail` JSON; index on (date, event)) and the column `products.reread_requested_at`. Written in the same
+  transaction as the change, never back-filled: the sync (`_sync_brand`) writes `first_seen` (not for a brand's first
+  import: those products are not new on the site), `gone` (`{was_status, was_ready, on_ozon, supported}`),
+  `reopened` (`{reason "back_on_site", gone_at}`) and `became_ready` / `left_ready` (`status_event`); the remap
+  (`product_mapping._remap_brand`) and the reader's `_set_status` write `became_ready` / `left_ready`; the reader's
+  `store_ok` / `store_listing_stock` write `reopened` `{reason "back_in_stock"}` when the stored sizes went from no size
+  in stock to some (`sizes_in_stock`, `stock_event`; unknown stock never counts). A failing event write is one
+  `WARNING: <brand>: product events not recorded (...)` note (reader: one WARNING line); the sync / read goes on.
+  A no-change re-sync writes nothing. `events_between(db, from, to)` reads them.
+- **The week** (`--days 7`, `--date`, default today; the window is the 7 days ending with that date), per brand:
+  `new` (a first_seen event in the week, or the row's first_seen date in it for weeks before the table; rows of the
+  database's first import excluded with a note), `new_supported`, `top_new_categories` (top 10 by brand + label,
+  supported flag), `reopened` (a reopened event, not gone now), `gone` (gone_at in the week, still gone),
+  `gone_ready` (its gone event says was_ready; no event -> a note), `details_stale` (supported, not on Ozon, not
+  gone, details read more than 14 days ago), `ready` / `needs_details` / `needs_mapping` now with `*_change` against
+  the history line whose week_to is 5-9 days earlier (null = "no earlier week"), up to 5 examples each of new /
+  reopened / gone.
+- **Re-read queue** (`product_db.queue_for_reread`): every stale product and every reopened one not on Ozon whose
+  details were never read or read before the reopening gets `reread_requested_at` = now and is worked out again
+  (`compute_status`: `reread_pending` -> needs_details, `REREAD_REASON`), so a ready one leaves the nightly plan
+  until it is read again. `queued_for_reread` = newly queued (a request still waiting is not queued twice: a
+  second run queues 0). The reader's `build_queue` also takes these and reads them first inside their category level
+  (urgent / medium; never stays skipped); its pace, quiet hours, H&M slot and block rules are unchanged. A good read
+  (details_read_at after the request) ends it. Reopened products already on Ozon are left to the stock jobs (note).
+- **Files** (gitignored): `product_weekly_report.json` (atomic: `{version 1, week_from, week_to, built_at, days, brands
+  {M&S, H&M: {new, new_supported, reopened, gone, gone_ready, details_stale, queued_for_reread, ready, needs_details,
+  needs_mapping, ready_change, needs_details_change, needs_mapping_change}}, totals, top_new_categories, examples,
+  notes, events_in_week, previous_week_to, telegram_sent}`), `product_weekly_history.jsonl` (the same without
+  examples, one line a run), log `product_weekly_YYYY-MM-DD.log`.
+- **Telegram** (`telegram_text`): the week, per brand "new N (S supported) · reopened R · gone G (K were ready) ·
+  queued for re-read Q · ready now X (+d)", the top 5 new categories. Not configured / failed -> one line, exit 0,
+  `telegram_sent` false. `--no-telegram`; `--dry-run` computes and prints only (nothing queued, written or sent, last
+  line `Done (dry run). ...`). A missing database: `Weekly product check not run: product_db.sqlite missing`, exit 1.
+- **App**: the Product DB tab's 'Weekly check' card under the progress card (`weekly_report_card(doc, now)`, pure,
+  never raises, in product_weekly_check and exposed by planner_ui with `load_weekly_report`; read on the tab's worker
+  thread): the week and check time, per brand New / Reopened / Gone / Queued for re-read / Ready now ("312 (+56)"),
+  the top new categories; "no weekly check yet" without a report; warning colour past 8 days. The Daily tasks tab
+  names the task "Weekly product check".
+- **Install** (owner, once): `python install_product_weekly_task.py` (`--dry-run` prints the XML; no admin; its only
+  scheduler write is `schtasks /create`). Undo `schtasks /delete /tn OzonSales_WeeklyProductCheck /f`.
+- 2026-12-21 read-only dry run on the live database (schema 3, no events yet): new 0 (the first import of 12-21 is
+  not new: M&S 9,459, H&M 12,037 rows), nothing stale yet. The first real numbers come once a few nightly syncs have
+  written events.
+- Check `product-weekly-check` (`python product_weekly_check.py --check`). No scheduled-task check: the job check kind
+  wants a run in the last 26 h, and the report's 8-day rule covers a stopped task. Tests:
+  `tests/test_product_weekly_check.py`; conftest points the report / history at tmp and fakes the sender.
 
 ## Lookalike colour merge (`lookalike_merge.py`, task #407)
 
@@ -1772,6 +1827,13 @@ What the Ozon checks cover:
   per part, `PROBLEM:` lines, then `Product details OK` or `Product details: N problem(s)`. Both fail until the
   task is registered (automatically by the H&M rolling job's `ensure_scheduled_tasks.py`) and the first runs
   have read something: expected.
+- `product-weekly-check` (task #442, not pre_merge: it reads the saved report): `python product_weekly_check.py --check`
+  (read-only: no database write, no Telegram, no network; `--report PATH`, `--now ISO`). Fails when
+  `product_weekly_report.json` is missing or unreadable, its `built_at` is older than 8 days (exactly 8 passes) or
+  unreadable, M&S or H&M is missing or lacks an int new / reopened / gone / queued_for_reread / ready, or the
+  Weekly check card helper fails / shows nothing for a valid report. Prints a summary line, `PROBLEM:` lines, then
+  `Weekly product check OK` or `Weekly product check: N problem(s)`. It fails until the owner has registered the task
+  and the first Sunday run has written the report: expected.
 - `products-list` (task #400, not pre_merge: it reads live data): `health_products_check.py` (stdlib,
   read-only, no Ozon, M&S or H&M call, no writes; `--register PATH`, `--live-ids PATH`). Fails when
   `product_register.json` is missing or corrupt or its `built_at` is older than 26 h (or unreadable); when

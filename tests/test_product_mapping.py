@@ -658,7 +658,7 @@ def test_schema_version_3_adds_the_map_columns_to_an_older_database(tmp_path):
     conn.execute("INSERT INTO products (brand, product_key, supported, on_ozon) VALUES ('M&S', 'k', 1, 0)")
     conn.close()
     conn = pdb.connect(path)
-    assert pdb.migrate(conn) is None and pdb.schema_version(conn) == 3 == pdb.SCHEMA_VERSION
+    assert pdb.migrate(conn) is None and pdb.schema_version(conn) == pdb.SCHEMA_VERSION >= 3
     cols = {r[1] for r in conn.execute("PRAGMA table_info(products)")}
     assert set(pdb.ALL_COLS) <= cols and conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] == 1
     conn.close()

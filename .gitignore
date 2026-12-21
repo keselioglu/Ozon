@@ -154,3 +154,9 @@ ozon_dictionaries.json.*.tmp
 # ensure_scheduled_tasks.py (task #438): last failed registration per task
 ensure_scheduled_tasks_state.json
 ensure_scheduled_tasks_state.json.tmp
+
+# task #442: the weekly product check (product_weekly_check.py)
+product_weekly_report.json
+product_weekly_report.json.tmp
+product_weekly_history.jsonl
+product_weekly_*.log

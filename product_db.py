@@ -64,6 +64,9 @@ SIZE_MAP = ("ok", "partial", "check")      # partial = some in-stock sizes map: 
 COLOUR_MAP = ("ok", "check")
 SIZE_READY = ("ok", "partial")
 DETAILS_MAX_AGE_DAYS = 14
+REREAD_REASON = "re-read requested by the weekly product check"
+# task #442: product_events.event values
+EVENTS = ("first_seen", "gone", "reopened", "became_ready", "left_ready")
 GONE_MAX_SHARE = 0.40          # a "complete" read that drops more of a brand than this marks nothing gone
 BUSY_TIMEOUT_MS = 30000
 MS_TCODE_RE = re.compile(r"^T\d{5,9}[A-Z]{0,2}$")
@@ -109,6 +112,17 @@ MIGRATIONS = [
         "ALTER TABLE products ADD COLUMN price_block TEXT",
         "ALTER TABLE products ADD COLUMN mapped_at TEXT",
     ]),
+    # task #442 (epic #435 phase 7, the weekly product check): what happened to a product and when (EVENTS),
+    # written by the sync, the remap / detail reader's status recompute and the stored details; and the weekly
+    # check's re-read request (the detail reader reads a product whose details are older than it first).
+    (4, [
+        """CREATE TABLE product_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, date TEXT NOT NULL, brand TEXT NOT NULL,
+            product_key TEXT NOT NULL, code TEXT, event TEXT NOT NULL, detail TEXT)""",
+        "CREATE INDEX product_events_date_event ON product_events (date, event)",
+        "CREATE INDEX product_events_product ON product_events (brand, product_key)",
+        "ALTER TABLE products ADD COLUMN reread_requested_at TEXT",
+    ]),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
@@ -118,7 +132,8 @@ ENTRY_COLS = ("code", "sku", "url", "name", "department", "category", "label", "
 ALL_COLS = ("brand", "product_key") + ENTRY_COLS + (
     "first_seen", "last_seen", "gone_at", "status", "status_reason", "details_read_at", "category_map_status",
     "size_map_status", "updated_at",
-    "colour_map_status", "category_map_detail", "size_map_detail", "colour_map_detail", "price_block", "mapped_at")
+    "colour_map_status", "category_map_detail", "size_map_detail", "colour_map_detail", "price_block", "mapped_at",
+    "reread_requested_at")
 ORDERS = {"last_seen": "last_seen DESC, brand, product_key", "first_seen": "first_seen DESC, brand, product_key",
           "code": "brand, code, product_key", "name": "name, brand, product_key",
           "updated_at": "updated_at DESC, brand, product_key"}
@@ -289,6 +304,19 @@ def _size_gap(detail):
     return "size not mapped"
 
 
+def reread_pending(row):
+    """True while the weekly check's re-read request (reread_requested_at, task #442) waits for a good detail
+    read: requested, and the details were never read or read before the request. Pure, never raises."""
+    try:
+        asked = parse_time(_get(row, "reread_requested_at"))
+        if asked is None:
+            return False
+        read_at = parse_time(_get(row, "details_read_at"))
+        return read_at is None or read_at < asked
+    except Exception:
+        return False
+
+
 def compute_status(row, now=None):
     """(status, reason) of a row (dict or sqlite3.Row). Pure, never raises; the first rule that applies:
     on_ozon, gone, not_supported, needs_details, needs_mapping (mapping_gaps names what is missing), ready."""
@@ -302,6 +330,8 @@ def compute_status(row, now=None):
                 return "not_supported", "not a category the job adds"
             return "not_supported", f"{_get(row, 'department') or 'Other'} product"
         read_at = parse_time(_get(row, "details_read_at"))
+        if reread_pending(row):
+            return "needs_details", REREAD_REASON
         if read_at is None:
             return "needs_details", "details not read yet"
         if (parse_time(now) or datetime.now()) - read_at > timedelta(days=DETAILS_MAX_AGE_DAYS):
@@ -513,7 +543,8 @@ def _sync_brand(conn, doc, brand, records, now, now_s, seen_s, mark_seen, notes)
     on_site_before = sum(1 for r in existing.values() if not r["gone_at"])
     stats = {"rows": 0, "on_site": 0, "new": 0, "gone": 0, "reopened": 0, "changed": 0,
              "complete": brand_read_complete(doc, brand)}
-    inserts, updates = [], {}
+    inserts, updates, events = [], {}, []
+    first_import = not existing     # the brand's first sync: its products are not "new on the site" (no event)
 
     for key, rec in records.items():
         old = existing.get(key)
@@ -523,6 +554,10 @@ def _sync_brand(conn, doc, brand, records, now, now_s, seen_s, mark_seen, notes)
             row["status"], row["status_reason"] = compute_status(row, now)
             inserts.append(row)
             stats["new"] += 1
+            if not first_import:
+                events.append(event(now, brand, key, row["code"], "first_seen",
+                                    {"supported": bool(row["supported"]), "label": row["label"],
+                                     "category": row["category"], "status": row["status"]}))
             continue
         upd = {c: rec[c] for c in ENTRY_COLS
                if old[c] != rec[c] and not (c == "on_ozon" and rec[c] is None)}
@@ -532,6 +567,8 @@ def _sync_brand(conn, doc, brand, records, now, now_s, seen_s, mark_seen, notes)
             if old["gone_at"] and old["gone_at"] < seen_s:   # seen again in a newer read
                 upd["gone_at"] = None
                 stats["reopened"] += 1
+                events.append(event(now, brand, key, rec["code"] or old["code"], "reopened",
+                                    {"reason": "back_on_site", "gone_at": old["gone_at"]}))
         if upd:
             updates[key] = upd
             old.update(upd)
@@ -545,6 +582,10 @@ def _sync_brand(conn, doc, brand, records, now, now_s, seen_s, mark_seen, notes)
         else:
             for k in missing:
                 updates.setdefault(k, {})["gone_at"] = seen_s
+                was = existing[k]
+                events.append(event(now, brand, k, was["code"], "gone",
+                                    {"was_status": was["status"], "was_ready": was["status"] == "ready",
+                                     "on_ozon": bool(was["on_ozon"]), "supported": bool(was["supported"])}))
                 existing[k]["gone_at"] = seen_s
             stats["gone"] = len(missing)
 
@@ -552,6 +593,9 @@ def _sync_brand(conn, doc, brand, records, now, now_s, seen_s, mark_seen, notes)
         status, reason = compute_status(row, now)
         if (row["status"], row["status_reason"]) != (status, reason):
             updates.setdefault(key, {}).update(status=status, status_reason=reason)
+            ev = status_event(row, status, now)
+            if ev:
+                events.append(ev)
 
     if inserts:
         conn.executemany(
@@ -563,6 +607,10 @@ def _sync_brand(conn, doc, brand, records, now, now_s, seen_s, mark_seen, notes)
                      f"WHERE brand = ? AND product_key = ?",
                      [upd[c] for c in upd] + [now_s, brand, key])
     stats["changed"] = len(updates)
+    err = write_events(conn, events)
+    if err:
+        notes.append(f"WARNING: {brand}: product events not recorded ({err})")
+    stats["events"] = 0 if err else len(events)
     total, gone = conn.execute("SELECT COUNT(*), COUNT(gone_at) FROM products WHERE brand = ?",
                                (brand,)).fetchone()
     stats["rows"], stats["on_site"] = total, total - gone
@@ -574,6 +622,152 @@ def _counts(conn):
     for brand, status, n in conn.execute("SELECT brand, status, COUNT(*) FROM products GROUP BY brand, status"):
         out.setdefault(brand, {})[status if status is not None else ""] = n
     return out
+
+
+# --- events and re-read requests (task #442, epic #435 phase 7: the weekly product check) -------------------
+
+EVENTS_TABLE = "product_events"
+
+
+def event(now, brand, key, code, name, detail=None):
+    """One product_events row as a dict (at = local ISO, date = its local date). Pure."""
+    now = parse_time(now) or datetime.now()
+    return {"at": _iso(now), "date": now.date().isoformat(), "brand": brand, "product_key": key, "code": code,
+            "event": name, "detail": json.dumps(detail, ensure_ascii=False) if detail else None}
+
+
+def write_events(conn, events):
+    """Insert the events inside the caller's transaction. -> error text or None; never raises (a failing event
+    write never breaks a sync or a detail read: the caller prints one WARNING line)."""
+    try:
+        events = [e for e in events or () if isinstance(e, dict)]
+        if not events:
+            return None
+        conn.executemany(f"INSERT INTO {EVENTS_TABLE} (at, date, brand, product_key, code, event, detail) "
+                         f"VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         [(e["at"], e["date"], e["brand"], e["product_key"], e.get("code"), e["event"],
+                           e.get("detail")) for e in events])
+        return None
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+
+def status_event(row, new_status, now):
+    """became_ready / left_ready when a row's status moves into / out of ready, else None. Pure, never raises."""
+    try:
+        if not _get(row, "brand") or not _get(row, "product_key"):
+            return None
+        old = _get(row, "status")
+        if old == new_status or "ready" not in (old, new_status):
+            return None
+        name = "became_ready" if new_status == "ready" else "left_ready"
+        detail = {"from": old} if name == "became_ready" else {"to": new_status}
+        return event(now, _get(row, "brand"), _get(row, "product_key"), _get(row, "code"), name, detail)
+    except Exception:
+        return None
+
+
+def sizes_in_stock(sizes_json):
+    """True when stored sizes (product_details.sizes_json) show at least one size in stock, False when every
+    size has a known stock of 0 (or there is no size), None when the stock is not known (no stock values).
+    Never raises."""
+    try:
+        sizes = json.loads(sizes_json) if isinstance(sizes_json, str) else sizes_json
+        if not isinstance(sizes, list):
+            return None
+        known = [_float(s.get("stock")) for s in sizes if isinstance(s, dict)]
+        known = [v for v in known if v is not None]
+        if not sizes:
+            return False
+        if not known:
+            return None
+        return any(v > 0 for v in known)
+    except Exception:
+        return None
+
+
+def stock_event(row, old_sizes_json, new_sizes_json, now):
+    """'reopened' (reason back_in_stock) when stored details went from no size in stock to some stock, else None.
+    Unknown stock on either side gives None. Pure, never raises."""
+    try:
+        if sizes_in_stock(old_sizes_json) is False and sizes_in_stock(new_sizes_json) is True:
+            return event(now, _get(row, "brand"), _get(row, "product_key"), _get(row, "code"), "reopened",
+                         {"reason": "back_in_stock"})
+    except Exception:
+        pass
+    return None
+
+
+def events_between(db, date_from, date_to):
+    """product_events rows (dicts, detail parsed) whose local date is in [date_from, date_to] (YYYY-MM-DD), in
+    order. db: a path, None (the repo's database) or an open connection. [] for a database without the table or
+    on any problem. Never raises."""
+    def fn(conn):
+        has = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (EVENTS_TABLE,)).fetchone()
+        if not has:
+            return []
+        out = []
+        cur = conn.execute(f"SELECT * FROM {EVENTS_TABLE} WHERE date >= ? AND date <= ? ORDER BY id",
+                           (str(date_from), str(date_to)))
+        for rec in cur.fetchall():
+            d = _as_dict(cur, rec)
+            try:
+                d["detail"] = json.loads(d["detail"]) if d.get("detail") else {}
+            except Exception:
+                d["detail"] = {}
+            out.append(d)
+        return out
+    if isinstance(db, sqlite3.Connection):
+        try:
+            return fn(db)
+        except Exception:
+            return []
+    return _read(db, fn, [])
+
+
+def queue_for_reread(conn, keys, now=None):
+    """Ask the slow detail reader to read these products again before anything else of their category level:
+    reread_requested_at = now and the status worked out again (needs_details, REREAD_REASON). Only products that
+    are supported, not on Ozon and not gone; one whose earlier request still waits is left alone (so a second run
+    queues nothing twice). In the caller's transaction or its own when the connection is in autocommit.
+    -> ({brand: products newly queued}, error or None). Never raises."""
+    out = dict.fromkeys(BRANDS, 0)
+    own_tx = False
+    try:
+        now_s = _iso(parse_time(now) or datetime.now())
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(products)")}
+        if "reread_requested_at" not in cols:
+            return out, "product database without re-read requests (schema older than version 4)"
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+            own_tx = True
+        events = []
+        for brand, key in keys or ():
+            cur = conn.execute("SELECT * FROM products WHERE brand = ? AND product_key = ?", (brand, key))
+            row = _as_dict(cur, cur.fetchone())
+            if row is None or row.get("on_ozon") or row.get("gone_at") or not row.get("supported"):
+                continue
+            if reread_pending(row):
+                continue
+            row["reread_requested_at"] = now_s
+            status, reason = compute_status(row, now_s)
+            ev = status_event(row, status, now_s)
+            if ev:
+                events.append(ev)
+            conn.execute("UPDATE products SET reread_requested_at = ?, status = ?, status_reason = ?, updated_at = ? "
+                         "WHERE brand = ? AND product_key = ?", (now_s, status, reason, now_s, brand, key))
+            out[brand] = out.get(brand, 0) + 1
+        err = write_events(conn, events)
+        if own_tx:
+            conn.execute("COMMIT")
+        return out, (f"product events not recorded: {err}" if err else None)
+    except Exception as e:
+        if own_tx:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+        return dict.fromkeys(BRANDS, 0), f"{type(e).__name__}: {e}"
 
 
 def summary_line(result):

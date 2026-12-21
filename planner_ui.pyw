@@ -133,6 +133,7 @@ import new_product_plan  # noqa: E402  (pure logic + local JSON; never calls Ozo
 import new_sources  # noqa: E402  (offline: local JSON + TASKS.md; never fetches the URL)
 import product_mapping  # noqa: E402  (task #439: the mapping worklist of that database; imports only product_db)
 import product_db  # noqa: E402  (the Product DB tab: a read-only SQLite connection, never calls Ozon / M&S / H&M)
+import product_weekly_check  # noqa: E402  (task #442: the Weekly check card reads its saved report; stdlib + product_db)
 import product_register  # noqa: E402  (the Products tab's list: local job files only, never calls Ozon / M&S / H&M)
 import product_rules  # noqa: E402  (pure logic + local JSON; refresh_live_snapshot pages the Ozon product list via catalog_status, worker thread only)
 import task_status  # noqa: E402  (read-only: local JSON + a scheduler query, never changes a task)
@@ -800,6 +801,7 @@ TASK_DISPLAY_NAMES = {
     "OzonSales_DailyContent": "Content development",
     "OzonSales_HMRollingStock": "H&M stock (every 30 min)",   # task #401
     "OzonSales_ProductDetails": "Product details (every 30 min)",   # task #438
+    "OzonSales_WeeklyProductCheck": "Weekly product check",   # task #442
 }
 _TASK_DISPLAY_FOLDED = {k.casefold(): v for k, v in TASK_DISPLAY_NAMES.items()}
 
@@ -2304,6 +2306,8 @@ db_asof = product_db.db_asof                        # (db, now) -> (text, stale)
 product_db_count_text = product_db.count_text       # (shown, total) -> 'N of M products'
 mapping_worklist = product_mapping.mapping_worklist  # (db path) -> the worklist groups, most products first
 worklist_cells = product_mapping.worklist_cells     # (group) -> Brand | Kind | Group | Products | Labels | Examples
+weekly_report_card = product_weekly_check.weekly_report_card  # (doc, now) -> the Product DB tab's Weekly check card
+load_weekly_report = product_weekly_check.load_weekly_report  # (repo) -> product_weekly_report.json or None
 mapping_progress = product_mapping.mapping_progress  # (db path) -> {brand: {with_details, category_ok, ...}}
 
 
@@ -5277,6 +5281,27 @@ class ProductDBTab(_WidgetHelpers):
         self.progress_note = self.label(box, product_db.PROGRESS_NOTE, 8, MUTED, wraplength=self.px(1100))
         self.progress_note.pack(anchor="w", pady=(6, 0))
 
+        # the Weekly check card (task #442): product_weekly_report.json of the Sunday job, labels made once
+        wbox = tk.Frame(outer, bg=CARD, padx=12, pady=6)
+        wbox.pack(fill="x", pady=(8, 0))
+        self.card_title(wbox, product_weekly_check.CARD_TITLE)
+        self.weekly_week = self.label(wbox, "loading…", 9, MUTED)
+        self.weekly_week.pack(anchor="w")
+        wgrid = tk.Frame(wbox, bg=CARD)
+        wgrid.pack(fill="x")
+        self.weekly_cells = []
+        for r in range(len(product_weekly_check.BRANDS) + 1):
+            cells = []
+            for c, heading in enumerate(product_weekly_check.CARD_COLUMNS):
+                wgrid.columnconfigure(c, weight=1, uniform="weekly")
+                lbl = tk.Label(wgrid, text=heading if r == 0 else "", bg=CARD, fg=MUTED if r == 0 else FG,
+                               font=(FONT, 9, "bold") if r == 0 or c == 0 else (FONT, 9), anchor="w")
+                lbl.grid(row=r, column=c, sticky="w", padx=(0, 10))
+                cells.append(lbl)
+            self.weekly_cells.append(cells)
+        self.weekly_note = self.label(wbox, "", 8, MUTED, wraplength=self.px(1100))
+        self.weekly_note.pack(anchor="w", pady=(2, 0))
+
         filters = tk.Frame(outer, bg=BG)
         filters.pack(fill="x", pady=(8, 0))
         self.brand_var = tk.StringVar(value="All")
@@ -5366,6 +5391,7 @@ class ProductDBTab(_WidgetHelpers):
             snap = product_db.load_view(path)
             if isinstance(snap, dict):   # task #439: the worklist groups, read-only, [] on any problem
                 snap["worklist"] = mapping_worklist(path) if snap.get("status") == "ok" else []
+                snap["weekly"] = load_weekly_report(str(HERE))   # task #442: the Weekly check card
             self.app.post(self._loaded, snap, keep_view, manual)
         threading.Thread(target=work, daemon=True).start()
         return True
@@ -5422,6 +5448,7 @@ class ProductDBTab(_WidgetHelpers):
             self._draw_bar((name, key), color)
         gone = product_db_gone_text(summary)
         self.progress_note.configure(text=product_db.PROGRESS_NOTE + (f" {gone}" if gone else ""))
+        self._render_weekly()
         if status == "ok":
             if self.msg.cget("text").startswith((PRODUCT_DB_NO_DB_TEXT, product_db.UNREADABLE_DB_TEXT)):
                 self.msg.configure(text="", fg=MUTED)
@@ -5440,6 +5467,26 @@ class ProductDBTab(_WidgetHelpers):
                 var.set("All")
         self._render_table(keep_view=keep_view)
         self._render_worklist()
+
+    def _render_weekly(self):
+        """The Weekly check card from the saved report (task #442): per brand new / reopened / gone / queued for
+        re-read / ready now; 'no weekly check yet' without a report; warning colour past 8 days."""
+        try:
+            card = weekly_report_card(self.db.get("weekly") if isinstance(self.db, dict) else None, datetime.now())
+            warn = card.get("empty") or card.get("level") == "warning"
+            self.weekly_week.configure(text=card.get("week_text") or "", fg=STATUS["warning"] if warn else MUTED)
+            rows = {r["brand"]: r["cells"] for r in card.get("rows") or []}
+            for cells, brand in zip(self.weekly_cells[1:], product_weekly_check.BRANDS):
+                values = rows.get(brand) or [brand] + ["—"] * (len(cells) - 1)
+                for i, (lbl, value) in enumerate(zip(cells, values)):
+                    lbl.configure(text=value, fg=BRAND_COLORS.get(brand, FG) if i == 0 else FG)
+            note = " · ".join(t for t in (card.get("note"), card.get("top_text")) if t)
+            if card.get("empty"):
+                note = ("The weekly product check (Sunday 12:00) has not written a report yet "
+                        "(owner: python install_product_weekly_task.py once).")
+            self.weekly_note.configure(text=note, fg=STATUS["warning"] if card.get("level") == "warning" else MUTED)
+        except Exception as e:
+            print(f"Product DB render failed: {e}")
 
     def _worklist_shown(self):
         return self.view_var.get() == PRODUCT_DB_VIEW_WORKLIST

@@ -359,6 +359,13 @@
    "timeout_s": 120
   },
   {
+   "id": "product-weekly-check",
+   "name": "Weekly product check ran in the last 8 days (report with both brands)",
+   "why": "Epic #435, task #442: once a week the owner gets the new, reopened and gone products per brand (Telegram + the Product DB tab's Weekly check card), and products not on Ozon with details older than 14 days (and reopened ones) are queued for the slow detail reader. If it stops, the weekly message and card go stale and old product details are not refreshed before a product is added. Read-only (the saved report only). Fails when product_weekly_report.json is missing, older than 8 days, lacks a brand or its numbers, or the card helper fails. Fails until the owner has run `python install_product_weekly_task.py` once and the first Sunday 12:00 run has happened.",
+   "run": "python product_weekly_check.py --check",
+   "timeout_s": 60
+  },
+  {
    "id": "stock-levels",
    "name": "Stock on Ozon is only 0, 1 or 2",
    "why": "Owner rule 2026-12-14 (task #394): every product shows at most 2 in stock (urgency); 2 or more at M&S/H&M -> 2, 1 -> 1, sold out -> 0. Fails when the latest M&S or H&M stock run pushed more than 2.",

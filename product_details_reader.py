@@ -260,10 +260,19 @@ def backed_off(row, now):
     return now - last < timedelta(hours=hours)
 
 
+def _has_column(conn, table, column):
+    try:
+        return any(r[1] == column for r in conn.execute(f"PRAGMA table_info({table})"))
+    except Exception:
+        return False
+
+
 def _sort_key(row):
     never_read = row.get("details_read_at") is None
     tried = bool(row.get("d_attempts"))
-    return (LEVEL_ORDER.get(row["priority"], 9), 0 if never_read and not tried else 1 if never_read else 2,
+    # task #442: inside a category level, products the weekly check asked to re-read come first
+    return (LEVEL_ORDER.get(row["priority"], 9), 0 if pdb.reread_pending(row) else 1,
+            0 if never_read and not tried else 1 if never_read else 2,
             row.get("details_read_at") or "", row.get("first_seen") or "", row.get("product_key") or "")
 
 
@@ -279,7 +288,10 @@ def build_queue(conn, now, rules=None):
     else:
         sql = "SELECT p.*, NULL AS d_result, 0 AS d_attempts, NULL AS d_last_attempt_at FROM products p "
     sql += ("WHERE p.supported = 1 AND p.on_ozon = 0 AND p.gone_at IS NULL "
-            "AND (p.details_read_at IS NULL OR p.details_read_at < ?)")
+            "AND (p.details_read_at IS NULL OR p.details_read_at < ?")
+    if _has_column(conn, "products", "reread_requested_at"):    # task #442: the weekly check's re-read requests
+        sql += " OR (p.reread_requested_at IS NOT NULL AND p.details_read_at < p.reread_requested_at)"
+    sql += ")"
     out = {"ready": {b: [] for b in BRANDS}, "waiting": dict.fromkeys(BRANDS, 0),
            "never": dict.fromkeys(BRANDS, 0), "backoff": dict.fromkeys(BRANDS, 0)}
     rules = load_rules() if rules is None else rules
@@ -304,13 +316,33 @@ def build_queue(conn, now, rules=None):
 
 # --- storing ----------------------------------------------------------------------------------------------
 
-def _set_status(conn, row, now, **changes):
+def _set_status(conn, row, now, events=(), **changes):
     new = dict(row, **changes)
     status, reason = pdb.compute_status(new, now)
     cols = dict(changes, status=status, status_reason=reason, updated_at=_iso(now))
     conn.execute(f"UPDATE products SET {', '.join(c + ' = ?' for c in cols)} WHERE brand = ? AND product_key = ?",
                  list(cols.values()) + [row["brand"], row["product_key"]])
+    _write_events(conn, list(events) + [pdb.status_event(row, status, now)])
     return status
+
+
+def _write_events(conn, events):
+    """Task #442: the product_events of this change (became_ready / left_ready, reopened = back in stock), in the
+    same transaction; a failure is one WARNING line and never stops the read."""
+    events = [e for e in events if e]
+    if events and _table_exists(conn, pdb.EVENTS_TABLE):
+        err = pdb.write_events(conn, events)
+        if err:
+            print(f"WARNING: product events not recorded: {err}")
+
+
+def _old_sizes(conn, row):
+    try:
+        found = conn.execute("SELECT sizes_json FROM product_details WHERE brand = ? AND product_key = ?",
+                             (row["brand"], row["product_key"])).fetchone()
+        return found[0] if found else None
+    except Exception:
+        return None
 
 
 def mapping_of(row, rec, now_s):
@@ -336,9 +368,10 @@ def store_ok(conn, row, data, now):
                last_attempt_at=now_s, last_error=None)
     conn.execute("BEGIN IMMEDIATE")
     try:
+        back = pdb.stock_event(row, _old_sizes(conn, row), rec.get("sizes_json"), now)
         conn.execute(f"INSERT OR REPLACE INTO product_details ({', '.join(DETAIL_COLS)}) "
                      f"VALUES ({', '.join('?' * len(DETAIL_COLS))})", [rec[c] for c in DETAIL_COLS])
-        status = _set_status(conn, row, now, details_read_at=now_s, **mapping_of(row, rec, now_s))
+        status = _set_status(conn, row, now, events=[back], details_read_at=now_s, **mapping_of(row, rec, now_s))
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -379,6 +412,7 @@ def store_listing_stock(conn, row, stock_by_name, price, now):
     if found is None:
         return None
     rec = {d[0]: v for d, v in zip(cur.description, found)}
+    old_sizes = rec.get("sizes_json")
     try:
         sizes = json.loads(rec.get("sizes_json") or "[]")
     except ValueError:
@@ -399,7 +433,8 @@ def store_listing_stock(conn, row, stock_by_name, price, now):
                      "WHERE brand = ? AND product_key = ?",
                      (rec["sizes_json"], rec["stock_source"], rec["price"], rec["sale_price"], row["brand"],
                       row["product_key"]))
-        status = _set_status(conn, row, now, **mapping_of(row, rec, now_s))
+        status = _set_status(conn, row, now, events=[pdb.stock_event(row, old_sizes, rec["sizes_json"], now)],
+                             **mapping_of(row, rec, now_s))
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")

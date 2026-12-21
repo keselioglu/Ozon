@@ -375,7 +375,7 @@ def _remap_brand(conn, brand, rules, table, now, now_s, dictionaries=True):
     stats = {"with_details": 0, "changed": 0, "ready": 0, "needs_mapping": 0, "by_status": {},
              "category_rows": 0, "category_changed": 0}
     products = {r["product_key"]: dict(r) for r in conn.execute("SELECT * FROM products WHERE brand = ?", (brand,))}
-    updates, detailed = [], set()
+    updates, detailed, events = [], set(), []
     details = conn.execute("SELECT * FROM product_details WHERE brand = ? AND read_at IS NOT NULL",
                            (brand,)).fetchall() if dictionaries else []
     for d in details:
@@ -394,6 +394,9 @@ def _remap_brand(conn, brand, rules, table, now, now_s, dictionaries=True):
         if changed:
             changed.update(mapped_at=now_s, updated_at=now_s)
             updates.append((changed, d["product_key"]))
+            ev = pdb.status_event(row, new["status"], now)    # task #442: became_ready / left_ready
+            if ev:
+                events.append(ev)
     stats["changed"] = len(updates)
     # every other product that could be added: the category status from the list name (no details needed)
     names = {}
@@ -411,6 +414,9 @@ def _remap_brand(conn, brand, rules, table, now, now_s, dictionaries=True):
     for changed, key in updates:
         conn.execute(f"UPDATE products SET {', '.join(c + ' = ?' for c in changed)} "
                      f"WHERE brand = ? AND product_key = ?", list(changed.values()) + [brand, key])
+    err = pdb.write_events(conn, events)
+    if err:
+        stats["events_error"] = err
     return stats
 
 
