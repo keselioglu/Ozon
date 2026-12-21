@@ -170,10 +170,14 @@ def final_price(ladder_price, rec, cost_usd, limit, stage=0):
 
 def push(call, action_id, items, log=print):
     """items: [(product_id, price)]. Sets each product's campaign price (= its one Ozon price) and enters it.
-    Returns {sent, active, deactivated, no_change, rejected: {product_id: reason}, deactivated_ids: [...]}. A batch that raises is
-    retried 3 times, then counted as rejected with the error (the run goes on)."""
+    Returns {sent, active, deactivated, no_change, rejected: {product_id: reason}, deactivated_ids: [...],
+    no_change_ids: [...]}. A batch that raises is retried 3 times, then counted as rejected with the error (the run
+    goes on). no_change_ids (task #447) = the products Ozon answered "no changes" for: under the unified price logic
+    that is the normal answer for an enrolled product, but for one the campaign re-read showed NOT enrolled it means
+    Ozon did not take it (daily_price_update.campaign_followup -> not_taken)."""
     import time
-    res = {"sent": 0, "active": 0, "deactivated": 0, "no_change": 0, "rejected": {}, "deactivated_ids": []}
+    res = {"sent": 0, "active": 0, "deactivated": 0, "no_change": 0, "rejected": {}, "deactivated_ids": [],
+           "no_change_ids": []}
     for i in range(0, len(items), UPDATE_BATCH):
         batch = items[i:i + UPDATE_BATCH]
         body = {"action_id": action_id,
@@ -206,6 +210,7 @@ def push(call, action_id, items, log=print):
                 pass
             if NO_CHANGE in reason.lower():
                 res["no_change"] += 1
+                res["no_change_ids"].append(rj.get("product_id"))
             else:
                 res["rejected"][rj.get("product_id")] = reason[:200]
     return res

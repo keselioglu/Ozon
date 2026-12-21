@@ -3031,6 +3031,40 @@ per problem, not-priced offers per reason), `price_verify_history.jsonl` (`date,
 campaign_planned, campaign_in, kinds, not_priced, not_priced_reasons, problem_<type>, problems`). Check
 `price-verify`. Tests: `tests/test_elastic_campaign.py`.
 
+**Products Ozon does not take into the campaign** (task #447, health check `price-verify` 2026-12-21: "4 offer(s):
+campaign missing"). Diagnosis (read-only Ozon reads at 11:00 the same day): MS-T53004439U-ECRU-48, HM-0983240082-L,
+HM-1347893002-S and HM-1185566017-3638 (product ids 7404708658 / 7404712869 / 7404713559 / 7404714261) were created
+on 12-18 02:00 UTC (about 3 days old, so not task #418's "new" products), for sale, rfbs stock 1-2, not under price
+review (`is_quarantined` false), kind floor (2.2x cost, e.g. 192.64) just under Ozon's shallow price at the re-read
+(196.47; 71.89 vs 70.59; 190.51 vs 184.04; 42.85 vs 42.81). The follow-up re-entered them at the same price and Ozon
+answered "Product update has no changes", which `elastic_campaign.push` counted as "already at that price", so
+the plan kept `campaign` true with no remark. By 11:00 they were still candidates, not enrolled, and Ozon had worked
+their range out again from our price: shallow 180.09 / 65.90 / 174.64 / 39.28 (0.92-0.95 x our price), now even
+under our min_price (Ozon's `min_seller_price`). So Ozon still moves a 3-day-old product's range after a price
+change (the #418 effect, past 36 h), and under the unified price logic "no changes" is Ozon's answer both for an
+enrolled product and for one it simply does not take. Nothing the job could do within the owner's rule (2.2x is
+the floor); the next run prices them on the moved range (above shallow -> priced, not entered). Changes:
+- `elastic_campaign.push` also returns `no_change_ids` (the products answered "no changes"; the count
+  `no_change` unchanged; the history's elastic dict gets the additive count key `no_change_ids`).
+- `campaign_followup`: a product re-entered at the SAME price (re_entered) that Ozon answers "no changes" for, while
+  the re-read had it out and it was not rejected, is result **`not_taken`** (`FOLLOWUP_RESULTS`; additive
+  history key `by_brand[b].elastic.followup.not_taken` and in `elastic_followup`). Its plan row keeps its price and
+  gets `campaign_not_taken` = `{reason (NOT_TAKEN_TEXT, + "; Ozon has it under price review (is_quarantined)" when
+  the re-read says so), at, quarantined}`. A repriced product keeps `repriced` (its price push changed the price,
+  so its entry's "no changes" means nothing). Log: the follow-up line adds ", not taken by Ozon N" only when N > 0,
+  then "Ozon did not take N product(s) into the campaign (answered no changes while not in it) - ..." with up to 10
+  examples.
+- `price_verify.py`: a planned-in product missing from the campaign whose row has `campaign_not_taken` is a note,
+  `info["not_taken"]` (detail key `campaign_not_taken` {offer_id: detail}, history count `campaign_not_taken`, log
+  "Ozon did not take into the campaign (not a problem today): ...", the OK line adds ", N product(s) Ozon did not
+  take into the campaign (note)"), unless it is in yesterday's `campaign_missing`, `campaign_pending_new` or
+  `campaign_not_taken` (`earlier_missing_ids` reads all three): then it is `campaign_missing`. So nothing stays
+  out two checks in a row without a problem. Re-read like the others. Every other missing product is unchanged.
+  `health_price_verify_check.py` shows the count as a note. The Price Management tab counts these products as
+  before (out of the campaign: price above / in Ozon's range); its rows are unchanged.
+- The 12-21 check itself stays red (that run predates the fix); on 12-22 the four are priced above Ozon's moved
+  shallow price, so they are not planned in.
+
 **Price-push lock** (task #432, `price_push_lock.py`, gitignored `price_push.lock`, hm_chrome_lock's file format
 and stale rules: dead pid, taken before the last boot, older than 3 h -> taken over, "Price push lock: taking over a
 stale lock ..."). `daily_price_update.py --apply` takes it just before the first brand's push

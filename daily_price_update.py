@@ -54,6 +54,8 @@ more on the range Ozon shows now (re-entered / repriced / ladder price, see camp
 price_plan.json is written. Task #418: each handled row's campaign_followup note also carries the product's
 Ozon created_at (read-only /v3/product/info/list), so price_verify.py can tell a product created that night,
 whose range Ozon moves again after every price change, from a real problem.
+Task #447: a product re-entered at the same price that Ozon answers "no changes" for while it is not in the
+campaign is "not_taken" (row key campaign_not_taken): a note in price_verify.py the first day, a problem the next.
 
 BRANDS (from the offer_id): M&S = MS_FAMILY_PREFIXES, cost (TRY) from
 price_history.jsonl (refresh_prices.py). H&M = HM-, HM1-, 1-HM- ... (HM_RE),
@@ -168,7 +170,9 @@ HM_COST_EXTRA_HOURS = 12               # task #401: an H&M cost may be the H&M s
 CAMPAIGN_RECHECK_WAIT_S = 180          # wait after the last campaign entry before the re-read
 FOLLOWUP_MIN = 50                      # more than max(FOLLOWUP_MIN, FOLLOWUP_MAX_SHARE x planned-in) out ->
 FOLLOWUP_MAX_SHARE = 0.05              # a bad read or a slow Ozon, not real moves: nothing re-pushed
-FOLLOWUP_RESULTS = ("re_entered", "repriced", "no_campaign_price", "not_offered", "refused")
+FOLLOWUP_RESULTS = ("re_entered", "repriced", "no_campaign_price", "not_offered", "refused",
+                    "not_taken")       # task #447: same price re-entered, Ozon answered "no changes", still not in
+NOT_TAKEN_TEXT = "Ozon answered 'no changes' to the re-entry while the product was not in the campaign"
 FOLLOWUP_EXAMPLES = 10
 _sleep = time.sleep                    # seam: tests patch it (no real waits)
 START_KINDS = ("backdated_14", "from_upload", "fresh")   # H&M ladder start, see hm_start_entry
@@ -341,6 +345,11 @@ def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=p
                                                      campaign None (no_campaign_price); not in either list
                                                      any more -> the ladder price, the same (not_offered);
       * Ozon refuses the follow-up price push     -> the row keeps what was first sent (refused).
+      * the same price re-entered and Ozon answers "no changes" -> not_taken (task #447): Ozon did not take the
+        product (no changes to make, yet the re-read had it out), the row keeps its price and gets
+        campaign_not_taken = {reason, at, quarantined}; price_verify.py lists it as a note the first day and as
+        a problem when it was out the day before too. A repriced product's "no changes" stays repriced (its price
+        push changed the price, so the entry has nothing left to change).
     Once per run, never a second round. More than max(FOLLOWUP_MIN, FOLLOWUP_MAX_SHARE x planned-in) out
     -> nothing re-pushed (a bad read or a slow Ozon), price_verify.py reports them. A re-read error -> one
     line, nothing re-pushed. Each handled row gets campaign_followup = {result, price_before, deep, shallow}
@@ -350,7 +359,7 @@ def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=p
     read once for the handled offers; each note then adds created_at (the raw Ozon string, or None). A failed
     read is one log line and every note gets created_at None. Without a reader the notes are as before.
 
-    Returns {brand: {checked, not_in, re_entered, repriced, no_campaign_price, not_offered, refused,
+    Returns {brand: {checked, not_in, re_entered, repriced, no_campaign_price, not_offered, refused, not_taken,
     skipped_reason}} for the brands whose products were entered, or None (no campaign, nothing entered).
     Changes plan_offers rows in place. The ladder state is not touched."""
     brands = [b for b in push_brands if ((plan.get(b) or {}).get("cres") or {}).get("sent")]
@@ -443,22 +452,36 @@ def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=p
             msg = _one_line(e)
             log(f"  ! follow-up campaign entry failed: {msg}")
             cres = {"sent": len(items), "active": 0, "deactivated": 0, "no_change": 0,
-                    "rejected": {pid: f"error: {msg}" for pid, _ in items}, "deactivated_ids": []}
+                    "rejected": {pid: f"error: {msg}" for pid, _ in items}, "deactivated_ids": [],
+                    "no_change_ids": []}
     rejected = (cres or {}).get("rejected") or {}
     removed = set((cres or {}).get("deactivated_ids") or [])
+    no_change = set((cres or {}).get("no_change_ids") or [])
+    now_at = datetime.now().astimezone().isoformat(timespec="seconds")
+    not_taken = []
 
     examples = []
     for b, oid, row, rec, kind, price, camp_price, result, inp in todo:
         before = row["price"]
         if oid in refused:
             result = "refused"
+        elif result == "re_entered" and row["product_id"] in no_change and row["product_id"] not in rejected:
+            result = "not_taken"      # task #447: Ozon said "no changes" but the re-read had the product out
+            quarantined = bool((rec or {}).get("quarantined"))
+            row["campaign_not_taken"] = {
+                "reason": NOT_TAKEN_TEXT + ("; Ozon has it under price review (is_quarantined)" if quarantined
+                                            else ""),
+                "at": now_at, "quarantined": quarantined}
+            not_taken.append(f"  {oid}: product {row['product_id']} at {row['price']:.2f} "
+                             f"(Ozon range after the push: {_range_text(rec)})"
+                             + (", under Ozon's price review" if quarantined else ""))
         note = {"result": result, "price_before": before,
                 "deep": (rec or {}).get("deep"), "shallow": (rec or {}).get("shallow")}
         if created is not None:
             note["created_at"] = created.get(oid) or None
         if result == "refused":
             note["error"] = errors.get(oid) or "refused"
-        elif result != "re_entered":
+        elif result not in ("re_entered", "not_taken"):
             row.update(price=round(price, 2), old_price=round(crossed_out(inp["first_price"], price), 2), kind=kind,
                        campaign=True if camp_price is not None else None)
         if result in ("re_entered", "repriced"):
@@ -477,9 +500,15 @@ def campaign_followup(camp, plan, push_brands, plan_offers, reader, sleep, log=p
     log(f"Campaign follow-up (campaign re-read after the push): {n_out:,} planned product(s) not in the campaign"
         f" - re-entered {tot['re_entered']:,}, repriced to Ozon's new range {tot['repriced']:,}, price above "
         f"Ozon's range now (not entered) {tot['no_campaign_price']:,}, no longer offered {tot['not_offered']:,}, "
-        f"refused {tot['refused']:,}.")
+        f"refused {tot['refused']:,}"
+        + (f", not taken by Ozon {tot['not_taken']:,}" if tot["not_taken"] else "") + ".")
     for line in examples:
         log(line)
+    if not_taken:
+        log(f"Ozon did not take {len(not_taken):,} product(s) into the campaign (answered no changes while not in "
+            f"it) - price_verify.py notes them today, a problem if still out tomorrow:")
+        for line in not_taken[:FOLLOWUP_EXAMPLES]:
+            log(line)
     if cres is not None:
         log(f"  campaign: sent {cres['sent']:,}, newly entered {cres['active']:,}, already at that price "
             f"{cres['no_change']:,}, removed by Ozon {cres['deactivated']:,}, rejected {len(rejected):,}")

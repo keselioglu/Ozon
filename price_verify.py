@@ -24,6 +24,15 @@ follow-up re-entered or repriced it (campaign_followup.result), (b) Ozon created
 NEW_PRODUCT_HOURS (36 h) before the check (campaign_followup.created_at) and (c) it was not missing nor
 waiting in yesterday's check (price_verify_<yesterday>.json). Every other missing product is campaign_missing.
 
+Products Ozon did not take (task #447): the price job's follow-up re-entered a product at the same price and Ozon
+answered "no changes" while the re-read had it out of the campaign; the plan row carries campaign_not_taken
+{reason, at, quarantined}. Missing from the campaign at this check, it is a note (info["not_taken"], detail key
+campaign_not_taken, history count campaign_not_taken) unless it was missing, waiting or not taken in yesterday's
+check: then it is campaign_missing. 2026-12-21: 4 products created 12-18, priced at their 2.2x floor just under
+Ozon's shallow price, which Ozon kept working out again from our price (shallow 196.47 at the re-read, 180.09 by
+11:00, under the min_price) - nothing the job could change within the owner's rule; the next run prices them on
+the settled range.
+
 Output: a summary, up to 10 offers per problem type, `Price check OK: ...` or `Price check: N problem(s) ...`
 as the last line (exit 0 / 1). Details: price_verify_<date>.json (every offer per problem type, the not-priced
 offers per reason); one line per run in price_verify_history.jsonl (health check price-verify).
@@ -62,7 +71,7 @@ def _f(v):
 
 FOLLOWUP_WORDS = {"re_entered": "entered again at", "repriced": "repriced", "no_campaign_price": "rule gives no "
                   "campaign price, ladder price", "not_offered": "no longer offered, ladder price",
-                  "refused": "follow-up price refused"}
+                  "refused": "follow-up price refused", "not_taken": "entered again at"}
 
 
 def followup_text(note, price):
@@ -77,6 +86,8 @@ def followup_text(note, price):
         m = lambda v: f"{float(v):.2f}" if isinstance(v, (int, float)) else "-"  # noqa: E731
         if res == "re_entered":
             what = f"entered again at {m(price)}"
+        elif res == "not_taken":
+            what = f"entered again at {m(price)}, not taken"
         elif res == "refused":
             what = f"follow-up price refused ({note.get('error') or 'no reason'}), kept {m(before)}"
         else:
@@ -126,11 +137,13 @@ def compare(plan, ozon, enrolled, only=None, now=None, earlier_missing=frozenset
     enrolled: product_id -> boost for the campaign's products. only: offer_ids to check (re-check), else all.
     now: aware datetime of the check (None: no product counts as new); earlier_missing: offer_ids missing or
     waiting in yesterday's check (task #418). Returns (problems: {type: {offer_id: detail}}, info);
-    info["pending_new"] = {offer_id: detail} of the new products waiting for Ozon's range. Pure."""
+    info["pending_new"] = {offer_id: detail} of the new products waiting for Ozon's range; info["not_taken"] =
+    {offer_id: detail} of the products Ozon did not take (task #447, first day only). Pure."""
     offers = plan.get("offers") or {}
     not_priced = plan.get("not_priced") or {}
     probs = {k: {} for k in PROBLEMS}
-    info = {"checked": 0, "gone": [], "in_campaign": 0, "boost_55": 0, "boosts": [], "pending_new": {}}
+    info = {"checked": 0, "gone": [], "in_campaign": 0, "boost_55": 0, "boosts": [], "pending_new": {},
+            "not_taken": {}}
     for oid, row in offers.items():
         if only is not None and oid not in only:
             continue
@@ -163,7 +176,10 @@ def compare(plan, ozon, enrolled, only=None, now=None, earlier_missing=frozenset
                 fu = followup_text(row.get("campaign_followup"), row["price"])
                 detail = f"product {pid} not in the campaign (price {price:.2f})" + (f"; {fu}" if fu else "")
                 created = new_product_created(row, now, earlier_missing, oid)
-                if created is not None:
+                nt = row.get("campaign_not_taken")
+                if isinstance(nt, dict) and oid not in earlier_missing:
+                    info["not_taken"][oid] = f"{detail}; {nt.get('reason') or 'Ozon did not take it'}"
+                elif created is not None:
                     info["pending_new"][oid] = (f"{detail}; created {created.astimezone():%Y-%m-%d %H:%M} - "
                                                 f"{PENDING_TEXT}")
                 else:
@@ -210,7 +226,7 @@ def run(plan, reader, wait_s=WAIT_S, rechecks=RECHECKS, sleep=time.sleep, log=pr
     probs, info = compare(plan, ozon, enrolled, now=now, earlier_missing=earlier_missing)
     for n in range(rechecks):
         bad = {o for k in PROBLEMS if k not in ("forgotten", "campaign_rejected") for o in probs[k]}
-        bad |= set(info["pending_new"])
+        bad |= set(info["pending_new"]) | set(info["not_taken"])
         if not bad:
             break
         log(f"{len(bad):,} offer(s) differ from what was sent - Ozon may still be applying; "
@@ -218,25 +234,28 @@ def run(plan, reader, wait_s=WAIT_S, rechecks=RECHECKS, sleep=time.sleep, log=pr
         sleep(wait_s)
         ozon2, enrolled2 = reader(cid)
         p2, i2 = compare(plan, ozon2, enrolled2, only=bad, now=now, earlier_missing=earlier_missing)
-        was_out = set(probs["campaign_missing"]) | set(info["pending_new"])
+        was_out = set(probs["campaign_missing"]) | set(info["pending_new"]) | set(info["not_taken"])
         for k in PROBLEMS:
             if k in ("forgotten", "campaign_rejected"):
                 continue
             probs[k] = {o: d for o, d in probs[k].items() if o in p2[k]}
         info["pending_new"] = {o: d for o, d in info["pending_new"].items() if o in i2["pending_new"]}
-        still_out = set(probs["campaign_missing"]) | set(info["pending_new"])
+        info["not_taken"] = {o: d for o, d in info["not_taken"].items() if o in i2["not_taken"]}
+        still_out = set(probs["campaign_missing"]) | set(info["pending_new"]) | set(info["not_taken"])
         info["in_campaign"] += len(was_out - still_out)   # entered since the first read
     return probs, info
 
 
 def earlier_missing_ids(day):
-    """Task #418: offer_ids missing from the campaign (campaign_missing) or waiting for Ozon's range
-    (campaign_pending_new) in price_verify_<day>.json; empty when the file is missing or unreadable."""
+    """Task #418: offer_ids missing from the campaign (campaign_missing), waiting for Ozon's range
+    (campaign_pending_new) or not taken by Ozon (campaign_not_taken, task #447) in price_verify_<day>.json; empty
+    when the file is missing or unreadable."""
     try:
         with open(f"price_verify_{day}.json", encoding="utf-8") as f:
             d = json.load(f)
         out = set((d.get("problems") or {}).get("campaign_missing") or {})
         out |= set(d.get("campaign_pending_new") or {})
+        out |= set(d.get("campaign_not_taken") or {})
         return frozenset(o for o in out if isinstance(o, str))
     except Exception:  # noqa: BLE001
         return frozenset()
@@ -297,6 +316,13 @@ def main(argv=None):
               f"run handles them; missing again tomorrow = a problem:")
         for oid, d in list(pending.items())[:10]:
             print(f"  {oid}: {d}")
+    not_taken = info.get("not_taken") or {}
+    if not_taken:
+        print(f"Ozon did not take into the campaign (not a problem today): {len(not_taken):,} product(s) the "
+              f"follow-up re-entered at their price, answered 'no changes' while out of the campaign - the next "
+              f"run prices them on Ozon's range; still out tomorrow = a problem:")
+        for oid, d in list(not_taken.items())[:10]:
+            print(f"  {oid}: {d}")
     for k in PROBLEMS:
         if probs[k]:
             total += len(probs[k])
@@ -305,6 +331,7 @@ def main(argv=None):
                 print(f"  {oid}: {d}")
     detail = {"date": today, "at": datetime.now().isoformat(timespec="seconds"), "plan_built_at": plan.get("built_at"),
               "problems": probs, "gone": info["gone"], "campaign_pending_new": pending,
+              "campaign_not_taken": not_taken,
               "not_priced": {why: sorted(o for o, w in not_priced.items() if w == why) for why in reasons}}
     with open(f"price_verify_{today}.json", "w", encoding="utf-8") as f:
         json.dump(detail, f, ensure_ascii=False, indent=1)
@@ -312,7 +339,7 @@ def main(argv=None):
            "gone": len(info["gone"]), "campaign_planned": planned_in, "campaign_in": info["in_campaign"],
            "kinds": dict(kinds), "not_priced": len(not_priced), "not_priced_reasons": dict(reasons),
            **{f"problem_{k}": len(probs[k]) for k in PROBLEMS}, "problems": total,
-           "campaign_pending_new": len(pending)}
+           "campaign_pending_new": len(pending), "campaign_not_taken": len(not_taken)}
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     if total:
@@ -321,6 +348,7 @@ def main(argv=None):
     print(f"Price check OK: all {info['checked']:,} priced offer(s) on Ozon as sent, "
           f"{info['in_campaign']:,} of {planned_in:,} in the campaign"
           + (f", {len(pending):,} new product(s) waiting for Ozon's range (next run)" if pending else "")
+          + (f", {len(not_taken):,} product(s) Ozon did not take into the campaign (note)" if not_taken else "")
           + f", no forgotten offer ({len(not_priced):,} not priced, reasons listed).")
     return 0
 

@@ -11,6 +11,9 @@ with their reasons. Last line `Price verify OK` or `Price verify: N problem(s)`;
 Task #418: products created in the last 36 h that the price job's follow-up entered or repriced, but whose
 campaign range Ozon moved again (`campaign_pending_new`, not counted in `problems`), are a note; one still
 missing in the next day's check is a campaign_missing problem there.
+Task #447: products Ozon did not take into the campaign (the follow-up re-entered them at their price, Ozon
+answered "no changes" while they were out; `campaign_not_taken`, not counted in `problems`) are a note the first
+day; one still out in the next day's check is a campaign_missing problem there.
 """
 import argparse
 import json
@@ -54,6 +57,9 @@ def check(rec, day):
     if rec.get("campaign_pending_new"):
         notes.append(f"{rec['campaign_pending_new']:,} new product(s) created in the last 36 h waiting for Ozon's "
                      f"campaign range (the follow-up handled them; missing two runs in a row is a problem)")
+    if rec.get("campaign_not_taken"):
+        notes.append(f"{rec['campaign_not_taken']:,} product(s) Ozon did not take into the campaign (re-entered at "
+                     f"their price, Ozon answered 'no changes' while out of it; still out tomorrow is a problem)")
     problems = [f"{rec.get('problem_' + t, 0):,} offer(s): {t.replace('_', ' ')}" for t in TYPES
                 if rec.get("problem_" + t)]
     if rec.get("problems") and not problems:

@@ -124,6 +124,7 @@ def test_push_batches_and_results():
     assert "stock" not in sent[0]["products"][0]
     assert res["sent"] == 150 and res["no_change"] == 2 and res["deactivated"] == 2 and res["rejected"] == {}
     assert res["deactivated_ids"] == [99, 149] and res["active"] == 146
+    assert res["no_change_ids"] == [0, 100]                     # task #447: which products answered no changes
 
 
 # --- the price job end to end -------------------------------------------------------------------------
@@ -302,7 +303,7 @@ def test_followup_nothing_missing_changes_nothing(env, monkeypatch, capsys):
             in capsys.readouterr().out)
     fu = _last_hist(tmp_path)["by_brand"]["M&S"]["elastic"]["followup"]
     assert fu == {"checked": 1, "not_in": 0, "re_entered": 0, "repriced": 0, "no_campaign_price": 0,
-                  "not_offered": 0, "refused": 0, "skipped_reason": None}
+                  "not_offered": 0, "refused": 0, "not_taken": 0, "skipped_reason": None}
 
 
 def test_followup_in_range_is_entered_again(env, monkeypatch, capsys):
@@ -477,12 +478,12 @@ def test_followup_history_keys_and_older_keys_kept(env, monkeypatch):
     rec = _last_hist(tmp_path)
     ms, hm = rec["by_brand"]["M&S"]["elastic"], rec["by_brand"]["H&M"]["elastic"]
     assert ms["followup"] == {"checked": 2, "not_in": 2, "re_entered": 1, "repriced": 1, "no_campaign_price": 0,
-                              "not_offered": 0, "refused": 0, "skipped_reason": None}
+                              "not_offered": 0, "refused": 0, "not_taken": 0, "skipped_reason": None}
     assert hm["followup"] == {"checked": 2, "not_in": 1, "re_entered": 0, "repriced": 0, "no_campaign_price": 0,
-                              "not_offered": 1, "refused": 0, "skipped_reason": None}
+                              "not_offered": 1, "refused": 0, "not_taken": 0, "skipped_reason": None}
     assert rec["elastic_followup"] == {"checked": 4, "not_in": 3, "re_entered": 1, "repriced": 1,
                                        "no_campaign_price": 0, "not_offered": 1, "refused": 0,
-                                       "skipped_reason": None}
+                                       "not_taken": 0, "skipped_reason": None}
     # every older key is still there, the first push's counts unchanged
     for k in ("date", "finished_at", "usd_try", "fresh_share", "on_ladder", "needed_update", "pushed_ok",
               "push_failed", "price_changed_ok", "limit_changed_ok", "by_brand", "skipped_brands", "hm_pushed",
@@ -847,3 +848,164 @@ def test_health_check_pending_only_passes_with_a_note(tmp_path):
     p.write_text(json.dumps({"date": "2026-12-18", "at": "2026-12-18T07:40:00", "problems": 2,
                              "problem_campaign_missing": 2, "campaign_pending_new": 5}) + "\n", encoding="utf-8")
     assert hv.main(["--history", str(p), "--date", "2026-12-18"]) == 1
+
+
+# --- task #447: products Ozon does not take into the campaign ------------------------------------------
+
+def _no_change_call(calls, no_change=(), active=()):
+    """Fake Ozon: the campaign update answers "no changes" for no_change, active for active; price pushes ok."""
+    def call(ep, body=None):
+        calls.append((ep, body))
+        if ep == "/v1/product/import/prices":
+            return {"result": [{"offer_id": u["offer_id"], "updated": True, "errors": []} for u in body["prices"]]}
+        ids = [p["product_id"] for p in body["products"]]
+        return {"active_product_ids": [i for i in ids if i in active], "deactivated_product_ids": [],
+                "rejected": [{"product_id": str(i), "reason": "Product update has no changes"}
+                             for i in ids if i in no_change], "warnings": []}
+    return call
+
+
+def _nt_plan():
+    """2026-12-21's shape: floor prices just under Ozon's shallow price, product 1 out after the push."""
+    offers = {"MS-T53004439U-ECRU-48": {"price": 192.64, "old_price": 350.26, "min_price": 182.43, "kind": "floor",
+                                        "product_id": 7404708658, "campaign": True},
+              "MS-B-1": {"price": 24.0, "old_price": 40.0, "min_price": 20.84, "kind": "step", "product_id": 2,
+                         "campaign": True},
+              "MS-C-1": {"price": 24.0, "old_price": 40.0, "min_price": 20.84, "kind": "step", "product_id": 3,
+                         "campaign": True}}
+    plan = {"M&S": {"cres": {"sent": 3}, "camp_inputs": {
+        "MS-T53004439U-ECRU-48": {"ladder": 350.26, "cost_usd": 87.564, "limit": 182.43, "first_price": 350.26},
+        "MS-B-1": {"ladder": 40.0, "cost_usd": 10.0, "limit": 20.84, "first_price": 40.0},
+        "MS-C-1": {"ladder": 40.0, "cost_usd": 10.0, "limit": 20.84, "first_price": 40.0}}}}
+    recs = {7404708658: {"enrolled": False, "deep": 151.54, "shallow": 196.47, "quarantined": False},
+            2: {"enrolled": False, "deep": 22.5, "shallow": 28.0},          # range moved: repriced to 22.50
+            3: {"enrolled": False, "deep": 25.0, "shallow": 30.0}}          # same price, Ozon enters it
+    return plan, offers, recs
+
+
+def test_followup_no_changes_while_out_is_not_taken(monkeypatch):
+    calls, lines = [], []
+    monkeypatch.setattr(dpu, "call", _no_change_call(calls, no_change={7404708658, 2}, active={3}))
+    plan, offers, recs = _nt_plan()
+    fu = dpu.campaign_followup({"id": 7}, plan, ["M&S"], offers, reader=lambda cid: recs, sleep=lambda s: None,
+                               log=lines.append)
+    assert fu["M&S"]["not_taken"] == 1 and fu["M&S"]["re_entered"] == 1 and fu["M&S"]["repriced"] == 1
+    row = offers["MS-T53004439U-ECRU-48"]
+    assert (row["price"], row["kind"], row["campaign"]) == (192.64, "floor", True)     # price kept
+    assert row["campaign_followup"]["result"] == "not_taken"
+    nt = row["campaign_not_taken"]
+    assert nt["reason"] == dpu.NOT_TAKEN_TEXT and nt["quarantined"] is False and nt["at"]
+    assert "campaign_not_taken" not in offers["MS-B-1"]          # repriced: its price push changed the price
+    assert offers["MS-B-1"]["campaign_followup"]["result"] == "repriced"
+    assert "campaign_not_taken" not in offers["MS-C-1"]          # Ozon entered it
+    text = "\n".join(lines)
+    assert "refused 0, not taken by Ozon 1." in text
+    assert ("Ozon did not take 1 product(s) into the campaign (answered no changes while not in it)" in text)
+    assert ("  MS-T53004439U-ECRU-48: product 7404708658 at 192.64 (Ozon range after the push: deep 151.54, "
+            "shallow 196.47)") in text
+    tot = dpu.followup_totals(fu)
+    assert tot["not_taken"] == 1
+
+
+def test_followup_not_taken_names_a_price_review(monkeypatch):
+    monkeypatch.setattr(dpu, "call", _no_change_call([], no_change={7404708658, 2, 3}))
+    plan, offers, recs = _nt_plan()
+    recs[7404708658]["quarantined"] = True
+    dpu.campaign_followup({"id": 7}, plan, ["M&S"], offers, reader=lambda cid: recs, sleep=lambda s: None,
+                          log=lambda *a: None)
+    nt = offers["MS-T53004439U-ECRU-48"]["campaign_not_taken"]
+    assert nt["quarantined"] is True and "price review" in nt["reason"]
+    assert offers["MS-C-1"]["campaign_followup"]["result"] == "not_taken"
+
+
+def test_followup_entry_rejected_is_not_not_taken(monkeypatch):
+    def call(ep, body=None):
+        return {"active_product_ids": [], "deactivated_product_ids": [], "warnings": [],
+                "rejected": [{"product_id": p["product_id"], "reason": "too low"} for p in body["products"]]}
+    monkeypatch.setattr(dpu, "call", call)
+    plan, offers, recs = _nt_plan()
+    fu = dpu.campaign_followup({"id": 7}, plan, ["M&S"], offers, reader=lambda cid: recs, sleep=lambda s: None,
+                               log=lambda *a: None)
+    assert fu["M&S"]["not_taken"] == 0
+    assert offers["MS-T53004439U-ECRU-48"]["campaign_rejected"] == "too low"
+
+
+def _nt_verify_plan():
+    plan = _plan()
+    plan["offers"]["A"].update(campaign_followup={"result": "not_taken", "price_before": 25.0, "deep": 20.0,
+                                                  "shallow": 25.5, "created_at": "2026-12-14T02:00:00Z"},
+                               campaign_not_taken={"reason": dpu.NOT_TAKEN_TEXT, "at": "2026-12-17T07:20:00+03:00",
+                                                   "quarantined": False})
+    return plan
+
+
+def test_verify_not_taken_is_a_note_the_first_day():
+    probs, info = pv.compare(_nt_verify_plan(), _oz(), {}, now=_now())
+    assert "A" not in probs["campaign_missing"] and set(info["not_taken"]) == {"A"}
+    assert info["not_taken"]["A"] == ("product 1 not in the campaign (price 25.00); after the push: entered again "
+                                      "at 25.00, not taken, Ozon range deep "
+                                      "20.00 / shallow 25.50; " + dpu.NOT_TAKEN_TEXT)
+    assert info["pending_new"] == {}
+
+
+def test_verify_not_taken_out_yesterday_too_is_a_problem():
+    probs, info = pv.compare(_nt_verify_plan(), _oz(), {}, now=_now(), earlier_missing=frozenset({"A"}))
+    assert "A" in probs["campaign_missing"] and info["not_taken"] == {}
+
+
+def test_verify_unmarked_missing_stays_a_problem_and_entered_counts_in():
+    probs, info = pv.compare(_plan(), _oz(), {}, now=_now())
+    assert "A" in probs["campaign_missing"] and info["not_taken"] == {}
+    reads = [(_oz(), {}), (_oz(), {1: 15})]
+    probs, info = pv.run(_nt_verify_plan(), lambda cid: reads.pop(0), wait_s=1, rechecks=3, sleep=lambda s: None,
+                         log=lambda *a: None, now=_now())
+    assert info["not_taken"] == {} and not probs["campaign_missing"] and info["in_campaign"] == 1
+
+
+def _nt_main(tmp_path, monkeypatch, yesterday_detail=None):
+    from datetime import timedelta
+    monkeypatch.chdir(tmp_path)
+    offers = {"A": {"price": 25.0, "old_price": 40.0, "min_price": 20.83, "kind": "floor", "product_id": 1,
+                    "campaign": True, "campaign_followup": {"result": "not_taken", "price_before": 25.0,
+                                                           "deep": 20.0, "shallow": 25.5, "created_at": None},
+                    "campaign_not_taken": {"reason": dpu.NOT_TAKEN_TEXT, "at": "x", "quarantined": False}},
+              "B": {"price": 30.0, "old_price": 40.0, "min_price": 20.83, "kind": "deep", "product_id": 2,
+                    "campaign": True}}
+    oz = {"A": {"price": 25.0, "old_price": 40.0, "min_price": 20.83, "product_id": 1},
+          "B": {"price": 30.0, "old_price": 40.0, "min_price": 20.83, "product_id": 2}}
+    (tmp_path / "price_plan.json").write_text(json.dumps(_today_plan(offers)), encoding="utf-8")
+    if yesterday_detail is not None:
+        yesterday = (pv.date.today() - timedelta(days=1)).isoformat()
+        (tmp_path / f"price_verify_{yesterday}.json").write_text(json.dumps(yesterday_detail), encoding="utf-8")
+    monkeypatch.setattr(pv, "read_ozon", lambda cid: (oz, {2: 55}))
+    return pv.main(["--no-wait"])
+
+
+def test_verify_main_not_taken_note_and_health_check_passes(tmp_path, monkeypatch, capsys):
+    assert _nt_main(tmp_path, monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert "Ozon did not take into the campaign (not a problem today): 1 product(s)" in out
+    assert "1 product(s) Ozon did not take into the campaign (note)" in out
+    today = pv.date.today().isoformat()
+    rec = json.loads((tmp_path / "price_verify_history.jsonl").read_text(encoding="utf-8"))
+    assert rec["problems"] == 0 and rec["campaign_not_taken"] == 1 and rec["campaign_pending_new"] == 0
+    detail = json.loads((tmp_path / f"price_verify_{today}.json").read_text(encoding="utf-8"))
+    assert set(detail["campaign_not_taken"]) == {"A"} and detail["problems"]["campaign_missing"] == {}
+    assert "campaign_pending_new" in detail
+    lines, notes, problems = hv.check(hv.newest(str(tmp_path / "price_verify_history.jsonl"), today), today)
+    assert not problems and any(n.startswith("1 product(s) Ozon did not take into the campaign") for n in notes)
+    assert hv.main(["--history", str(tmp_path / "price_verify_history.jsonl"), "--date", today]) == 0
+    # tomorrow the same offer counts as out yesterday
+    assert "A" in pv.earlier_missing_ids(today)
+
+
+@pytest.mark.parametrize("yesterday", [{"problems": {"campaign_missing": {"A": "x"}}},
+                                       {"campaign_not_taken": {"A": "x"}},
+                                       {"campaign_pending_new": {"A": "x"}}])
+def test_verify_main_not_taken_two_days_is_a_problem(tmp_path, monkeypatch, capsys, yesterday):
+    assert _nt_main(tmp_path, monkeypatch, yesterday) == 1
+    rec = json.loads((tmp_path / "price_verify_history.jsonl").read_text(encoding="utf-8"))
+    assert rec["problem_campaign_missing"] == 1 and rec["campaign_not_taken"] == 0
+    assert "PROBLEM: 1 planned in the campaign but not in it:" in capsys.readouterr().out
+    today = pv.date.today().isoformat()
+    assert hv.main(["--history", str(tmp_path / "price_verify_history.jsonl"), "--date", today]) == 1
