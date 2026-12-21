@@ -151,3 +151,6 @@ ru_size_plan.json
 # task #439: local copy of Ozon size / colour dictionaries (ozon_mapping.py)
 ozon_dictionaries.json
 ozon_dictionaries.json.*.tmp
+# ensure_scheduled_tasks.py (task #438): last failed registration per task
+ensure_scheduled_tasks_state.json
+ensure_scheduled_tasks_state.json.tmp

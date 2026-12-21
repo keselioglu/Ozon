@@ -30,7 +30,7 @@ start-when-available, no parallel instance):
 | 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock; then writes `ms_stock_last_run.json` and rebuilds the products list (task #400, see "Product list") |
 | 02:00 (retired at go-live, task #401) | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | **Disabled by `python install_hm_rolling_task.py --go-live`** (until then it still runs nightly); now a manual full read. `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture, and (task #397) the H&M page facts for the content job's descriptions in `hm_product_facts.json`, from the pages it already reads (no extra H&M request; log line `H&M product facts saved for N article(s) (M with attributes) -> hm_product_facts.json`); then `product_register.py` rebuilds the products list (task #400; the end line keeps refresh_hm_stock.py's exit code) |
 | every 30 min, 24 h (00:05, 00:35, ...) | `OzonSales_HMRollingStock` | `hidden_launch.pyw` -> `run_hm_rolling_stock.bat [dryrun\|apply]` | `hm_rolling_stock.py` (task #401): H&M stock around the clock, every live H&M product at least once every 72 h, nothing on screen. Each run reads its share of H&M's women's category pages (all of them every 24 h, ~6 pages) and product pages only for products still unseen at their 72 h deadline (max 20 a run, 20 min); pushes 2/1/0 for what it read (no 20% abort), writes H&M cost rows with `at` and the products list's checks. Registered in dry-run mode by `python install_hm_rolling_task.py` (pushes nothing; `--cross-check 3`), with `--apply` after `--go-live`. Log `hm_rolling_stock_YYYY-MM-DD.log`, last line `Done. H&M rolling stock check YYYY-MM-DD HH:MM: due G, via category page S, via product page R, not read N; pushed K offer(s).` (see "H&M stock around the clock") |
-| every 30 min, 24 h (00:20, 00:50, ...) | `OzonSales_ProductDetails` | `hidden_launch.pyw` -> `run_product_details.bat` | `product_details_reader.py` (task #438, epic #435 phase 3): the product pages of products NOT on Ozon yet are read slowly into `product_db.sqlite` (sizes + stock, colours, price, photos, description facts, composition, care, attributes), urgent categories first, "never" categories skipped. M&S up to 300 pages / 12 min a run, not 00:05-07:00; H&M one group of at most 15 pages a run, 20-30 s apart, not 00:05-05:00, a 403 ends the group. No Ozon call, nothing on screen. Registered by `python install_product_details_task.py`. Log `product_details_YYYY-MM-DD.log`, last line `Done. Product details YYYY-MM-DD HH:MM: M&S read a (failed b), H&M read c (failed d, blocked yes/no); still waiting: M&S x, H&M y.` (see "Product details reader") |
+| every 30 min, 24 h (00:20, 00:50, ...) | `OzonSales_ProductDetails` | `hidden_launch.pyw` -> `run_product_details.bat` | `product_details_reader.py` (task #438, epic #435 phase 3): the product pages of products NOT on Ozon yet are read slowly into `product_db.sqlite` (sizes + stock, colours, price, photos, description facts, composition, care, attributes), urgent categories first, "never" categories skipped. M&S up to 300 pages / 12 min a run, not 00:05-07:00; H&M one group of at most 15 pages a run, 20-30 s apart, not 00:05-05:00, a 403 ends the group. No Ozon call, nothing on screen. Registered automatically by the H&M rolling job's launcher (`run_hm_rolling_stock.bat` -> `ensure_scheduled_tasks.py` -> `install_product_details_task.py` when the task is missing; no owner action). Log `product_details_YYYY-MM-DD.log`, last line `Done. Product details YYYY-MM-DD HH:MM: M&S read a (failed b), H&M read c (failed d, blocked yes/no); still waiting: M&S x, H&M y.` (see "Product details reader") |
 | 00:10, at most until 08:00 (was 03:00 until 2026-12-16) | `OzonSales_DailyNewProducts` | `hidden_launch.pyw` -> `run_new_products.bat` | `run_new_products.py --product-list` (task #441: ready products come from `product_db.sqlite`, only their price / stock is refreshed, the site read is the fallback; owner 2026-12-16, see "New products: 00:10 start, slow H&M read, H&M limit"): product list, H&M product pages slowly until 04:30, then M&S (which also makes up what H&M did not deliver), upload after 03:00. Before: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Each new product's description is 300-480 characters, written from the full source page facts (M&S: description paragraph, detail bullets, composition, care; H&M: description, composition, care, colour, product attributes; task #398, see "New products' descriptions"). Log ends with `Done. New products <date>: ...` (task #370) |
 | 08:30 | `OzonSales_NewProductsStock` | `hidden_launch.pyw` -> `run_new_products_stock.bat [dryrun\|apply]` | `push_new_products_stock.py` (owner 2026-12-18): stock for the day's new M&S offers still at 0 on Ozon. The new products job pushes stock 30 s after the import, while Ozon is still moderating; 500-1,100 rows a day failed "Product is not moderated" (12-18: 664 of 958 new M&S offers at 0 until 01:00). Takes today's M&S ids from `new_items_submitted.json` (UTC date must be today), keeps those created (sku) with 0 in every warehouse, reads their M&S pages with `refresh_live_stock.build_stock_updates_for_url` (same identity rules), caps 0/1/2, routes, pushes with `refresh_live_stock.push_stock_updates`. Never writes `stock_update_history.jsonl` / `ms_stock_last_run.json` (the Overview reads those); one line per run in `new_products_stock_history.jsonl`. H&M new offers are left to the rolling job. Log `new_products_stock_YYYY-MM-DD.log` ends `Done. New products stock <date>: ...`. Installer `install_new_products_stock_task.py` (`--go-live` = apply). Checks `job-new-products-stock`, `log-new-products-stock` |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply` (ladder + Elastic Boosting price, owner 2026-12-15; rule of 2026-12-17), `price_verify.py` (every offer read back from Ozon), `archive_pending.py`, `price_management.py` |
@@ -357,6 +357,9 @@ Rules shared by the jobs (2026-11-30):
     `--cross-check N` re-reads N category-seen products by product page (a measure; decisions unchanged):
     `cross-check: N product(s), M offer(s): same stock K, differ L; cost same C/N`. `--day-summary [--date]`
     prints a day's totals from the history only (no H&M or Ozon call).
+  - **Extra first step** (task #438): `run_hm_rolling_stock.bat` first runs `ensure_scheduled_tasks.py`, which
+    registers the scheduled tasks in its `ENSURE` list when missing (today OzonSales_ProductDetails); one line in the
+    log, never changes the exit code. This makes the launcher a scheduler writer for that one listed task.
   - **Nothing on screen**: `hidden_launch.pyw` (stdlib, started by pythonw.exe, so no console) runs `cmd.exe /d /c
     <bat> [args]` with CREATE_NO_WINDOW in the repo folder and exits with its code. `run_hm_rolling_stock.bat`:
     log `hm_rolling_stock_%D%.log`, `Starting H^&M rolling stock check`, argument `apply` -> `--apply`, anything
@@ -993,8 +996,8 @@ pick ready products. **This phase builds the database only: no job reads from it
     to be added next".
   - **Product DB tab**: the Category map / Size map / Colour map columns, the "sizes mapped" bar (ok + partial)
     and the "Mapping worklist" view read these columns (see "Product DB tab" below).
-  - **First days on this PC** (nothing here writes to Ozon; the only owner step is task #438's `python
-    install_product_details_task.py`): the first 00:10 job after the merge builds the database in its product
+  - **First days on this PC** (nothing here writes to Ozon; no owner step: task #438's task registers itself
+    through the H&M rolling job's `ensure_scheduled_tasks.py` within about 30 min of the merge): the first 00:10 job after the merge builds the database in its product
     list step (category status and the worklist's category groups at once: 2026-12-20, live list: M&S Kids
     1,483, Accessories 217, Shoes 83; H&M Accessories 640, Shoes 307, Kids 11) and writes the dictionary cache
     when it builds its first product; from then every detail read and every sync maps sizes and colours, so
@@ -1185,9 +1188,18 @@ reader never calls Ozon** (on_ozon comes from the database).
   order, and why a run starting now would skip a brand), `--brand M&S|H&M`, `--limit N` (pages per brand),
   `--ignore-quiet-hours` (manual: the quiet hours and the H&M slot, never the block rest), `--db PATH`.
 - **Task** `OzonSales_ProductDetails`: daily from 00:20 repeating PT30M, hidden (pythonw `hidden_launch.pyw` ->
-  `run_product_details.bat`), InteractiveToken, IgnoreNew, StartWhenAvailable, PT28M. **The owner registers it
-  once after the merge: `python install_product_details_task.py`** (`--dry-run` prints the XML; undo `schtasks
-  /delete /tn OzonSales_ProductDetails /f`). Agents never register it. The app's Daily tasks tab shows its card
+  `run_product_details.bat`), InteractiveToken, IgnoreNew, StartWhenAvailable, PT28M. **Registered automatically (owner 2026-12-21: "do it
+  yourself")**: `run_hm_rolling_stock.bat` (every 30 min, hidden, as the owner) runs `ensure_scheduled_tasks.py`
+  first, which registers OzonSales_ProductDetails through `install_product_details_task.py --repo <live folder>`
+  when `schtasks /query` can't find it (at most one try every 6 h after a failure, state in the gitignored
+  `ensure_scheduled_tasks_state.json`; one log line in `hm_rolling_stock_<date>.log`: "Scheduled tasks: ... present"
+  / "... was missing - registered by ..." / "... registration failed (exit N: ...)"; never raises, always exit 0,
+  the rolling job's RC still comes from hm_rolling_stock.py). No owner step. (A coding agent may not write to Task
+  Scheduler from its worktree, so the task can't be registered before the merge.) `--dry-run` of either script
+  prints what it would do. Undo: `schtasks /delete /tn OzonSales_ProductDetails /f`; deleting it alone
+  re-registers it within 30 min, so remove the entry from `ensure_scheduled_tasks.ENSURE` first. Until the first
+  run `job-product-details` / `product-details` fail
+  with "not found" / "no run recorded": expected. The app's Daily tasks tab shows its card
   as "Product details (every 30 min)".
 - **Watch after go-live**: `hm-rolling-stock` must stay green; if H&M blocks appear, lower `HM_GROUP_PAGES`.
   `product_details_reader.py` belongs in Dev Manager's merge guard list (`busy_check.scripts`, in the Dev
@@ -1758,7 +1770,8 @@ What the Ozon checks cover:
   history lines); (c) M&S has products due now (urgent / medium categories) and no M&S product got a good read
   in the last 26 h, or the same for H&M with 48 h (nothing waiting passes), or the database is missing. One line
   per part, `PROBLEM:` lines, then `Product details OK` or `Product details: N problem(s)`. Both fail until the
-  owner has run `python install_product_details_task.py` and the first runs have read something: expected.
+  task is registered (automatically by the H&M rolling job's `ensure_scheduled_tasks.py`) and the first runs
+  have read something: expected.
 - `products-list` (task #400, not pre_merge: it reads live data): `health_products_check.py` (stdlib,
   read-only, no Ozon, M&S or H&M call, no writes; `--register PATH`, `--live-ids PATH`). Fails when
   `product_register.json` is missing or corrupt or its `built_at` is older than 26 h (or unreadable); when
