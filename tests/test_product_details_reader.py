@@ -566,3 +566,191 @@ def test_no_ozon_and_slow_constants():
     bat = (ROOT / "run_product_details.bat").read_text(encoding="utf-8")
     assert "product_details_%D%.log" in bat and "product_details_reader.py >> %LOG% 2>&1" in bat
     assert "Finished with exit code %RC%" in bat and "exit /b %RC%" in bat
+
+
+# --- task #449: warm-up category page and H&M's challenge page ------------------------------------------------
+
+CHALLENGE_ERR = HMError("/tr_tr/productpage.x.html: {'status': 200, 'error': 'no __NEXT_DATA__', "
+                        "'title': 'Bir dakika', 'size': 2345}")
+
+
+class WarmHM(FakeHM):
+    """FakeHM with listing() and rewarm(), recording everything in one ordered list; a page value may be a tuple
+    of answers in order (the last one repeats)."""
+
+    def __init__(self, pages=None, listing_answer=None, rewarm_blocked=False, clock=None, rewarm_s=0):
+        super().__init__(pages)
+        self.events, self.listing_answer, self.rewarm_blocked = [], listing_answer, rewarm_blocked
+        self.clock, self.rewarm_s, self.rewarms = clock, rewarm_s, []
+
+    def listing(self, path, page=1):
+        self.events.append(("listing", path))
+        if isinstance(self.listing_answer, Exception):
+            raise self.listing_answer
+        return [{"articleCode": "x"}] * 36, 277
+
+    def rewarm(self, wait_ms=30000, log=None):
+        self.events.append(("rewarm", wait_ms))
+        self.rewarms.append(wait_ms)
+        if self.clock:
+            self.clock.t += timedelta(seconds=self.rewarm_s)
+        self.home_state = {"status": 403 if self.rewarm_blocked else 200, "title": "",
+                           "blocked": self.rewarm_blocked}
+        return self.home_state
+
+    def product(self, article):
+        self.events.append(("product", article))
+        self.calls.append(article)
+        val = self.pages.get(article, "ok")
+        if isinstance(val, tuple):
+            n = self.calls.count(article)
+            val = val[min(n, len(val)) - 1]
+        if isinstance(val, Exception):
+            raise val
+        return hm_detail(article) if val == "ok" else val
+
+
+def test_warm_up_path_is_the_rolling_jobs_first_category_page():
+    import hm_rolling_stock
+    assert pdr.HM_WARMUP_PATH == hm_rolling_stock.HM_STOCK_LISTING_PATHS[0]
+
+
+def test_warm_up_category_page_is_read_once_before_the_product_pages():
+    entries = [hm_entry(n) for n in range(1, 4)]
+    make_db(entries)
+    hm = WarmHM()
+    code, lines, _ = go(hm=hm)
+    assert code == 0
+    assert hm.events[0] == ("listing", pdr.HM_WARMUP_PATH)
+    assert [e for e in hm.events if e[0] == "listing"] == [("listing", pdr.HM_WARMUP_PATH)]
+    assert [e[0] for e in hm.events[1:]] == ["product"] * 3 and hm.rewarms == []
+    assert any("warm-up category page read (36 product(s), 277 page(s))" in ln for ln in lines)
+    assert history()[-1]["hm"]["ok"] == 3 and history()[-1]["hm"]["challenge"] == 0
+
+
+def test_warm_up_failure_is_one_line_and_the_group_goes_on():
+    entries = [hm_entry(n) for n in range(1, 3)]
+    make_db(entries)
+    hm = WarmHM(listing_answer=HMError("listing: {'status': 0}"))
+    code, lines, _ = go(hm=hm)
+    assert code == 0 and len(hm.calls) == 2 and history()[-1]["hm"]["ok"] == 2
+    assert sum("warm-up category page not read" in ln for ln in lines) == 1
+
+
+def test_warm_up_answering_403_is_a_block_and_reads_no_product_page():
+    entries = [hm_entry(n) for n in range(1, 3)]
+    make_db(entries)
+    hm = WarmHM(listing_answer=HMBlocked("403", 403))
+    code, lines, _ = go(hm=hm)
+    assert code == 0 and hm.calls == [] and "blocked yes" in lines[-1]
+    h = history()[-1]["hm"]
+    assert h["blocked"] is True and h["block"] == "category page answered 403"
+    assert json.load(open(pdr.STATE_FILE, encoding="utf-8"))["hm"]["blocked_groups_in_row"] == 1
+
+
+def test_one_challenge_rewarms_once_retries_once_and_later_pages_are_stored():
+    entries = [hm_entry(n) for n in range(1, 5)]
+    make_db(entries)
+    first = entries[0]["article"]
+    hm = WarmHM({first: (CHALLENGE_ERR, "ok")})
+    code, lines, _ = go(hm=hm)
+    assert code == 0
+    assert hm.rewarms == [pdr.HM_CHALLENGE_REWARM_WAIT_S * 1000]
+    assert hm.calls == [first, first] + [e["article"] for e in entries[1:]]
+    kinds = [e[0] for e in hm.events]
+    assert kinds == ["listing", "product", "rewarm", "product", "product", "product", "product"]
+    for e in entries:
+        d, _p = detail_row("H&M", e["article"])
+        assert d["result"] == "ok" and d["attempts"] == 0
+    h = history()[-1]["hm"]
+    assert h["ok"] == 4 and h["challenge"] == 1 and h["blocked"] is False and h["stopped"] is None
+    assert h["unreadable"] == 0
+    assert lines[-1].endswith("H&M read 4 (failed 0, blocked no); still waiting: M&S 0, H&M 0.")
+    assert any("re-warming the session" in ln and "Bir dakika" in ln for ln in lines)
+
+
+def test_second_challenge_ends_the_group_without_attempts_or_a_block():
+    entries = [hm_entry(n) for n in range(1, 5)]
+    make_db(entries)
+    first = entries[0]["article"]
+    hm = WarmHM({first: CHALLENGE_ERR})
+    code, lines, _ = go(hm=hm)
+    assert code == 0 and hm.calls == [first, first] and hm.rewarms == [30000]
+    d, p = detail_row("H&M", first)
+    assert d["result"] == "unreadable" and d["attempts"] == 0 and "challenge" in d["last_error"]
+    assert p["status"] == "needs_details"
+    h = history()[-1]["hm"]
+    assert h["stopped"] == pdr.HM_CHALLENGE_STOP and h["challenge"] == 2 and h["blocked"] is False
+    assert h["read"] == 0 and h["unreadable"] == 0
+    assert "blocked no" in lines[-1]
+    st = json.load(open(pdr.STATE_FILE, encoding="utf-8"))["hm"]
+    assert st["blocked_groups_in_row"] == 0 and st["rest_until"] is None and not st["stopped_today"]
+
+
+def test_a_later_challenge_after_the_rewarm_ends_the_group():
+    entries = [hm_entry(n) for n in range(1, 5)]
+    make_db(entries)
+    a, b, c = (e["article"] for e in entries[:3])
+    hm = WarmHM({a: (CHALLENGE_ERR, "ok"), c: CHALLENGE_ERR})
+    code, lines, _ = go(hm=hm)
+    assert hm.calls == [a, a, b, c] and hm.rewarms == [30000]           # one re-warm per group, never two
+    assert detail_row("H&M", a)[0]["result"] == "ok" and detail_row("H&M", b)[0]["result"] == "ok"
+    assert detail_row("H&M", c)[0]["attempts"] == 0
+    assert detail_row("H&M", entries[3]["article"])[0] is None
+    h = history()[-1]["hm"]
+    assert h["ok"] == 2 and h["challenge"] == 2 and h["stopped"] == pdr.HM_CHALLENGE_STOP and not h["blocked"]
+
+
+def test_challenge_rewarm_that_runs_past_the_slot_ends_the_group():
+    entries = [hm_entry(n) for n in range(1, 3)]
+    make_db(entries)
+    clock = Clock("2026-12-20T10:30:50")
+    hm = WarmHM({entries[0]["article"]: (CHALLENGE_ERR, "ok")}, clock=clock, rewarm_s=30)
+    code, lines, _ = go(hm=hm, clock=clock)
+    assert hm.calls == [entries[0]["article"]] and history()[-1]["hm"]["stopped"] == "the H&M slot ended"
+    assert detail_row("H&M", entries[0]["article"])[0]["attempts"] == 0
+
+
+def test_challenge_rewarm_with_a_blocked_home_page_is_a_block():
+    entries = [hm_entry(n) for n in range(1, 3)]
+    make_db(entries)
+    hm = WarmHM({entries[0]["article"]: CHALLENGE_ERR}, rewarm_blocked=True)
+    code, lines, _ = go(hm=hm)
+    assert hm.calls == [entries[0]["article"]] and "blocked yes" in lines[-1]
+    assert history()[-1]["hm"]["block"].startswith("home page blocked after a re-warm")
+
+
+def test_403_still_ends_the_group_as_a_block_with_the_warm_up():
+    entries = [hm_entry(n) for n in range(1, 4)]
+    make_db(entries)
+    hm = WarmHM({entries[1]["article"]: HMBlocked("403", 403)})
+    code, lines, _ = go(hm=hm)
+    assert len(hm.calls) == 2 and hm.rewarms == [] and "blocked yes" in lines[-1]
+    h = history()[-1]["hm"]
+    assert h["block"] == "product page answered 403" and h["challenge"] == 0
+    assert detail_row("H&M", entries[1]["article"])[0]["attempts"] == 0
+
+
+def test_other_unreadable_errors_still_stop_at_hm_fails_stop_without_a_rewarm():
+    entries = [hm_entry(n) for n in range(1, 9)]
+    make_db(entries)
+    hm = WarmHM({e["article"]: HMError("page: {'status': 0}") for e in entries})
+    code, lines, _ = go(hm=hm)
+    assert len(hm.calls) == pdr.HM_FAILS_STOP and hm.rewarms == []
+    h = history()[-1]["hm"]
+    assert h["stopped"] == f"{pdr.HM_FAILS_STOP} unreadable pages in a row" and h["unreadable"] == 5
+    assert all(detail_row("H&M", e["article"])[0]["attempts"] == 1 for e in entries[:5])
+
+
+def test_reader_browser_asks_hm_site_not_to_retry_challenge_pages(monkeypatch):
+    import hm_site
+    seen = {}
+
+    class Rec:
+        def __init__(self, **kw):
+            seen.update(kw)
+    monkeypatch.setattr(hm_site, "HMBrowser", Rec)
+    pdr._default_open_browser(print)
+    assert seen["retry_challenge"] is False and seen["renew"] is False and seen["hidden"] is True
+    assert pdr.is_challenge(CHALLENGE_ERR) and not pdr.is_challenge(HMError("x: {'status': 0}"))
+    assert not pdr.is_challenge(HMBlocked("no __NEXT_DATA__ 403", 403))

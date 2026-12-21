@@ -36,6 +36,13 @@ the slot reads no H&M. The H&M Chrome lock is waited for HM_LOCK_WAIT_S 20 s onl
 Block rules: a blocked home page, the first 403 / 429 (HMBlocked) or product_pages_blocked ends the H&M part at
 once; the next group waits HM_BLOCK_REST_S (30 min, so the next run is skipped); HM_BLOCKED_GROUPS_STOP 3 blocked
 groups in a row = no more H&M that day. No BlockGuard waits. State: product_details_state.json.
+Task #449 (2026-12-21: the first group's 5 product pages all answered 200 without __NEXT_DATA__): after the home
+page, ONE women's view-all category page (HM_WARMUP_PATH, the rolling job's first) is read before the product pages
+(a 403 / 429 there is a block, any other failure one log line). A product page answering 200 without __NEXT_DATA__
+(H&M's challenge page; retry_challenge=False, so one request, the error names the page title and size) gets one
+re-warm (HMBrowser.rewarm, HM_CHALLENGE_REWARM_WAIT_S 30 s on the home page) and one retry; the next challenge
+answer in the group ends it (HM_CHALLENGE_STOP). A challenge answer is stored with no attempt counted (no
+back-off) and is not a block; history key hm.challenge counts them.
 H&M stock per size: the product page carries no availability (that is a separate H&M request, not made here), so
 the stock is the last listing read's (site_products_hm_pages.json, 2 / 1 / 0; stock_source "listing"), else null.
 
@@ -93,6 +100,12 @@ HM_LOCK_WAIT_S = 20
 HM_BLOCK_REST_S = 30 * 60
 HM_BLOCKED_GROUPS_STOP = 3
 HM_FAILS_STOP = 5              # unreadable H&M pages in a row (not blocks) -> the group ends
+# task #449: before the first product page one women's view-all category page (the page the rolling stock job
+# reads first, hm_rolling_stock.HM_STOCK_LISTING_PATHS[0]); a product page answering 200 without __NEXT_DATA__
+# (H&M's challenge page) gets ONE re-warm of HM_CHALLENGE_REWARM_WAIT_S and one retry, the next ends the group
+HM_WARMUP_PATH = "/tr_tr/kadin/urune-gore-satin-al/view-all.html"
+HM_CHALLENGE_REWARM_WAIT_S = 30
+HM_CHALLENGE_STOP = "H&M answered a challenge page (no __NEXT_DATA__) even after a re-warm"
 
 BACKOFF = ((6, 7 * 24), (3, 24))   # (failed reads in a row, hours to wait after the last attempt)
 GONE_RETRY_DAYS = 3                # a product whose page was 404 but that the list shows again
@@ -591,7 +604,44 @@ def ms_part(conn, ready, start, now, sleep, gap, fetch, log, limit=None, ignore=
 
 def _default_open_browser(log):
     from hm_site import HMBrowser
-    return HMBrowser(hidden=True, fresh_start=True, renew=False, lock_wait_s=HM_LOCK_WAIT_S, log=log)
+    return HMBrowser(hidden=True, fresh_start=True, renew=False, retry_challenge=False,
+                     lock_wait_s=HM_LOCK_WAIT_S, log=log)
+
+
+def is_challenge(e):
+    """True for H&M's challenge answer: a page read that gave HTTP 200 without __NEXT_DATA__ (task #449). Not
+    a block (403 / 429) and not the product's fault."""
+    from hm_site import HMBlocked, HMError
+    return isinstance(e, HMError) and not isinstance(e, HMBlocked) and "no __NEXT_DATA__" in str(e)
+
+
+def hm_warm_up(hm, log):
+    """Task #449: read one category page before the product pages, as the rolling stock job does (its
+    sessions read product pages fine). -> a block text when it answered 403 / 429, else None. Never raises; a
+    browser without listing() (a test stand-in) is left alone."""
+    from hm_site import HMBlocked
+    listing = getattr(hm, "listing", None)
+    if not callable(listing):
+        return None
+    try:
+        hits, pages = listing(HM_WARMUP_PATH)
+        log(f"  H&M: warm-up category page read ({len(hits or [])} product(s), {pages} page(s))")
+    except HMBlocked as e:
+        return f"category page answered {getattr(e, 'status', None) or 403}"
+    except Exception as e:
+        log(f"  H&M: warm-up category page not read: {type(e).__name__}: {one_line(e, 160)}")
+    return None
+
+
+def _hm_read(hm, article):
+    """One product read -> ("ok", detail | None) | ("blocked", HMBlocked) | ("challenge", e) | ("error", e)."""
+    from hm_site import HMBlocked
+    try:
+        return "ok", hm.product(article)
+    except HMBlocked as e:
+        return "blocked", e
+    except Exception as e:
+        return ("challenge" if is_challenge(e) else "error"), e
 
 
 def load_hm_listing_stock(articles, path=None):
@@ -681,12 +731,12 @@ def hm_part(conn, ready, start, now, sleep, gap, open_browser, log, state, limit
     hm_state = state["hm"]
     stats = _new_stats(len(ready))
     stats.update(group=0, blocked_groups_in_row=hm_state["blocked_groups_in_row"],
-                 stopped_today=bool(hm_state["stopped_today"]), renewals=0, chrome_window=None, block=None)
+                 stopped_today=bool(hm_state["stopped_today"]), renewals=0, chrome_window=None, block=None,
+                 challenge=0)
     stats["skipped_reason"] = hm_skip_reason(start, state, ignore) or (None if ready else "nothing due")
     if stats["skipped_reason"]:
         return stats
     import hm_chrome_lock
-    from hm_site import HMBlocked
     cap = HM_GROUP_PAGES if limit is None else min(HM_GROUP_PAGES, limit)
     todo = ready[:cap]
     ctx = open_browser(log)
@@ -699,28 +749,65 @@ def hm_part(conn, ready, start, now, sleep, gap, open_browser, log, state, limit
         stats["skipped_reason"] = f"the H&M Chrome did not start ({type(e).__name__}: {one_line(e, 120)})"
         return stats
     stats["group"] = 1
-    block, good, fails = None, 0, 0
+    block, good, fails, rewarmed = None, 0, 0, False
+
+    def slot_ended():
+        t = now()
+        return not ignore and (not hm_slot_open(t) or in_window(minute_of_day(t), HM_QUIET))
+
+    def challenge_fail(row, e):
+        # task #449: H&M's challenge page is a site state, not the product's fault: no attempt counted, no block
+        stats["challenge"] += 1
+        store_fail(conn, row, "unreadable", f"H&M challenge page: {one_line(e)}", now(), count=False)
+
     try:
         home = getattr(hm, "home_state", None)
         if isinstance(home, dict) and home.get("blocked"):
             block = f"home page blocked ({home.get('status') or '?'})"
         else:
+            block = hm_warm_up(hm, log)
             listing = load_hm_listing_stock([r["product_key"] for r in todo])
-            for i, row in enumerate(todo):
+            for i, row in enumerate([] if block else todo):
                 if i:
                     sleep(gap(*HM_PAGE_GAP_S))
-                t = now()
-                if not ignore and (not hm_slot_open(t) or in_window(minute_of_day(t), HM_QUIET)):
+                if slot_ended():
                     stats["stopped"] = "the H&M slot ended"
                     break
                 article = row["product_key"]
-                try:
-                    detail = hm.product(article)
-                except HMBlocked as e:
-                    block = f"product page answered {getattr(e, 'status', None) or 403}"
+                kind, detail = _hm_read(hm, article)
+                if kind == "challenge":
+                    if rewarmed:
+                        challenge_fail(row, detail)
+                        stats["stopped"] = HM_CHALLENGE_STOP
+                        log(f"  ! H&M {article}: {HM_CHALLENGE_STOP} - the group ends ({one_line(detail, 160)})")
+                        break
+                    rewarmed = True
+                    stats["challenge"] += 1
+                    log(f"  H&M {article}: page answered without product data (challenge: {one_line(detail, 160)}) "
+                        f"- re-warming the session")
+                    rewarm = getattr(hm, "rewarm", None)
+                    home_now = rewarm(wait_ms=HM_CHALLENGE_REWARM_WAIT_S * 1000) if callable(rewarm) else None
+                    if isinstance(home_now, dict) and home_now.get("blocked"):
+                        block = f"home page blocked after a re-warm ({home_now.get('status') or '?'})"
+                        store_fail(conn, row, "blocked", block, now(), count=False)
+                        break
+                    if slot_ended():
+                        store_fail(conn, row, "unreadable", f"H&M challenge page: {one_line(detail)}", now(),
+                                   count=False)
+                        stats["stopped"] = "the H&M slot ended"
+                        break
+                    kind, detail = _hm_read(hm, article)
+                    if kind == "challenge":
+                        challenge_fail(row, detail)
+                        stats["stopped"] = HM_CHALLENGE_STOP
+                        log(f"  ! H&M {article}: {HM_CHALLENGE_STOP} - the group ends ({one_line(detail, 160)})")
+                        break
+                if kind == "blocked":
+                    block = f"product page answered {getattr(detail, 'status', None) or 403}"
                     store_fail(conn, row, "blocked", block, now(), count=False)
                     break
-                except Exception as e:
+                if kind == "error":
+                    e = detail
                     stats["read"] += 1
                     stats["unreadable"] += 1
                     store_fail(conn, row, "unreadable", f"{type(e).__name__}: {one_line(e)}", now())
@@ -827,6 +914,8 @@ def brand_line(brand, s):
     text = (f"{brand}: due {s['due']:,}, read {s['ok'] + s['gone']:,} (details stored {s['ok']:,}, gone "
             f"{s['gone']:,}), failed {s['unreadable'] + s['other_product']:,} (unreadable {s['unreadable']:,}, "
             f"other product {s['other_product']:,})")
+    if s.get("challenge"):
+        text += f"; challenge pages {s['challenge']:,} (re-warmed once, not counted as failures)"
     if s.get("stopped"):
         text += f"; stopped: {s['stopped']}"
     if brand == "H&M" and s["blocked"]:

@@ -153,7 +153,10 @@ JS_FETCH_NEXT = """async (u) => {
   if (r.redirected && !r.url.includes(u.split('?')[0])) return {status: 404, redirect: r.url};
   const h = await r.text();
   const m = h.match(/<script id="__NEXT_DATA__"[^>]*>([\\s\\S]*?)<\\/script>/);
-  return m ? {status: 200, next: m[1]} : {status: 200, error: 'no __NEXT_DATA__'};
+  if (m) return {status: 200, next: m[1]};
+  const t = h.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);
+  return {status: 200, error: 'no __NEXT_DATA__',
+          title: t ? t[1].replace(/\\s+/g, ' ').trim().slice(0, 80) : '', size: h.length};
 }"""
 
 
@@ -211,11 +214,15 @@ def open_home(page, log=print):
 
 class HMBrowser:
     def __init__(self, pause=PAUSE, lock_wait_s=None, log=print, hidden=False, window=DEFAULT_WINDOW,
-                 fresh_start=False, renew=True):
+                 fresh_start=False, renew=True, retry_challenge=True):
         self.pause = pause
         # renew=False (owner 2026-12-16, the slow new-products read): product() never starts a new session
         # itself and never retries a 403; the caller closes the browser and rests instead
         self.renew = bool(renew)
+        # retry_challenge=False (task #449, the product details reader): a product page answering 200 without
+        # __NEXT_DATA__ (H&M's challenge page) raises at once instead of 2 more requests; the caller re-warms
+        # (rewarm()) and retries itself. Status 0, 404 and 403/429 are unchanged.
+        self.retry_challenge = bool(retry_challenge)
         self.lock_wait_s = lock_wait_s   # None = hm_chrome_lock.WAIT_S (task #369: run_new_products bounds it)
         self.log = log                   # product()'s session lines (task #372)
         self.hidden = bool(hidden)       # task #401: Chrome minimized / off screen, never activated
@@ -375,7 +382,29 @@ class HMBrowser:
         self.session_pages = self.session_good = 0
         return state
 
-    def _next(self, url, retries=2):
+    def rewarm(self, wait_ms=30000, log=None):
+        """Task #449: load the H&M home page again in the same session and wait wait_ms there (H&M's challenge
+        page wants the session warmed again). A blocked home page gets open_home()'s single fresh_session().
+        -> the home-page state (also kept as home_state). Only called on request; never raises."""
+        log = log or self.log
+        state = None
+        try:
+            resp = self.page.goto(HM_HOME, wait_until="domcontentloaded", timeout=60000)
+            self.page.wait_for_timeout(wait_ms)
+            state = _home_state(resp, self.page)
+            if state["blocked"]:
+                head = ", ".join(([str(state["status"])] if state["status"] is not None else [])
+                                 + ([f"title: {state['title']}"] if state["title"] else [])) or "?"
+                log(f"  H&M: home page blocked ({head}) - fresh session, cookies cleared")
+                state = fresh_session(self.page, log=log)
+        except Exception as e:
+            log(f"  H&M: re-warm failed: {type(e).__name__}: {one_line(e)}")
+        if not isinstance(state, dict):
+            state = {"status": None, "title": "", "blocked": False}
+        self.home_state = state
+        return state
+
+    def _next(self, url, retries=2, retry_challenge=True):
         last = None
         for attempt in range(retries + 1):
             try:
@@ -390,6 +419,8 @@ class HMBrowser:
             if r.get("status") in BLOCK_STATUSES:
                 # task #367: H&M is blocking us -- a retry 2-8 s later only adds blocked requests
                 raise HMBlocked(f"{url}: {r}", r.get("status"))
+            if r.get("status") == 200 and not retry_challenge:
+                raise HMError(f"{url}: {r}")   # task #449: the caller re-warms and retries itself
             last = r
             time.sleep(2 + 3 * attempt)
             if r.get("status") == 0 and attempt < retries:
@@ -455,7 +486,9 @@ class HMBrowser:
     def _product_page(self, url):
         """One product-page read in the current session (counted in session_pages)."""
         self.session_pages += 1
-        return self._next(url)
+        if getattr(self, "retry_challenge", True):
+            return self._next(url)
+        return self._next(url, retry_challenge=False)
 
     def read_stock(self, pn, arts, sleep=time.sleep):
         """One H&M product's stock (task #401: the rolling stock job): refresh_hm_stock.read_product(pn, arts)

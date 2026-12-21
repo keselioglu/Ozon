@@ -1188,6 +1188,22 @@ reader never calls Ozon** (on_ozon comes from the database).
   price, photos, `content_facts.hm_facts_from_variation` (description, composition, care, attributes), `raw_json`
   = `{"details", "variation"}` as `hm_catalog`'s builders take them (details without `variations` and without
   values over 4,000 characters). `hm_product_facts.json` is not written. About 570 pages a day at most.
+- **H&M challenge page** (task #449; 2026-12-21 10:50 the first group's 5 product pages all answered HTTP 200 without
+  `__NEXT_DATA__`, each tried 3 times and counted as a product failure, while the rolling job read the same kind of
+  articles fine; the rolling job reads category pages first). Now each group, after the home page, reads ONE
+  category page (`HM_WARMUP_PATH` = `hm_rolling_stock.HM_STOCK_LISTING_PATHS[0]`, women's view-all; log `H&M:
+  warm-up category page read (N product(s), P page(s))`; a 403 / 429 there is a block, anything else one line and
+  the group goes on). The reader's browser has `retry_challenge=False` (`hm_site.HMBrowser`, default True for every
+  other user): a 200 page without `__NEXT_DATA__` raises at once (status 0, 404, 403 / 429 unchanged), and
+  `hm_site.JS_FETCH_NEXT` now also returns the page's `title` and `size`, so the error names them. The first such
+  answer in a group: `HMBrowser.rewarm()` (home page, `HM_CHALLENGE_REWARM_WAIT_S` 30 s, a blocked home page gets one
+  fresh session and is a block; never raises; never called by other users) and one retry of that product, after
+  checking the slot again; the next challenge answer ends the group (`stopped` = `HM_CHALLENGE_STOP`). A challenge
+  answer is stored `unreadable` with NO attempt counted (no back-off) and is not a block (no rest, not in
+  `HM_BLOCKED_GROUPS_STOP`); the brand line adds "challenge pages N"; history key `hm.challenge` (additive). Other
+  unreadable errors keep `HM_FAILS_STOP` and their counted attempts. A newly registered task fails
+  `product-details` ("no run recorded") until its first run has ended: the history line is written at the end
+  (registered 2026-12-21 10:35, first run 10:50, still running at the 11:00 check).
 - **A run**: run lock `product_details.lock` (a run still going -> skipped), the H&M group first (its slot), then
   M&S. Log lines: one per brand, `Not read: N product(s) in categories set to never`, `Still waiting: M&S x (about
   N day(s) at ~P pages a day), H&M y (...)` (the rate from the last 3 days of history, else the nominal one), then
