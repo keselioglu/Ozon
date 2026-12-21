@@ -82,7 +82,8 @@ if sys.platform == "win32":
 import hm_chrome_lock
 import hm_rolling_schedule as sched
 import product_register as pr
-from refresh_hm_stock import clean_price, decide, hm_product_url, norm_size, one_line, parse_offer
+from refresh_hm_stock import (PAGE_GONE_FEED_ERROR, clean_price, decide, hm_product_url, norm_size, one_line,
+                              parse_offer)
 from stock_urgency import STOCK_CAP, level_counts, levels_line, max_stock, urgency_stock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -110,7 +111,7 @@ HISTORY_KEYS = ("date", "at", "finished_at", "apply", "skipped", "live_offers", 
                 "product_pages_read", "product_pages_failed", "groups_not_read", "blocked", "session_renewals",
                 "decisions", "push_rows_ok", "push_rows_failed", "stock_changed", "archived_gone", "cost_rows",
                 "examples", "stock_cap", "stock_levels", "max_stock_pushed", "cross_check", "today", "overdue",
-                "chrome_window")
+                "chrome_window", "page_unavailable")
 
 
 def _iso(dt):
@@ -364,6 +365,12 @@ def read_category_pages(hm, state, live_arts, settings, time_left, now_fn, log):
 
 
 # --- decisions ------------------------------------------------------------------------------------------
+
+def page_unavailable_result():
+    """A read_product-shaped result for a product page that answered 404 while H&M's stock feed still
+    lists sizes (task #448): decide() gives every offer stock 0 with why "page_unavailable"."""
+    return {"page_unavailable": True, "sizes": {}, "prices": {}, "avail": set(), "few": set()}
+
 
 def article_result(whys):
     """An article's check result from its offers' decision reasons (a Counter): no offer decided ->
@@ -692,6 +699,7 @@ def _run_locked(args, env, started, rec):
     cat = {"planned": pages_per_run(state, s["interval"], s["pass_hours"], s.get("quiet")), "read": 0, "hits": 0, "ours": {},
            "blocked": None, "passes_finished": 0, "errors": 0}
     product_reads, product_failed, not_read_why = {}, {}, {}
+    page_unavailable = 0
     cross = None
     blocked = []
     renewals = 0
@@ -732,7 +740,14 @@ def _run_locked(args, env, started, rec):
                 break
             res = hm.read_stock(pn, arts)
             t = env.now()
-            if "error" in res:
+            if res.get("error") == PAGE_GONE_FEED_ERROR:
+                # task #448: page 404 while the stock feed lists sizes = not for sale on H&M -> stock 0,
+                # a good check (next due in 72 h), never archived; a later read restores the stock
+                product_reads[pn] = (t, page_unavailable_result())
+                page_unavailable += 1
+                env.log(f"  product {pn}: H&M product page gone (404) while H&M's stock feed still lists sizes"
+                        f" - not for sale on H&M, stock 0 (not archived)")
+            elif "error" in res:
                 product_failed[pn] = res["error"]
                 not_read_why[pn] = _clip(res["error"], 120)
                 env.log(f"  product {pn}: {res['error']}")
@@ -765,7 +780,7 @@ def _run_locked(args, env, started, rec):
                articles_via_category_page=via_cat, due_covered_by_category_page=len(covered),
                product_pages_read=len(product_reads), product_pages_failed=len(product_failed),
                groups_not_read=len(not_read), blocked="; ".join(blocked) or None, session_renewals=renewals,
-               decisions=dict(reasons), cross_check=cross)
+               decisions=dict(reasons), cross_check=cross, page_unavailable=page_unavailable)
 
     # 8. push (--apply) ------------------------------------------------------------------------------------
     stock_map = {o: urgency_stock(d["stock"]) for o, d in decisions.items()}

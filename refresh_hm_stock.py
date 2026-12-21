@@ -195,6 +195,10 @@ PROFILE = Path(__file__).with_name("hm_chrome_profile")
 HM_RE = re.compile(r"^(HM\d?-|\d-HM-)")
 # Task #394 (owner 2026-12-14): stock on Ozon is only 0, 1 or 2; "in stock" was 5 before.
 STOCK_IN, STOCK_FEW, STOCK_OUT = STOCK_CAP, 1, 0
+# read_product()'s error when the product page is 404 but H&M's stock feed still lists sizes for our
+# articles. The 02:00 job leaves such offers alone; the rolling job (task #448) reads it as "not for sale
+# on H&M": a {"page_unavailable": True} result that decide() turns into stock 0 (never archived).
+PAGE_GONE_FEED_ERROR = "page gone but stock feed lists sizes"
 MAX_READ_FAIL_SHARE = 0.20
 HISTORY_FILE = "hm_stock_update_history.jsonl"
 DETAIL_FILE = "hm_stock_last_run.json"
@@ -473,7 +477,7 @@ def read_product(page, pn, arts, sleep=time.sleep):
                 res["few"] = set(av["body"].get("fewPieceLeft") or [])
                 # page gone but H&M's stock feed still lists sizes for our articles -> don't guess
                 if res.get("gone") and any(c[:10] in arts for c in res["avail"]):
-                    res = {"error": "page gone but stock feed lists sizes"}
+                    res = {"error": PAGE_GONE_FEED_ERROR}
     except Exception as e:
         res = {"error": f"{type(e).__name__}: {one_line(e)}"}
     return res
@@ -1103,6 +1107,8 @@ def decide(oid, art, size, info):
     """-> (stock, reason) or (None, reason) to leave untouched."""
     if "error" in info:
         return None, "read_failed"
+    if info.get("page_unavailable"):   # task #448: page 404, stock feed lists sizes -> 0, never archived
+        return STOCK_OUT, "page_unavailable"
     if info.get("gone"):
         return STOCK_OUT, "product_gone"
     sizes = info["sizes"].get(art)

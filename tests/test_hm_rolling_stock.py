@@ -676,3 +676,77 @@ def test_a_kept_offer_is_not_archived_as_gone(tmp_path):
     assert run(repo, env, "--apply") == 0
     assert env.archived == []
     assert history(repo)[-1]["archived_gone"] == 0
+
+
+# --- task #448: product page 404 while H&M's stock feed lists sizes ----------------------------------------
+
+def _feed_products(extra=None):
+    products = dict(PRODUCTS)
+    products["3333333"] = {"error": hrs.PAGE_GONE_FEED_ERROR}
+    products.update(extra or {})
+    return products
+
+
+def test_page_gone_but_feed_lists_sizes_gives_stock_0_a_good_check_and_no_archive(tmp_path):
+    repo = make_repo(tmp_path)
+    env = FakeEnv(repo, hm=FakeHM(products=_feed_products()))
+    assert run(repo, env, "--apply") == 0
+    pushed = {u["offer_id"]: u["stock"] for u in env.pushed if u["warehouse_id"] == 1}
+    assert pushed["HM-3333333001-L"] == 0
+    assert env.archived == []                                       # never archived
+    c = checks(repo)["3333333001"]
+    assert c["last_good_at"] == "2026-12-15T10:05:12" and c["result"] == "sold_out"
+    assert c["via"] == "product_page" and "page_unavailable 1" in c["detail"]
+    assert c["decided"] == {"HM-3333333001-L": 0} and c["pushed"] is True
+    nd = datetime.fromisoformat(c["next_due"])
+    assert NOW + timedelta(hours=70) <= nd <= NOW + timedelta(hours=73)
+    assert "last_attempt" not in c
+    h = history(repo)[-1]
+    assert h["page_unavailable"] == 1 and h["groups_not_read"] == 0 and h["product_pages_failed"] == 0
+    assert h["decisions"]["page_unavailable"] == 1
+    detail = json.loads((repo / hrs.DETAIL_FILE).read_text(encoding="utf-8"))
+    assert detail["decisions"]["HM-3333333001-L"]["why"] == "page_unavailable"
+    assert "3333333" not in detail["read_failed_products"]
+    assert not any(r["offer_id"] == "HM-3333333001-L" for r in jsonl(repo / hrs.COST_FILE))   # no cost
+    assert any("product 3333333: H&M product page gone (404) while H&M's stock feed still lists sizes" in x
+               for x in env.lines)
+    # not due again on the next run
+    groups = sched.group_view(pr.load(str(repo)), "stock")
+    assert "3333333" not in sched.due_groups(groups, NOW + timedelta(minutes=30))
+    # the register's own import of the detail file accepts it (a no-op: same "at")
+    before = checks(repo)
+    pr.refresh_from_local(now=NOW + timedelta(minutes=5), repo=str(repo))
+    assert checks(repo) == before
+
+
+def test_page_gone_feed_case_in_a_dry_run_records_stock_dry_run(tmp_path):
+    repo = make_repo(tmp_path, dry=True)
+    env = FakeEnv(repo, hm=FakeHM(products=_feed_products()))
+    assert run(repo, env, "--cross-check", "0") == 0
+    assert env.pushed == [] and env.archived == []
+    dry = checks(repo, "stock_dry_run")["3333333001"]
+    assert dry["last_good_at"] == "2026-12-15T10:05:12" and dry["decided"] == {"HM-3333333001-L": 0}
+    assert dry["pushed"] is False and dry["result"] == "sold_out"
+    assert history(repo)[-1]["page_unavailable"] == 1
+
+
+def test_other_read_errors_stay_not_readable(tmp_path):
+    for err in ("page 403", "availability 500"):
+        sub = tmp_path / err.replace(" ", "_")
+        repo = make_repo(sub)
+        env = FakeEnv(repo, hm=FakeHM(products=_feed_products({"3333333": {"error": err}})))
+        assert run(repo, env, "--apply") == 0
+        c = checks(repo)["3333333001"]
+        assert c["next_due"] == PAST and c["last_good_at"] == LAST_GOOD
+        assert c["last_attempt"]["result"] == "not_readable" and err in c["last_attempt"]["detail"]
+        assert "HM-3333333001-L" not in {u["offer_id"] for u in env.pushed}
+        h = history(repo)[-1]
+        assert h["page_unavailable"] == 0 and h["product_pages_failed"] == 1
+
+
+def test_decide_page_unavailable_is_stock_0_and_not_a_gone_why():
+    import refresh_hm_stock as rhs
+    assert rhs.decide("HM-3333333001-L", "3333333001", "L", hrs.page_unavailable_result()) == \
+        (0, "page_unavailable")
+    assert "page_unavailable" not in hrs.GONE_WHYS and "page_unavailable" not in pr.HM_GONE_WHYS
+    assert rhs.PAGE_GONE_FEED_ERROR == "page gone but stock feed lists sizes"

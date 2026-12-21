@@ -331,6 +331,13 @@ Rules shared by the jobs (2026-11-30):
     product_pages_blocked, 20 pages or 20 min. No BlockGuard waits (never 10/15/60 min). Not read -> still due
     (next_due unchanged), `last_attempt {at, result not_readable, detail}`, nothing pushed, its Ozon stock stays;
     no 20% abort.
+    Task #448: a product page answering 404 while H&M's stock feed still lists sizes
+    (`refresh_hm_stock.PAGE_GONE_FEED_ERROR`; 1343824 / 1343825 / 1343807 were re-read every run from 12-18 and
+    failed `hm-rolling-stock` (b)) counts as a read: "not for sale on H&M", its offers get stock 0 (why
+    `page_unavailable`, never archived, no cost row), a good check (result sold_out) and next due in 72 h; a later
+    category / product page read restores the stock. Log line "product N: H&M product page gone (404) while H&M's
+    stock feed still lists sizes - not for sale on H&M, stock 0 (not archived)", history key `page_unavailable`
+    (products handled so). The 02:00 job's `read_product` / `main()` still leave such offers alone.
   - **--apply**: only the offers of products checked this run -> `urgency_stock` -> `build_routed_stock_updates`
     -> `push_stock_updates` (Ozon stock read before for `stock_changed` / examples); gone / colour-gone offers
     found on a product page are archived (`archived_hm_gone.jsonl`). Then this run's decisions are merged into
