@@ -367,7 +367,7 @@ def check_problems(doc, now=None):
     try:
         if doc is None:
             return [f"{os.path.basename(REPORT_FILE)} missing or unreadable ({NO_REPORT_TEXT}: the weekly task "
-                    f"OzonSales_WeeklyProductCheck has not run; owner: python install_product_weekly_task.py)"]
+                    f"OzonSales_WeeklyProductCheck has not run; it registers itself and runs once through the H&M rolling job's ensure_scheduled_tasks.py)"]
         problems = []
         age = report_age_days(doc, now)
         if age is None:

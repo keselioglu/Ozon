@@ -11,6 +11,12 @@ For each (task name, installer) in ENSURE:
 A failed registration is tried again at most once every RETRY_HOURS (6 h); the time is kept in the gitignored
 ensure_scheduled_tasks_state.json (written atomically; a broken file = no state).
 
+First run (task #450, FIRST_RUN): for a task listed there whose file (e.g. product_weekly_report.json) is missing
+in this folder, once the task is present or just registered and the local time is FIRST_RUN_FROM-FIRST_RUN_UNTIL
+(08:00-22:00), `schtasks /run /tn <name>` once; `first_run_at` is kept in the state file and no further start is
+made within FIRST_RUN_RETRY_HOURS (24 h). Line "Scheduled tasks: <name> first run started (<file> missing)" or
+"... first run could not be started (exit N: ...)". Once the file exists nothing happens.
+
 Stdlib only. No Ozon, site or network call. Never raises, always exits 0 (the rolling job's exit code comes from
 hm_rolling_stock.py). Off Windows, or when schtasks can't be found, it does nothing.
 
@@ -29,7 +35,16 @@ from pathlib import Path
 
 ENSURE = [
     ("OzonSales_ProductDetails", "install_product_details_task.py"),
+    ("OzonSales_WeeklyProductCheck", "install_product_weekly_task.py"),     # task #450
 ]
+# Task #450: a task whose first scheduled run is days away starts once now while the file its run writes is
+# missing (daytime only, at most once every FIRST_RUN_RETRY_HOURS), so its health check doesn't wait for it.
+FIRST_RUN = {
+    "OzonSales_WeeklyProductCheck": "product_weekly_report.json",
+}
+FIRST_RUN_FROM = 8          # local hour, inclusive
+FIRST_RUN_UNTIL = 22        # local hour, exclusive
+FIRST_RUN_RETRY_HOURS = 24
 REPO = Path(__file__).resolve().parent
 STATE_FILE = REPO / "ensure_scheduled_tasks_state.json"
 RETRY_HOURS = 6
@@ -100,6 +115,45 @@ def _parse(ts):
         return None
 
 
+def _first_run(name, run, out, now, dry_run, state, repo, results):
+    """Start the task once when its FIRST_RUN file is missing (daytime, once per 24 h). -> state changed."""
+    try:
+        fname = FIRST_RUN.get(name)
+        if not fname or (Path(repo) / fname).exists():
+            return False
+        if not (FIRST_RUN_FROM <= now.hour < FIRST_RUN_UNTIL):
+            return False
+        entry = state["tasks"].setdefault(name, {})
+        last = _parse(entry.get("first_run_at"))
+        if last and timedelta(0) <= now - last < timedelta(hours=FIRST_RUN_RETRY_HOURS):
+            return False
+        if dry_run:
+            out(f"Scheduled tasks: {name} - would start the first run ({fname} missing)")
+            results.append((name, "would_first_run"))
+            return False
+        try:
+            r = run(["schtasks", "/run", "/tn", name], timeout=QUERY_TIMEOUT)
+            rc, line = r.returncode, result_line(r)
+        except Exception as e:
+            rc, line = -1, f"{type(e).__name__}: {e}"
+        entry["first_run_at"] = now.isoformat(timespec="seconds")
+        if rc == 0:
+            out(f"Scheduled tasks: {name} first run started ({fname} missing)")
+            entry.pop("first_run_error", None)
+            results.append((name, "first_run"))
+        else:
+            out(f"Scheduled tasks: {name} first run could not be started (exit {rc}: {line})")
+            entry["first_run_error"] = f"exit {rc}: {line}"
+            results.append((name, "first_run_failed"))
+        return True
+    except Exception as e:
+        try:
+            out(f"Scheduled tasks: {name} first run not started ({type(e).__name__}: {e})")
+        except Exception:
+            pass
+        return False
+
+
 def ensure(*, run=_run, out=print, now=None, dry_run=False, state_path=None, repo=None,
            platform=None, executable=None, entries=None):
     """Check / register every ENSURE task. -> list of (name, outcome). Never raises."""
@@ -124,6 +178,7 @@ def ensure(*, run=_run, out=print, now=None, dry_run=False, state_path=None, rep
                 if q.returncode == 0:
                     out(f"Scheduled tasks: {name} present")
                     results.append((name, "present"))
+                    changed = _first_run(name, run, out, now, dry_run, state, repo, results) or changed
                     continue
                 entry = state["tasks"].get(name) or {}
                 last_fail = _parse(entry.get("last_failed_at"))
@@ -135,6 +190,7 @@ def ensure(*, run=_run, out=print, now=None, dry_run=False, state_path=None, rep
                 if dry_run:
                     out(f"Scheduled tasks: {name} missing - would register {name} by {installer}")
                     results.append((name, "would_register"))
+                    _first_run(name, run, out, now, dry_run, state, repo, results)
                     continue
                 cmd = [executable or sys.executable, str(repo / installer), "--repo", str(repo)]
                 try:
@@ -146,6 +202,7 @@ def ensure(*, run=_run, out=print, now=None, dry_run=False, state_path=None, rep
                     out(f"Scheduled tasks: {name} was missing - registered by {installer} ({line})")
                     state["tasks"][name] = {"registered_at": now.isoformat(timespec="seconds")}
                     results.append((name, "registered"))
+                    _first_run(name, run, out, now, dry_run, state, repo, results)
                 else:
                     out(f"Scheduled tasks: {name} was missing - registration failed (exit {rc}: {line})")
                     state["tasks"][name] = {"last_failed_at": now.isoformat(timespec="seconds"),

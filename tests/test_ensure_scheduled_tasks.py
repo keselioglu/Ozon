@@ -13,24 +13,32 @@ class Res:
 
 
 class FakeRun:
-    def __init__(self, query_rc=1, install_rc=0, install_out=b"", raise_on=None):
+    def __init__(self, query_rc=1, install_rc=0, install_out=b"", raise_on=None, run_rc=0):
         self.calls = []
         self.query_rc, self.install_rc, self.install_out, self.raise_on = query_rc, install_rc, install_out, raise_on
+        self.run_rc = run_rc
 
     def __call__(self, args, timeout=None, cwd=None):
         self.calls.append(list(args))
-        kind = "query" if args[0] == "schtasks" else "install"
+        if args[0] == "schtasks":
+            kind = "start" if args[1] == "/run" else "query"
+        else:
+            kind = "install"
         if self.raise_on == kind:
             raise TimeoutError("took too long")
         if kind == "query":
             return Res(self.query_rc, stderr=b"ERROR: The system cannot find the file specified.")
+        if kind == "start":
+            return Res(self.run_rc, stdout=b"SUCCESS: Attempted to run the scheduled task." if self.run_rc == 0
+                       else b"", stderr=b"" if self.run_rc == 0 else b"ERROR: Access is denied.")
         return Res(self.install_rc, stdout=self.install_out)
 
 
-def _go(tmp_path, run, now=NOW, dry_run=False):
+def _go(tmp_path, run, now=NOW, dry_run=False, entries=None):
     lines = []
     res = est.ensure(run=run, out=lines.append, now=now, dry_run=dry_run, state_path=tmp_path / "s.json",
-                     repo=tmp_path, platform="win32", executable="python")
+                     repo=tmp_path, platform="win32", executable="python",
+                     entries=entries if entries is not None else [(NAME, "install_product_details_task.py")])
     return res, lines
 
 
@@ -113,3 +121,124 @@ def test_bat_calls_ensure_before_start_and_keeps_rc():
     assert lines[job_i + 1] == "set RC=%errorlevel%"
     assert lines[-1] == "exit /b %RC%"
     assert ("OzonSales_ProductDetails", "install_product_details_task.py") in est.ENSURE
+
+
+# --- task #450: the weekly product check registers itself and runs once while its report is missing ----------
+
+WEEKLY = "OzonSales_WeeklyProductCheck"
+WEEKLY_ENTRY = [(WEEKLY, "install_product_weekly_task.py")]
+
+
+def starts(run):
+    return [c for c in run.calls if c[:2] == ["schtasks", "/run"]]
+
+
+def test_weekly_task_in_ensure_with_first_run_file():
+    assert (WEEKLY, "install_product_weekly_task.py") in est.ENSURE
+    assert est.FIRST_RUN[WEEKLY] == "product_weekly_report.json"
+    assert NAME not in est.FIRST_RUN
+
+
+def test_weekly_registered_and_first_run_started(tmp_path):
+    run = FakeRun(install_out=f"Registered {WEEKLY}: weekly, Sunday 12:00, hidden -> x\n".encode())
+    res, lines = _go(tmp_path, run, entries=WEEKLY_ENTRY)
+    assert res == [(WEEKLY, "registered"), (WEEKLY, "first_run")]
+    assert installs(run) == [["python", str(tmp_path / "install_product_weekly_task.py"), "--repo", str(tmp_path)]]
+    assert starts(run) == [["schtasks", "/run", "/tn", WEEKLY]]
+    assert lines[1] == f"Scheduled tasks: {WEEKLY} first run started (product_weekly_report.json missing)"
+    state = est.load_state(tmp_path / "s.json")
+    assert state["tasks"][WEEKLY]["first_run_at"] == NOW.isoformat(timespec="seconds")
+    assert "registered_at" in state["tasks"][WEEKLY]
+
+
+def test_weekly_present_first_run_once_per_24h(tmp_path):
+    run = FakeRun(query_rc=0)
+    res, _ = _go(tmp_path, run, entries=WEEKLY_ENTRY)
+    assert res == [(WEEKLY, "present"), (WEEKLY, "first_run")] and len(starts(run)) == 1
+    run2 = FakeRun(query_rc=0)
+    res, _ = _go(tmp_path, run2, now=NOW + timedelta(hours=23), entries=WEEKLY_ENTRY)
+    assert res == [(WEEKLY, "present")] and starts(run2) == []
+    run3 = FakeRun(query_rc=0)
+    res, _ = _go(tmp_path, run3, now=NOW + timedelta(hours=24, minutes=1), entries=WEEKLY_ENTRY)
+    assert res == [(WEEKLY, "present"), (WEEKLY, "first_run")] and len(starts(run3)) == 1
+
+
+def test_weekly_no_first_run_at_night(tmp_path):
+    for hour in (0, 3, 7, 22, 23):
+        run = FakeRun(query_rc=0)
+        sub = tmp_path / str(hour)
+        sub.mkdir()
+        res, _ = _go(sub, run, now=NOW.replace(hour=hour), entries=WEEKLY_ENTRY)
+        assert res == [(WEEKLY, "present")] and starts(run) == []
+    run = FakeRun(query_rc=0)
+    res, _ = _go(tmp_path, run, now=NOW.replace(hour=8, minute=0), entries=WEEKLY_ENTRY)
+    assert res[-1] == (WEEKLY, "first_run")
+
+
+def test_weekly_no_first_run_when_report_exists(tmp_path):
+    (tmp_path / "product_weekly_report.json").write_text("{}", encoding="utf-8")
+    run = FakeRun(query_rc=0)
+    res, lines = _go(tmp_path, run, entries=WEEKLY_ENTRY)
+    assert res == [(WEEKLY, "present")] and starts(run) == []
+    assert lines == [f"Scheduled tasks: {WEEKLY} present"]
+    assert not (tmp_path / "s.json").exists()
+
+
+def test_weekly_first_run_failure_logged_and_waits(tmp_path):
+    run = FakeRun(query_rc=0, run_rc=1)
+    res, lines = _go(tmp_path, run, entries=WEEKLY_ENTRY)
+    assert res[-1] == (WEEKLY, "first_run_failed")
+    assert lines[-1] == (f"Scheduled tasks: {WEEKLY} first run could not be started "
+                         f"(exit 1: ERROR: Access is denied.)")
+    run2 = FakeRun(query_rc=0)
+    res, _ = _go(tmp_path, run2, now=NOW + timedelta(hours=1), entries=WEEKLY_ENTRY)
+    assert starts(run2) == []
+    run3 = FakeRun(query_rc=0, raise_on="start")
+    res, _ = _go(tmp_path, run3, now=NOW + timedelta(hours=25), entries=WEEKLY_ENTRY)
+    assert res[-1] == (WEEKLY, "first_run_failed")
+
+
+def test_weekly_dry_run_starts_nothing(tmp_path):
+    run = FakeRun()
+    res, lines = _go(tmp_path, run, dry_run=True, entries=WEEKLY_ENTRY)
+    assert res == [(WEEKLY, "would_register"), (WEEKLY, "would_first_run")]
+    assert lines == [f"Scheduled tasks: {WEEKLY} missing - would register {WEEKLY} by install_product_weekly_task.py",
+                     f"Scheduled tasks: {WEEKLY} - would start the first run (product_weekly_report.json missing)"]
+    assert installs(run) == [] and starts(run) == [] and not (tmp_path / "s.json").exists()
+    run2 = FakeRun(query_rc=0)
+    res, _ = _go(tmp_path, run2, dry_run=True, entries=WEEKLY_ENTRY)
+    assert res == [(WEEKLY, "present"), (WEEKLY, "would_first_run")]
+    assert starts(run2) == [] and not (tmp_path / "s.json").exists()
+
+
+def test_default_entries_cover_both_tasks(tmp_path):
+    run = FakeRun(query_rc=0)
+    lines = []
+    res = est.ensure(run=run, out=lines.append, now=NOW, state_path=tmp_path / "s.json", repo=tmp_path,
+                     platform="win32", executable="python")
+    assert [r for r in res if r[1] == "present"] == [(NAME, "present"), (WEEKLY, "present")]
+    assert starts(run) == [["schtasks", "/run", "/tn", WEEKLY]]
+
+
+def test_weekly_installer_result_line_matches(tmp_path):
+    """The real installer's success line is what result_line() picks up, and it exits 0 / 1."""
+    import install_product_weekly_task as ipw
+    out = []
+
+    class R:
+        returncode = 0
+        stdout = b"SUCCESS"
+        stderr = b""
+    (tmp_path / "run_product_weekly.bat").write_text("", encoding="utf-8")
+    (tmp_path / "hidden_launch.pyw").write_text("", encoding="utf-8")
+    exe = tmp_path / "python.exe"
+    (tmp_path / "pythonw.exe").write_text("", encoding="utf-8")
+    rc = ipw.main(["--repo", str(tmp_path)], run=lambda a: R(), out=out.append, executable=str(exe))
+    assert rc == 0
+    assert est.result_line(Res(0, stdout="\n".join(out).encode())).startswith(f"Registered {WEEKLY}: weekly")
+
+    class F(R):
+        returncode = 1
+    out2 = []
+    assert ipw.main(["--repo", str(tmp_path)], run=lambda a: F(), out=out2.append, executable=str(exe)) == 1
+    assert est.result_line(Res(1, stdout="\n".join(out2).encode())).startswith(f"Could not register {WEEKLY}")

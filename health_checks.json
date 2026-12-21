@@ -361,7 +361,7 @@
   {
    "id": "product-weekly-check",
    "name": "Weekly product check ran in the last 8 days (report with both brands)",
-   "why": "Epic #435, task #442: once a week the owner gets the new, reopened and gone products per brand (Telegram + the Product DB tab's Weekly check card), and products not on Ozon with details older than 14 days (and reopened ones) are queued for the slow detail reader. If it stops, the weekly message and card go stale and old product details are not refreshed before a product is added. Read-only (the saved report only). Fails when product_weekly_report.json is missing, older than 8 days, lacks a brand or its numbers, or the card helper fails. Fails until the owner has run `python install_product_weekly_task.py` once and the first Sunday 12:00 run has happened.",
+   "why": "Epic #435, task #442: once a week the owner gets the new, reopened and gone products per brand (Telegram + the Product DB tab's Weekly check card), and products not on Ozon with details older than 14 days (and reopened ones) are queued for the slow detail reader. If it stops, the weekly message and card go stale and old product details are not refreshed before a product is added. Read-only (the saved report only). Fails when product_weekly_report.json is missing, older than 8 days, lacks a brand or its numbers, or the card helper fails. The task registers itself (task #450: the H&M rolling job runs ensure_scheduled_tasks.py every 30 min, which registers OzonSales_WeeklyProductCheck when missing and starts one first run while the report is missing, 08:00-22:00), so it fails only until about 30 min after the merge in daytime.",
    "run": "python product_weekly_check.py --check",
    "timeout_s": 60
   },

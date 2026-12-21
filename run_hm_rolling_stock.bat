@@ -7,7 +7,8 @@ REM (all of them every 24 h), product pages only for products unseen at their 72
 REM 20 min), pushes 2/1/0 for what it read (no 20% abort), H&M cost rows, the products list's checks.
 REM Argument apply -> --apply; anything else -> a dry run with --cross-check 3 (category page vs product page).
 REM Log: hm_rolling_stock_YYYY-MM-DD.log. Checks: job-hm-rolling, hm-rolling-stock.
-REM Task #438: ensure_scheduled_tasks.py first registers OzonSales_ProductDetails when it is missing (never changes RC).
+REM Task #438/#450: ensure_scheduled_tasks.py first registers OzonSales_ProductDetails and OzonSales_WeeklyProductCheck
+REM when missing, and starts the weekly check once while product_weekly_report.json is missing (never changes RC).
 cd /d "%~dp0"
 set PYTHONUTF8=1
 set PY="C:\Users\Tugberk\AppData\Local\Programs\Python\Python314\python.exe"

@@ -36,7 +36,7 @@ start-when-available, no parallel instance):
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply` (ladder + Elastic Boosting price, owner 2026-12-15; rule of 2026-12-17), `price_verify.py` (every offer read back from Ozon), `archive_pending.py`, `price_management.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 100 --max-minutes 100`, then (task #397) `improve_content_hm.py --only annotation --limit-offers 50 --max-minutes 50` (150 offers a day in all, inside the task's PT3H limit; both parts always run, same log): content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the source page has real facts, written from them (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the source label where they differ. M&S facts: the M&S page; H&M facts: `hm_product_facts.json` from the H&M stock job's product-page reads (the 02:00 job until task #401's go-live, then `hm_rolling_stock.py`; the H&M part never opens H&M). Each part's log ends with `Descriptions (M&S): ...` / `Descriptions (H&M): candidates N offer(s), rewritten M offer(s), ...` then its `Done.` line (see Content rating); the Yandex media host Ozon downloads from is live since 2026-12-19 (MEDIA_S3_* in .env, `media_storage.py`, see "Size charts in Russian"), so photo/video uploads to Ozon are solved; this job still pushes descriptions only (`--only annotation`) until the owner turns photos/video on. A part whose brand's batch lowered the rating yesterday pushes nothing (`STOP:`, exit 2); the .bat exits with the first non-zero code of the two and writes one `Finished with exit code N` line |
-| Sun 12:00 | `OzonSales_WeeklyProductCheck` | `hidden_launch.pyw` -> `run_product_weekly.bat` | `product_weekly_check.py` (task #442, epic #435 phase 7): the week's new, reopened and gone products per brand from `product_db.sqlite` and its `product_events` (no site read, no Ozon call), products not on Ozon with details older than 14 days and reopened ones queued for the detail reader (`reread_requested_at`), `product_weekly_report.json` + `product_weekly_history.jsonl`, one Telegram message, the Product DB tab's Weekly check card. Registered by `python install_product_weekly_task.py`. Log `product_weekly_YYYY-MM-DD.log`, last line `Done. Weekly product check <date>: new N, reopened R, gone G, queued for re-read Q.` (see "Weekly product check") |
+| Sun 12:00 | `OzonSales_WeeklyProductCheck` | `hidden_launch.pyw` -> `run_product_weekly.bat` | `product_weekly_check.py` (task #442, epic #435 phase 7): the week's new, reopened and gone products per brand from `product_db.sqlite` and its `product_events` (no site read, no Ozon call), products not on Ozon with details older than 14 days and reopened ones queued for the detail reader (`reread_requested_at`), `product_weekly_report.json` + `product_weekly_history.jsonl`, one Telegram message, the Product DB tab's Weekly check card. Registered automatically (task #450) by the H&M rolling job's `ensure_scheduled_tasks.py`, which also starts one first run while `product_weekly_report.json` is missing (08:00-22:00). Log `product_weekly_YYYY-MM-DD.log`, last line `Done. Weekly product check <date>: new N, reopened R, gone G, queued for re-read Q.` (see "Weekly product check") |
 | 05:45 | `OzonSales_DailyLookalikeMerge` | `hidden_launch.pyw` -> `run_lookalike_merge.bat [dryrun\|apply]` | `lookalike_merge.py` (task #407): single-colour Ozon pages of the same design in another colour (another source article) are put on one page, photo-checked by Claude vision; at most 30 pages a day and 20% of the remaining daily_update; earlier days' merges Ozon refused or split are reverted. Log `lookalike_merge_YYYY-MM-DD.log` ends with `Done. Lookalike merge <date>: candidates N pair(s), judged J (yes Y, no X), merged M page(s) (K offer(s)), refused R, reverted V.` (see "Lookalike colour merge") |
 
 `daily_run.py` and the old `MandsOzon*` tasks (campaign enrollment, margin re-scan, 10:00 report,
@@ -359,8 +359,11 @@ Rules shared by the jobs (2026-11-30):
     `cross-check: N product(s), M offer(s): same stock K, differ L; cost same C/N`. `--day-summary [--date]`
     prints a day's totals from the history only (no H&M or Ozon call).
   - **Extra first step** (task #438): `run_hm_rolling_stock.bat` first runs `ensure_scheduled_tasks.py`, which
-    registers the scheduled tasks in its `ENSURE` list when missing (today OzonSales_ProductDetails); one line in the
-    log, never changes the exit code. This makes the launcher a scheduler writer for that one listed task.
+    registers the scheduled tasks in its `ENSURE` list when missing (today OzonSales_ProductDetails and, task #450,
+    OzonSales_WeeklyProductCheck); one line in the log, never changes the exit code. Task #450 (`FIRST_RUN`): a listed
+    task whose output file is missing (the weekly check's `product_weekly_report.json`) is started once with `schtasks
+    /run` (08:00-22:00 local, at most once every 24 h, `first_run_at` in the state file; "Scheduled tasks: <name>
+    first run started (<file> missing)"). This makes the launcher a scheduler writer for the listed tasks.
   - **Nothing on screen**: `hidden_launch.pyw` (stdlib, started by pythonw.exe, so no console) runs `cmd.exe /d /c
     <bat> [args]` with CREATE_NO_WINDOW in the repo folder and exits with its code. `run_hm_rolling_stock.bat`:
     log `hm_rolling_stock_%D%.log`, `Starting H^&M rolling stock check`, argument `apply` -> `--apply`, anything
@@ -1193,6 +1196,7 @@ reader never calls Ozon** (on_ozon comes from the database).
   `run_product_details.bat`), InteractiveToken, IgnoreNew, StartWhenAvailable, PT28M. **Registered automatically (owner 2026-12-21: "do it
   yourself")**: `run_hm_rolling_stock.bat` (every 30 min, hidden, as the owner) runs `ensure_scheduled_tasks.py`
   first, which registers OzonSales_ProductDetails through `install_product_details_task.py --repo <live folder>`
+  (and, task #450, OzonSales_WeeklyProductCheck through `install_product_weekly_task.py`, see "Weekly product check")
   when `schtasks /query` can't find it (at most one try every 6 h after a failure, state in the gitignored
   `ensure_scheduled_tasks_state.json`; one log line in `hm_rolling_stock_<date>.log`: "Scheduled tasks: ... present"
   / "... was missing - registered by ..." / "... registration failed (exit N: ...)"; never raises, always exit 0,
@@ -1254,8 +1258,13 @@ details are queued for re-reading. **No site read and no Ozon call**: only `prod
   thread): the week and check time, per brand New / Reopened / Gone / Queued for re-read / Ready now ("312 (+56)"),
   the top new categories; "no weekly check yet" without a report; warning colour past 8 days. The Daily tasks tab
   names the task "Weekly product check".
-- **Install** (owner, once): `python install_product_weekly_task.py` (`--dry-run` prints the XML; no admin; its only
-  scheduler write is `schtasks /create`). Undo `schtasks /delete /tn OzonSales_WeeklyProductCheck /f`.
+- **Install**: no owner step (task #450, 2026-12-21: the task was never registered, so the report was missing and
+  `product-weekly-check` failed). The H&M rolling job's `ensure_scheduled_tasks.py` (every 30 min) runs `python
+  install_product_weekly_task.py --repo <live folder>` when the task is missing (`--dry-run` prints the XML; no admin;
+  its only scheduler write is `schtasks /create`) and, while `product_weekly_report.json` is missing, starts the task
+  once (`schtasks /run`, 08:00-22:00, at most once every 24 h), so the first report comes within about 30 min of the
+  merge instead of the next Sunday. Undo: remove the entry from `ensure_scheduled_tasks.ENSURE` first, then
+  `schtasks /delete /tn OzonSales_WeeklyProductCheck /f` (otherwise it re-registers within 30 min).
 - 2026-12-21 read-only dry run on the live database (schema 3, no events yet): new 0 (the first import of 12-21 is
   not new: M&S 9,459, H&M 12,037 rows), nothing stale yet. The first real numbers come once a few nightly syncs have
   written events.
