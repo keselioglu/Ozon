@@ -265,8 +265,10 @@ def live_offer_ids_now():
     return ids
 
 
-def targets_for_today(today, test_products=None, test_offers=None, day_started=True):
-    """day_started=False (the Ozon day `today` has not begun yet, a 00:10 start): the quota Ozon shows now is
+def targets_for_today(today, test_products=None, test_offers=None, day_started=True, candidates=None):
+    """candidates (task #441, the product-database path): the plan's candidates (product_rules.db_candidates:
+    the database's ready products) instead of the site list's; needs the saved rules.
+    day_started=False (the Ozon day `today` has not begun yet, a 00:10 start): the quota Ozon shows now is
     the day before's, so the plan counts on the full daily limit; run() reads the real one before the upload.
     -> (remaining dict from daily_plan.remaining_today, {(brand, label): offers wanted},
     open_brands) -- open_brands: brands that may take any category (fill_remainder with no
@@ -284,7 +286,8 @@ def targets_for_today(today, test_products=None, test_offers=None, day_started=T
         # site may differ a little, the reserve covers that.
         rules = pr.load_rules()
         live = live_offer_ids_now()
-        candidates = pr.load_candidates() if live is None else pr.load_candidates(live_offer_ids=live)
+        if candidates is None:
+            candidates = pr.load_candidates() if live is None else pr.load_candidates(live_offer_ids=live)
         if test_products:
             first = pr.build_plan(dict(rules, daily_offers=max(rules["daily_offers"], 200)), candidates)
             first = sorted(first["products"], key=lambda p: -pr.WEIGHTS[p["level"]])[:test_products]
@@ -304,6 +307,8 @@ def targets_for_today(today, test_products=None, test_offers=None, day_started=T
         log(f"Rules: daily {rules['daily_offers']}, min sale ${rules['min_sale_usd']}, max sale "
             f"${pr.max_sale_limit(rules)}, non-medium priorities {rules.get('priorities') or '-'}; "
             f"cached plan {preview['total']} offers / {len(preview['products'])} products")
+    elif candidates is not None:
+        raise RuntimeError("no saved rules (new_product_rules.json)")
     else:
         plan = daily_plan.load_plan()
         day = daily_plan.plan_for_date(plan, today)
@@ -1180,6 +1185,473 @@ def scan_listings(report, started, today=None, test=False):
     return sorted(brands)
 
 
+# --- the product-database path (task #441, epic #435 phase 6) ----------------------------------
+# 2026-12-20 the run created 1,202 of 2,000: it discovered and read products inside the night window. With a
+# usable product database (product_db.usable_for_plan, the app's own rule) the job only PICKS: the ready
+# products by the owner's priorities up to the day's number plus the reserve (product_rules.db_plan), then
+# refreshes just those products' price and stock -- M&S by product page, H&M from the listing pages the
+# product list saved (no H&M request at all) -- and builds from the stored details. No listing scan for
+# candidates, no SlowHM, no hm_candidates / ms_candidates / ms_top_up. Any problem before the build -> the
+# site read, exactly as before.
+
+DB_MS_PAUSE_S = (1.0, 2.0)     # between M&S product pages of the refresh (product_details_reader's pace)
+DB_MS_FAILS_STOP = 10          # unreadable M&S pages in a row -> no more M&S page this run
+DROP_SOLD_OUT = "sold out"
+DROP_GONE = "gone"
+DROP_PRICE = "price outside the rules"
+DROP_NO_SIZE = "no size could be mapped"
+DROP_UNVERIFIABLE = "unverifiable"
+DROP_NO_LISTING = "no listing data"
+DROP_NOT_READABLE = "not readable"
+DROP_NO_DETAILS = "no stored details"
+
+
+def db_path_state(now=None):
+    """(usable, reason, rows): may tonight's products come from the product database? product_db.load_plan =
+    usable_for_plan + the plan rows from one read (missing / unreadable / stale / nothing ready -> False with
+    the reason). Never raises."""
+    try:
+        import product_db
+        loaded = product_db.load_plan(now=now)
+        return bool(loaded.get("ok")), str(loaded.get("reason") or ""), loaded.get("rows") or []
+    except Exception as e:
+        return False, f"{type(e).__name__}: {str(e)[:200]}", []
+
+
+def load_saved_hm_pages():
+    """The H&M listing pages the product list saved (site_products.pages_for_job: only from a fresh list with
+    a complete women's read) into _HM_PAGES; no H&M request. -> pages loaded. Never raises."""
+    try:
+        import site_products
+        pages, _built = site_products.pages_for_job()
+        _HM_PAGES.update(pages)
+        return len(pages)
+    except Exception as e:
+        log(f"  (saved H&M listing pages not loaded: {type(e).__name__}: {str(e)[:160]})")
+        return 0
+
+
+def hm_hit_index(pages):
+    """{10-digit article: listing hit} over the saved listing pages (the first hit of an article wins)."""
+    out = {}
+    for (_path, _page), value in sorted(pages.items(), key=lambda kv: (str(kv[0][0]), kv[0][1])):
+        try:
+            for hit in value[0] or []:
+                art = hit.get("articleCode") if isinstance(hit, dict) else None
+                if art and art not in out:
+                    out[art] = hit
+        except (TypeError, IndexError, AttributeError):
+            continue
+    return out
+
+
+def hit_has_stock_data(hit):
+    """True when the listing hit says, per size, whether it is in stock (a name and H&M's stock code 0 / 1 /
+    2 on every size; the rule of hm_rolling_stock.hit_result: skip rather than guess)."""
+    sizes = hit.get("sizes") if isinstance(hit, dict) else None
+    if not isinstance(sizes, list) or not sizes:
+        return False
+    for s in sizes:
+        if not isinstance(s, dict) or not isinstance(s.get("name"), str) or not s["name"].strip():
+            return False
+        if isinstance(s.get("stock"), bool) or s.get("stock") not in (0, 1, 2):
+            return False
+    return True
+
+
+def ran_out_text(report):
+    """'ran out: M&S/Pajama (wanted 120, ready 64), ...' for the categories whose ready products did not cover
+    their share (report["db"]), or "". Pure, never raises."""
+    try:
+        db = report.get("db") or {}
+        detail = db.get("ran_out_detail") or {}
+        parts = []
+        for key in db.get("ran_out") or []:
+            d = detail.get(key) or {}
+            parts.append(f"{key} (wanted {d.get('wanted', '?')}, ready {d.get('ready', '?')})")
+        return "ran out: " + ", ".join(parts) if parts else ""
+    except Exception:
+        return ""
+
+
+def day_number(report):
+    """The day's number of a run: what the plan left to create, or Ozon's quota at the upload when that was
+    lower (the new-products-day-filled check's rule). None when the run has no plan. Never raises."""
+    try:
+        plan = report.get("plan") or {}
+        total = plan.get("left")
+        if not isinstance(total, int) or isinstance(total, bool):
+            return None
+        at_upload = plan.get("quota_left_at_upload")
+        if isinstance(at_upload, int) and not isinstance(at_upload, bool) and 0 <= at_upload < total:
+            total = at_upload
+        return total
+    except Exception:
+        return None
+
+
+class DBRefresh:
+    """Tonight's price and stock of the products picked from the database, and nothing else. refresh(p) ->
+    "ok" (the product is in ms_found / hm_found, in today's shapes: {url, name, rows} / {rec, detail}),
+    "dropped" (reason counted; the caller takes the category's next reserve product) or "cut" (M&S: the
+    run's MS_READ_UNTIL_S mark is reached or M&S refuses us; not attempted).
+    M&S: the product page (crawler.extract_product through product_details_reader.read_ms_product: identity
+    rule #342, one re-read of a page without its identifier), DB_MS_PAUSE_S apart; the fresh rows replace the
+    stored details and the status is worked out again (sold out -> no longer ready, 404 -> gone).
+    H&M: the saved listing hit of the article (sizes in stock, lowest price; hm_catalog.summarize_hit, as
+    hm_candidates does) with the stored product-page details; no H&M request. A product without a hit, or
+    whose hit carries no stock data, is dropped for tonight and its row left alone.
+    conn None (a dry run): nothing is written to the database."""
+
+    def __init__(self, remaining, hm_hits, conn=None, deadline=None, clock=time.monotonic, sleep=time.sleep,
+                 gap=random.uniform, now=datetime.now):
+        self.remaining, self.hm_hits, self.conn = remaining, hm_hits, conn
+        self.deadline, self.clock, self.sleep, self.gap, self.now = deadline, clock, sleep, gap, now
+        self.ms_found, self.hm_found = defaultdict(list), defaultdict(list)
+        self.offers = Counter()          # '<brand>/<label>' -> offers of the refreshed products
+        self.products = Counter()
+        self.dropped = Counter()
+        self.refreshed = 0
+        self.cut = []                    # M&S labels the time mark (or a block) cut short
+        self.ms_stop = None              # why no further M&S page is read
+        self.keys = {}                   # (brand, source as pick_and_build reports it) -> product_key
+        self.db_errors = 0
+        self._ms_pages = self._ms_fails = 0
+        self._budget = None
+        self._count = None
+
+    def _store(self, fn, *args, **kw):
+        """A database write; a failure is counted and logged once, never costs the product."""
+        if self.conn is None:
+            return
+        try:
+            fn(self.conn, *args, **kw)
+        except Exception as e:
+            self.db_errors += 1
+            if self.db_errors == 1:
+                log(f"  WARNING: product database not updated: {type(e).__name__}: {str(e)[:160]}")
+
+    def _row(self, p):
+        import product_db
+        conn = self.conn if self.conn is not None else product_db.open_readonly()
+        try:
+            return product_db.product_with_details(conn, p["brand"], p.get("key")) if conn is not None \
+                else (None, None)
+        finally:
+            if self.conn is None and conn is not None:
+                conn.close()
+
+    def _drop(self, reason, row=None):
+        self.dropped[reason] += 1
+        if row and reason in (DROP_SOLD_OUT, DROP_NO_SIZE, DROP_PRICE):
+            import product_db
+            text = {DROP_SOLD_OUT: "size: no size in stock", DROP_NO_SIZE: "size: no in-stock size mapped",
+                    DROP_PRICE: "price: outside the rules"}[reason]
+            self._store(lambda c: product_db.mark_not_ready(c, row["brand"], row["product_key"], text, self.now()))
+        return "dropped"
+
+    def _ok(self, p, found, product, offers, source):
+        key = f"{p['brand']}/{p['label']}"
+        found[p["label"]].append(product)
+        self.offers[key] += offers
+        self.products[key] += 1
+        self.refreshed += 1
+        self.keys[(p["brand"], source)] = p.get("key")
+        return "ok"
+
+    def refresh(self, p):
+        return self._ms(p) if p["brand"] == "M&S" else self._hm(p)
+
+    def _ms(self, p):
+        import crawler
+        import product_details_reader as pdr
+        label = p["label"]
+        if self.ms_stop is None and self.deadline is not None and self.clock() >= self.deadline:
+            self.ms_stop = "run_time_limit"
+        if self.ms_stop:
+            if label not in self.cut:
+                self.cut.append(label)
+            return "cut"
+        row, _details = self._row(p)
+        if not row or not row.get("url"):
+            return self._drop(DROP_NO_DETAILS)
+        if self._budget is None:
+            self._budget = {"refetches": pdr.MS_MAX_REFETCHES}
+            self._count = ms_offer_counter()
+        if self._ms_pages:
+            self.sleep(self.gap(*DB_MS_PAUSE_S))
+        self._ms_pages += 1
+        result, payload = pdr.read_ms_product(row, lambda url: crawler.extract_product(url), self.sleep,
+                                              self._budget)
+        if result == "blocked":
+            log(f"  ! M&S {row['url']}: {payload} - no more M&S product pages this run")
+            self.ms_stop = f"M&S answered {payload}"
+            self.cut.append(label)
+            return "cut"
+        if result != "ok":
+            gone = result == "gone"
+            self._store(pdr.store_fail, row, result, payload, self.now(), gone=gone)
+            self._ms_fails = self._ms_fails + 1 if result == "unreadable" else 0
+            if self._ms_fails >= DB_MS_FAILS_STOP:
+                log(f"  ! M&S: {self._ms_fails} unreadable product pages in a row - no more M&S pages this run")
+                self.ms_stop = f"{self._ms_fails} unreadable pages in a row"
+            if gone:
+                return self._drop(DROP_GONE)
+            if result == "other_product" or payload == pdr.NO_IDENTITY:
+                return self._drop(DROP_UNVERIFIABLE)
+            return self._drop(DROP_NOT_READABLE)
+        self._ms_fails = 0
+        self._store(pdr.store_ok, row, payload, self.now())
+        rows = pdr.rows_from_raw(payload.get("raw_json"))
+        if not rows:
+            return self._drop(DROP_NOT_READABLE)
+        n = self._count(rows)
+        if not n:
+            return self._drop(DROP_NO_SIZE if _in_stock_count(rows) else DROP_SOLD_OUT, row)
+        if not price_ok(rows[0].get("price"), self.remaining):
+            return self._drop(DROP_PRICE, row)
+        product = {"url": row["url"], "name": rows[0].get("name") or p.get("name") or "", "rows": rows}
+        return self._ok(p, self.ms_found, product, n, row["url"])
+
+    def _hm(self, p):
+        import hm_catalog as hc
+        import product_details_reader as pdr
+        article = str(p.get("article") or p.get("key") or "")
+        hit = self.hm_hits.get(article)
+        if not hit_has_stock_data(hit):
+            return self._drop(DROP_NO_LISTING)     # not judged sold out: the row is left as it is
+        men = str(p["label"]).startswith(MEN_PREFIX)
+        rec = hc.summarize_hit(hit, men=True) if men else hc.summarize_hit(hit)
+        row, details = self._row(p)
+        try:
+            detail = json.loads((details or {}).get("raw_json") or "null")
+        except ValueError:
+            detail = None
+        if not row or not isinstance(detail, dict) or not isinstance(detail.get("variation"), dict):
+            return self._drop(DROP_NO_DETAILS)
+        stock = {str(s.get("name") or "").strip().upper(): s.get("stock") for s in hit["sizes"]}
+        self._store(pdr.store_listing_stock, row, stock, rec.get("price_try"), self.now())
+        why = hc.skip_reason(rec, ())
+        if why == "no in-stock mappable size":
+            why = DROP_NO_SIZE if any(s["stock"] > 0 for s in rec["sizes"]) else DROP_SOLD_OUT
+        elif why == "no price":
+            why = DROP_NO_LISTING
+        if not why and not price_ok(rec.get("price_try"), self.remaining):
+            why = DROP_PRICE
+        if why:
+            return self._drop(why, row)
+        return self._ok(p, self.hm_found, {"rec": rec, "detail": detail}, len(hc.sellable_sizes(rec)), article)
+
+
+def db_prepare(report, started, today, rows, test_products=None, test_offers=None, day_started=True,
+               dry_run=False):
+    """The product-database path up to the build: the plan (targets_for_today over the database's ready
+    products: daily number, quota, rules), the pick (product_rules.db_plan over what is left of the day:
+    priorities, H&M limit, price limits, plus the reserve), the refresh of the picked products only
+    (DBRefresh: every category's picks first -- a dropped one is replaced by its category's next reserve
+    product -- then the reserve, so the M&S time mark cuts spares, not shares).
+    -> None when nothing is planned (report state set), else (remaining, want, open_brands, ms_found,
+    hm_found, keys {(brand, source): product_key}). Raises on any problem: run() then uses the site read.
+    report["db"] = {ready_before, ready_offers_before, picked, reserve_picked, refreshed, dropped_at_refresh
+    {reason: n}, replaced_from_reserve, ran_out [keys], ran_out_detail {key: {wanted, ready}}, short_offers};
+    wanted / ready are offers."""
+    import product_db
+    import product_rules as pr
+    pages = load_saved_hm_pages()
+    if not pages and any(r.get("brand") == "H&M" for r in rows):
+        # no saved listing page = no H&M stock for tonight: the day is planned from M&S alone
+        log("H&M: the product list's saved listing pages are not usable (list old or incomplete) -- tonight "
+            "is planned from M&S only")
+        rows = [r for r in rows if r.get("brand") != "H&M"]
+        report["hm_error"] = "H&M listing pages of the product list not usable - no H&M product tonight"
+    if not pr.rules_exist():
+        raise RuntimeError("no saved rules (new_product_rules.json)")
+    cands = pr.db_candidates(rows, pr.load_rules())
+    remaining, want, open_brands = targets_for_today(
+        today, test_products, test_offers, candidates=cands["candidates"],
+        **({} if day_started else {"day_started": False}))
+    rules = remaining["rules"]
+    plan = pr.db_plan(rows, rules, daily=remaining["total"])
+    if plan.get("error"):
+        raise RuntimeError(f"database plan failed: {plan['error']}")
+    # one source for the night's split: the database plan over what is left of the day
+    want = {tuple(k.split("/", 1)): n for k, n in (plan.get("allocation") or {}).items() if n > 0}
+    open_brands = set()
+    report["plan"] = {"total": remaining["plan_total"], "left": remaining["total"],
+                      "created_before": remaining["created_before"], "quota_left": remaining["quota_left"],
+                      "allocations": {f"{b}/{l}": n for (b, l), n in want.items()}, "open_brands": []}
+    report["plan"]["allocations_final"] = dict(report["plan"]["allocations"])
+    totals = plan.get("totals") or {}
+    db = report["db"] = {"ready_before": totals.get("ready_products", 0),
+                         "ready_offers_before": totals.get("ready_offers", 0), "picked": 0, "reserve_picked": 0,
+                         "refreshed": 0, "dropped_at_refresh": {}, "replaced_from_reserve": 0, "ran_out": [],
+                         "ran_out_detail": {}, "short_offers": 0}
+    if remaining["total"] <= 0:
+        log("Nothing planned / left for today -- done.")
+        report["state"] = "nothing_planned"
+        return None
+    picks = list(plan.get("products") or [])
+    key_of = lambda p: f"{p['brand']}/{p['label']}"   # noqa: E731
+    # reserve products of a category without a share are never built (pick_and_build): not refreshed
+    reserve = [p for p in plan.get("reserve_products") or [] if tuple(key_of(p).split("/", 1)) in want]
+    spare = defaultdict(list)
+    for p in reserve:
+        spare[key_of(p)].append(p)
+    db["picked"], db["reserve_picked"] = len(picks), len(reserve)
+    by_key = plan.get("by_key") or {}
+    detail = {k: {"wanted": s.get("wanted", 0), "ready": s.get("usable_offers", 0)}
+              for k, s in by_key.items() if s.get("short") and s.get("wanted", 0) > 0}
+    log(f"Product database: {db['ready_before']} ready product(s) ({db['ready_offers_before']} offer(s)); "
+        f"picked {len(picks)} product(s) for {plan.get('total', 0)} of {remaining['total']} offer(s), reserve "
+        f"{len(reserve)} product(s) ({plan.get('reserve_total', 0)} of {plan.get('reserve_target', 0)} offer(s))")
+    conn = None
+    if not dry_run:
+        try:
+            conn = product_db.connect()
+        except Exception as e:
+            log(f"  WARNING: product database not updated: {type(e).__name__}: {str(e)[:160]}")
+    ms_deadline = time.monotonic() + (started.timestamp() + MS_READ_UNTIL_S - time.time())
+    ref = DBRefresh(remaining, hm_hit_index(_HM_PAGES), conn=conn, deadline=ms_deadline)
+    exhausted = []
+    try:
+        for p in picks:
+            key = key_of(p)
+            got = ref.refresh(p)
+            while got == "dropped" and spare[key]:
+                got = ref.refresh(spare[key].pop(0))
+                if got == "ok":
+                    db["replaced_from_reserve"] += 1
+            if got == "dropped" and key not in exhausted:
+                exhausted.append(key)        # the category has no reserve product left to take its place
+        for p in reserve:
+            if p in spare[key_of(p)]:
+                spare[key_of(p)].remove(p)
+                ref.refresh(p)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    cut = {f"M&S/{label}" for label in ref.cut}
+    for key in exhausted:
+        wanted = want.get(tuple(key.split("/", 1)), 0)
+        if key not in cut and ref.offers[key] < wanted:
+            detail.setdefault(key, {"wanted": wanted, "ready": ref.offers[key]})
+    for key, d in detail.items():
+        if key not in cut:
+            d["ready"] = min(d["ready"], ref.offers[key])
+    db.update(refreshed=ref.refreshed, dropped_at_refresh=dict(ref.dropped), ran_out=sorted(detail),
+              ran_out_detail=detail, short_offers=max(0, remaining["total"] - sum(ref.offers.values())))
+    for brand, found, name in (("M&S", ref.ms_found, "ms_found"), ("H&M", ref.hm_found, "hm_found")):
+        for label in sorted({l for (b, l) in want if b == brand} | set(found)):
+            key = f"{brand}/{label}"
+            report[name][label] = {"products": ref.products[key], "offers_est": ref.offers[key]}
+            found.setdefault(label, [])
+    if ref.cut:
+        why = "run_time_limit" if ref.ms_stop == "run_time_limit" else "blocked"
+        log(f"  M&S: product reads stopped ({ref.ms_stop if why == 'blocked' else 'the ' + hm_limit_text(MS_READ_UNTIL_S) + ' mark'}); short: {ref.cut}")
+        report["ms_stopped"] = {"reason": why, "categories": list(ref.cut),
+                                "at": datetime.now().strftime("%H:%M:%S")}
+    dropped = sum(ref.dropped.values())
+    log(f"Product database: {db['ready_before']} ready product(s), picked {db['picked']}, refreshed "
+        f"{db['refreshed']}, dropped {dropped}"
+        + (" (" + ", ".join(f"{k} {v}" for k, v in sorted(ref.dropped.items())) + ")" if dropped else "")
+        + f", replaced from the reserve {db['replaced_from_reserve']}")
+    out_text = ran_out_text(report)
+    if out_text:
+        log(out_text)
+    return remaining, want, open_brands, dict(ref.ms_found), dict(ref.hm_found), dict(ref.keys)
+
+
+def db_mark_created(report, entries, created_ids, keys, mark=None):
+    """After the import: the products with a created offer are on Ozon in the database too (the next plan
+    must not pick them before the next list sync says so). entries: every (brand, label, items, source) sent;
+    created_ids: the offers Ozon imported and did not refuse. A failure is one WARNING line; never raises,
+    never changes the run's state."""
+    try:
+        import product_db
+        done = [(b, keys[(b, s)]) for b, _l, items, s in entries
+                if (b, s) in keys and any(it["offer_id"] in created_ids for it in items)]
+        if not done:
+            return 0
+        n, err = (mark or product_db.mark_on_ozon)(done)
+        if err:
+            log(f"WARNING: product database not updated: {err}")
+            return 0
+        log(f"Product database: {n} created product(s) marked on Ozon")
+        if isinstance(report.get("db"), dict):
+            report["db"]["marked_on_ozon"] = n
+        return n
+    except Exception as e:
+        log(f"WARNING: product database not updated: {type(e).__name__}: {str(e)[:160]}")
+        return 0
+
+
+# --- size chart photo on new items (task #441) ------------------------------------------------
+
+_CHART_CACHE = {}    # this run: "charts" (the manifest's), chart file -> its public URL (None = upload failed)
+
+
+def add_size_chart(items, stats=None, live=None, upload=None):
+    """The new offers of ONE product get their brand x gender x category size chart (size_guides.py) as their
+    LAST photo, in place; the main photo and the other photos stay. Gated like the size edit: a strict no-op
+    until ru_size_rules.NEW_PRODUCTS_LIVE (the owner's go; live=True forces it, for tests). The chart must be
+    usable under the size edit's own rules (size_chart_push.chart_file: built, on disk, built with today's
+    size rules); never on an offer whose size is an age in months / years (kids_size) or that already has 15
+    photos; the URL is the shared bucket copy (media_storage.upload_shared_photo, one upload per chart a run).
+    A missing chart or any error leaves the items as they are: a product is never dropped for its chart.
+    stats (a Counter): offers, products, no_chart, errors. Never raises. -> items."""
+    stats = stats if stats is not None else Counter()
+    try:
+        import ru_size_rules as rr
+        if not (rr.NEW_PRODUCTS_LIVE if live is None else live) or not items:
+            return items
+        import size_chart_push as scp
+        import size_guides as sg
+        first = items[0]
+        brand = daily_plan.brand_for_offer_id(first.get("offer_id") or "")
+        gender, label = rr._gender_of_item(first), sg.label_for_type(first.get("type_id"))
+        if brand not in ("M&S", "H&M") or not gender or not label or label in sg.NOT_CLOTHING:
+            stats["no_chart"] += 1
+            return items
+        if "charts" not in _CHART_CACHE:
+            _CHART_CACHE["charts"] = (sg.load_manifest() or {}).get("charts") or {}
+        path, why = scp.chart_file(_CHART_CACHE["charts"].get(sg.chart_key(brand, gender, label)), sg.OUT_DIR,
+                                   rr.RULES_DATE)
+        if why:
+            stats["no_chart"] += 1
+            return items
+        path = str(path)
+        if path not in _CHART_CACHE:
+            try:
+                if upload is None:
+                    import media_storage
+                    upload = lambda f: media_storage.upload_shared_photo(f, scp.GROUP)   # noqa: E731
+                _CHART_CACHE[path] = upload(path) or None
+            except Exception as e:
+                _CHART_CACHE[path] = None
+                log(f"  ! size chart {os.path.basename(path)} not uploaded ({type(e).__name__}: {str(e)[:120]}) "
+                    "- new items go without it")
+        url = _CHART_CACHE[path]
+        if not url:
+            stats["errors"] += 1
+            return items
+        added = 0
+        for it in items:
+            images = [u for u in it.get("images") or [] if u]
+            if scp.kids_size(it) or url in images or scp.photo_count(it) >= scp.MAX_IMAGES:
+                continue
+            it["images"] = images + [url]
+            added += 1
+        stats["offers"] += added
+        stats["products"] += 1 if added else 0
+    except Exception as e:
+        stats["errors"] += 1
+        log(f"  ! size chart not added ({type(e).__name__}: {str(e)[:120]})")
+    return items
+
+
 # --- 4-6. pick, translate, build -------------------------------------------------------------
 
 def ms_items_for(product, translations, dry_run, dup_checks):
@@ -1410,6 +1882,7 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
     later, overflow = [], []   # not built yet / built but too big for its category's share
     built_ids = set()
     built_variants = set()   # variant_aspects.variant_key of every item built in this run
+    chart_stats = Counter()  # add_size_chart: offers / products with a chart, products without one, errors
     translations = Translations(dry_run, client_box, report, deadline=deadline, clock=clock)
     # the build order, for the translations started ahead: the queues the loop below does not leave at once
     flat, flat_at = [], {}
@@ -1439,6 +1912,8 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
         # (ru_size_rules.NEW_PRODUCTS_LIVE); never raises, never drops an offer. Before the clash check below,
         # which compares the Russian sizes.
         ru_size_rules.apply_to_new_items(items, log=log)
+        # task #441: the size chart photo as the last image; the same switch (a no-op until the owner's go)
+        add_size_chart(items, chart_stats)
         if find_existing_offer_ids(it["offer_id"] for it in items):
             return None, "offer_id already exists on Ozon"
         ids = [it["offer_id"] for it in items]
@@ -1547,6 +2022,11 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
         report["ru_sizes"] = {k: ru_size_rules.NEW_ITEM_STATS[k]
                               for k in ("offers", "changed", "products_held", "errors")}
         log(ru_line)
+    if ru_size_rules.NEW_PRODUCTS_LIVE:   # task #441: the charts follow the same switch
+        report["charts_added"] = {k: chart_stats[k] for k in ("offers", "products", "no_chart", "errors")}
+        log(f"Size charts: added to {chart_stats['offers']} offer(s) of {chart_stats['products']} product(s); "
+            f"{chart_stats['no_chart']} without a chart"
+            + (f", {chart_stats['errors']} error(s)" if chart_stats["errors"] else ""))
     return chosen, spares
 
 
@@ -1686,62 +2166,88 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
         report["test_offers"] = test_offers
     if not dry_run:
         write_json(STATUS_FILE, report)
-    # step 0 (2026-12-14): the all-products pages -> new_products_listing.json, the plan's candidates
+    # Task #441: with a usable product database the night only picks ready products and refreshes their
+    # price and stock (db_prepare); anything else -- no database, stale, nothing ready, an error before the
+    # build -- is the site read below, exactly as before.
     _HM_PAGES.clear()
-    scan_listings(report, started, today, bool(test_products or test_offers))
-    remaining, want, open_brands = targets_for_today(today, test_products, test_offers,
-                                                     **({} if day_started else {"day_started": False}))
-    report["plan"] = {"total": remaining["plan_total"], "left": remaining["total"],
-                      "created_before": remaining["created_before"], "quota_left": remaining["quota_left"],
-                      "allocations": {f"{b}/{l}": n for (b, l), n in want.items()}, "open_brands": sorted(open_brands)}
-    if remaining["total"] <= 0:
-        log("Nothing planned / left for today -- done.")
-        report["state"] = "nothing_planned"
-        return report
-    hm_labels = labels_for("H&M", want, open_brands)
-    hm_found = {}
-    # Owner 2026-12-16: H&M first and slowly (SlowHM), until HM_READ_UNTIL_S after the run started (task #369's
-    # mark, now 4h20m); the M&S product pages are read after it, so they also cover what H&M did not deliver
-    # (ms_top_up) and their prices and stock are fresh at the upload.
-    hm_left = started.timestamp() + HM_READ_UNTIL_S - time.time()
-    if hm_labels and hm_left <= 0:
-        hm_skipped_for_time(report, hm_labels)
-    elif hm_labels and isinstance(report.get("hm_stopped"), dict):
-        # step 0's H&M read was stopped (blocked / out of time): no H&M product reads this run
-        log(f"H&M skipped: the all-products read stopped ({report['hm_stopped'].get('reason')})")
-    elif hm_labels:
-        hm = None
+    prepared, db_keys = None, {}
+    usable, why_not, db_rows = db_path_state()
+    if usable:
+        report["source"] = "product_db"
         try:
-            # Inside the try (2026-11-30: an ImportError here killed the M&S part of the day too).
-            import hm_site  # noqa: F401  (SlowHM needs it; an import error must not cost the M&S part)
-            hm_deadline = time.monotonic() + hm_left     # the same mark on hm_candidates' clock
-            log(f"H&M: categories {hm_labels}; reading slowly ({HM_GROUP_PAGES} product pages a group, one "
-                f"group every {HM_GROUP_EVERY_S // 60} min, until {hm_limit_text()} after the start)")
-            # the all-products pages of step 0 are not read again (SlowHM answers listing() from them)
-            hm = SlowHM(dict(_HM_PAGES), deadline=hm_deadline)
-            hm_found = hm_candidates(hm_labels, want, remaining, report, hm, deadline=hm_deadline)
-            report["hm_slow"] = {"groups": hm.groups, "product_pages": hm.pages_read}
-            log(f"H&M: {hm.pages_read} product page(s) read in {hm.groups} group(s)")
+            prepared = db_prepare(report, started, today, db_rows, test_products, test_offers, day_started,
+                                  dry_run)
+            if prepared is None:      # nothing planned / left for today
+                return report
+            remaining, want, open_brands, ms_found, hm_found, db_keys = prepared
         except Exception as e:
-            # H&M down must not cost the M&S part of the day (M&S makes up for it, ms_top_up).
-            log(f"! H&M unavailable, continuing with M&S only: {type(e).__name__}: {str(e)[:200]}")
-            report["hm_error"] = f"{type(e).__name__}: {str(e)[:300]}"
-            hm_found = {}
-        finally:
-            if hm is not None:
-                hm.close()
-                # task #422 (additive): did a hidden H&M Chrome take the foreground (after the last group closed)?
-                if getattr(hm, "window_groups", 0) and isinstance(report.get("hm_slow"), dict):
-                    report["hm_slow"]["chrome_foreground_taken"] = bool(hm.foreground_taken)
+            usable, prepared = False, None
+            why_not = f"{type(e).__name__}: {str(e)[:200]}"
+            for k in ("db", "plan", "ms_stopped", "ms_unmappable", "hm_error"):
+                report.pop(k, None)
+            report.update(state="running", ms_found={}, hm_found={})
+            _HM_PAGES.clear()
+    if not usable:
+        log(f"Product database not usable ({why_not}) - using the site read")
+        report["source"] = "listing"
+        report["db_fallback"] = why_not
+        # step 0 (2026-12-14): the all-products pages -> new_products_listing.json, the plan's candidates
+        _HM_PAGES.clear()
+        scan_listings(report, started, today, bool(test_products or test_offers))
+        remaining, want, open_brands = targets_for_today(today, test_products, test_offers,
+                                                         **({} if day_started else {"day_started": False}))
+        report["plan"] = {"total": remaining["plan_total"], "left": remaining["total"],
+                          "created_before": remaining["created_before"], "quota_left": remaining["quota_left"],
+                          "allocations": {f"{b}/{l}": n for (b, l), n in want.items()}, "open_brands": sorted(open_brands)}
+        if remaining["total"] <= 0:
+            log("Nothing planned / left for today -- done.")
+            report["state"] = "nothing_planned"
+            return report
+        hm_labels = labels_for("H&M", want, open_brands)
+        hm_found = {}
+        # Owner 2026-12-16: H&M first and slowly (SlowHM), until HM_READ_UNTIL_S after the run started (task #369's
+        # mark, now 4h20m); the M&S product pages are read after it, so they also cover what H&M did not deliver
+        # (ms_top_up) and their prices and stock are fresh at the upload.
+        hm_left = started.timestamp() + HM_READ_UNTIL_S - time.time()
+        if hm_labels and hm_left <= 0:
+            hm_skipped_for_time(report, hm_labels)
+        elif hm_labels and isinstance(report.get("hm_stopped"), dict):
+            # step 0's H&M read was stopped (blocked / out of time): no H&M product reads this run
+            log(f"H&M skipped: the all-products read stopped ({report['hm_stopped'].get('reason')})")
+        elif hm_labels:
+            hm = None
+            try:
+                # Inside the try (2026-11-30: an ImportError here killed the M&S part of the day too).
+                import hm_site  # noqa: F401  (SlowHM needs it; an import error must not cost the M&S part)
+                hm_deadline = time.monotonic() + hm_left     # the same mark on hm_candidates' clock
+                log(f"H&M: categories {hm_labels}; reading slowly ({HM_GROUP_PAGES} product pages a group, one "
+                    f"group every {HM_GROUP_EVERY_S // 60} min, until {hm_limit_text()} after the start)")
+                # the all-products pages of step 0 are not read again (SlowHM answers listing() from them)
+                hm = SlowHM(dict(_HM_PAGES), deadline=hm_deadline)
+                hm_found = hm_candidates(hm_labels, want, remaining, report, hm, deadline=hm_deadline)
+                report["hm_slow"] = {"groups": hm.groups, "product_pages": hm.pages_read}
+                log(f"H&M: {hm.pages_read} product page(s) read in {hm.groups} group(s)")
+            except Exception as e:
+                # H&M down must not cost the M&S part of the day (M&S makes up for it, ms_top_up).
+                log(f"! H&M unavailable, continuing with M&S only: {type(e).__name__}: {str(e)[:200]}")
+                report["hm_error"] = f"{type(e).__name__}: {str(e)[:300]}"
+                hm_found = {}
+            finally:
+                if hm is not None:
+                    hm.close()
+                    # task #422 (additive): did a hidden H&M Chrome take the foreground (after the last group closed)?
+                    if getattr(hm, "window_groups", 0) and isinstance(report.get("hm_slow"), dict):
+                        report["hm_slow"]["chrome_foreground_taken"] = bool(hm.foreground_taken)
 
-    try:
-        ms_top_up(want, remaining, report)
-    except Exception as e:   # the day then keeps its first split; the reserve still fills a little
-        log(f"! M&S top-up not computed: {type(e).__name__}: {str(e)[:200]}")
-    report["plan"]["allocations_final"] = {f"{b}/{l}": n for (b, l), n in want.items()}
-    ms_labels = labels_for("M&S", want, open_brands)
-    ms_deadline = time.monotonic() + (started.timestamp() + MS_READ_UNTIL_S - time.time())
-    ms_found = ms_candidates(ms_labels, want, remaining, report, ms_deadline)
+        try:
+            ms_top_up(want, remaining, report)
+        except Exception as e:   # the day then keeps its first split; the reserve still fills a little
+            log(f"! M&S top-up not computed: {type(e).__name__}: {str(e)[:200]}")
+        report["plan"]["allocations_final"] = {f"{b}/{l}": n for (b, l), n in want.items()}
+        ms_labels = labels_for("M&S", want, open_brands)
+        ms_deadline = time.monotonic() + (started.timestamp() + MS_READ_UNTIL_S - time.time())
+        ms_found = ms_candidates(ms_labels, want, remaining, report, ms_deadline)
+
 
     log("Picking whole products and building Ozon items...")
     remaining["build_deadline"] = time.monotonic() + (started.timestamp() + BUILD_UNTIL_S - time.time())
@@ -1797,13 +2303,17 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
                 report["state"] = "nothing_found"
                 return report
 
+    sent, imported_ids = [], set()
+
     def send(entries):
         its = [it for (_b, _l, x, _s) in entries for it in x]
+        sent.extend(entries)
         urls = {s for b, _l, _i, s in entries if b == "M&S"}
         save_ms_rows([p for lst in ms_found.values() for p in lst if p["url"] in urls])
         log_new_items(its, today)
         log(f"Uploading {len(its)} new offer(s)...")
         st, er = wait_for_import(upload(its))
+        imported_ids.update(o for o, v in st.items() if v == "imported")
         return its, st, er
 
     items, status, errors = send(chosen)
@@ -1911,6 +2421,9 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
         if retried:
             report["images_resent"] = retried
             log(f"  photos sent again for {len(retried)} card(s) Ozon could not download them for")
+    if db_keys:
+        # task #441: the created products are on Ozon in the database too (never in a dry run: not reached)
+        db_mark_created(report, sent, imported_ids - set(report.get("rejected") or {}), db_keys)
     bad_any = bad or report.get("rejected") or report.get("stock_not_pushed")
     report["state"] = "completed" if not bad_any else "completed_with_errors"
     return report
@@ -2014,7 +2527,11 @@ def rejected_after_import(offer_ids):
 PRELOAD = ("margin_pricing", "ozon_client", "upload_to_ozon", "catalog_status", "warehouse_routing",
            "ozon_translations", "refresh_hm_stock", "hm_site", "hm_chrome_lock", "auto_translate",
            "content_text", "content_facts", "variant_aspects", "ms_listing", "product_rules", "hm_catalog",
-           "hm_inventory", "site_categories", "site_products", "ru_size_rules", "size_guides")
+           "hm_inventory", "site_categories", "site_products", "ru_size_rules", "size_guides",
+           # task #441 (the product-database path): the database, the details reader's read / store helpers
+           # and its mapper, the crawler, the size chart rules and the photo host
+           "product_db", "product_details_reader", "product_mapping", "crawler", "size_chart_push",
+           "media_storage")
 
 
 def preload_modules(names=PRELOAD):
@@ -2133,6 +2650,35 @@ def listing_text(report):
         return ""
 
 
+def created_text(report):
+    """The Telegram message's created line: "created N of T offer(s): {...}", T = the day's number
+    (day_number); a report without a plan (a failed run) keeps "created N offer(s): ...". Never raises."""
+    try:
+        made = report.get("created") or {}
+        created = sum(v for v in made.values() if isinstance(v, int) and not isinstance(v, bool))
+        total = day_number(report)
+        of = f" of {total:,}" if total is not None else ""
+        return f"created {created:,}{of} offer(s): {made or '-'}"
+    except Exception:
+        return "created ? offer(s)"
+
+
+def db_text(report):
+    """Telegram lines of a product-database run: what was picked and replaced, and the categories that ran out
+    of ready products; "" for a site-read run. Never raises."""
+    try:
+        db = report.get("db")
+        if report.get("source") != "product_db" or not isinstance(db, dict):
+            return ""
+        dropped = sum(v for v in (db.get("dropped_at_refresh") or {}).values() if isinstance(v, int))
+        out = (f"\nfrom the product database: picked {db.get('picked', 0):,} product(s), {dropped:,} dropped at "
+               f"the price / stock check, {db.get('replaced_from_reserve', 0):,} replaced from the reserve")
+        ran = ran_out_text(report)
+        return out + (f"\n{ran}" if ran else "")
+    except Exception:
+        return ""
+
+
 # report["hm_stopped"]["reason"] -> the Done line's words (task #370); #369's run-time limit and #367's
 # 60 min limit are both "time limit" there (the log and Telegram name which one).
 HM_STOP_REASONS = {"blocked": "blocked: H&M answered 403", "time_limit": "time limit",
@@ -2224,10 +2770,10 @@ def main(argv=None):
             f.write(json.dumps({k: v for k, v in report.items() if k not in ("traceback", "selected_products")},
                                ensure_ascii=False, default=str) + "\n")
         if report.get("state") not in ("nothing_planned",):
-            created = sum(report.get("created", {}).values())
             text = (("TEST " if (a.test or a.test_offers) else "") + f"Ozon new products {report['date']}: {report.get('state')}\n"
-                    f"created {created} offer(s): {report.get('created') or '-'}\n"
-                    f"not imported: {len(report.get('failed') or {})}")
+                    + created_text(report) +
+                    f"\nnot imported: {len(report.get('failed') or {})}")
+            text += db_text(report)
             if report.get("hm_error"):
                 text += f"\nH&M skipped: {report['hm_error'][:200]}"
             text += listing_text(report)

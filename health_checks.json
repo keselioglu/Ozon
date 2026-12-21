@@ -96,7 +96,7 @@
   {
    "id": "new-products-day-filled",
    "name": "New products run created the day's number, H&M not blocked",
-   "why": "2026-12-16: the run created 1,323 of the 1,800 offers the owner set because H&M blocked it after 100 pages and nothing made up for it. Now H&M is read slowly, capped at the owner's H&M max per day, and M&S makes up the rest; this fails when a night ends under 85% of its number or H&M blocks the slow read.",
+   "why": "2026-12-16: the run created 1,323 of the 1,800 offers the owner set because H&M blocked it after 100 pages and nothing made up for it. Now H&M is read slowly, capped at the owner's H&M max per day, and M&S makes up the rest; this fails when a night ends under 85% of its number or H&M blocks the slow read. Since task #441 the job picks ready products from the product database: a night under 85% whose whole gap is explained by the categories that ran out of ready products is a note naming them (the same names the owner sees in Telegram and on the Daily tasks card); a night under 85% that those categories do not fully explain still fails.",
    "run": "python health_new_products_fill_check.py",
    "timeout_s": 60
   },

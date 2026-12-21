@@ -213,6 +213,23 @@ def chart_url(path, base_url):
     return media_storage.public_url(media_storage.shared_key(path, GROUP), base_url)
 
 
+NO_CHART = "no chart for its category"
+
+
+def chart_file(entry, chart_dir, rules_date=None):
+    """A manifest chart entry -> (its JPEG's path, None) when a listing may get it, else (None, why not): no
+    entry / no file, or (rules_date given) a chart of a category with a body-size rule that was built with
+    other size rules. Shared by the size edit's plan and the new products job (task #441)."""
+    path = Path(chart_dir) / (entry or {}).get("file", "")
+    if not entry or not path.is_file():
+        return None, NO_CHART
+    if rules_date is not None and entry.get("ru_rules") != rules_date:
+        import ru_size_rules as rr
+        if rr.measure_for(entry.get("gender"), entry.get("category")):
+            return None, SKIP_OLD_RULES
+    return path, None
+
+
 def plan(records, charts, chart_dir, base_url, done=frozenset(), last=None, rules_date=None):
     """records + manifest charts -> (rows, skips). rows: [{offer_id, chart, file, record, drop_image}] of offers
     that can get their chart; skips: Counter of reasons. `done` = pushed_before(); `last` = last_chart_pushes()
@@ -227,16 +244,10 @@ def plan(records, charts, chart_dir, base_url, done=frozenset(), last=None, rule
         key = chart_for(r)
         if not key:
             continue
-        entry = charts.get(key)
-        path = Path(chart_dir) / (entry or {}).get("file", "")
-        if not entry or not path.is_file():
-            skips["no chart for its category"] += 1
+        path, why = chart_file(charts.get(key), chart_dir, rules_date)
+        if why:
+            skips[why] += 1
             continue
-        if rules_date is not None and entry.get("ru_rules") != rules_date:
-            import ru_size_rules as rr
-            if rr.measure_for(entry.get("gender"), entry.get("category")):
-                skips[SKIP_OLD_RULES] += 1
-                continue
         if kids_size(r):
             skips[SKIP_KIDS] += 1
             continue

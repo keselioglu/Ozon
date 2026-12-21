@@ -367,7 +367,50 @@ def store_fail(conn, row, result, error, now, count=True, gone=False):
         raise
 
 
+def store_listing_stock(conn, row, stock_by_name, price, now):
+    """Task #441 (the new products job, an H&M product it picked): the stock H&M's listing page shows now
+    ({SIZE NAME upper case: 0 | 1 | 2}) and its lowest price go into the stored details, and the map status /
+    status are worked out again (a product sold out now is no longer ready). read_at and the other details stay:
+    no product page was read. -> the new status, or None when the product has no stored details. One commit."""
+    now_s = _iso(now)
+    cur = conn.execute("SELECT * FROM product_details WHERE brand = ? AND product_key = ?",
+                       (row["brand"], row["product_key"]))
+    found = cur.fetchone()
+    if found is None:
+        return None
+    rec = {d[0]: v for d, v in zip(cur.description, found)}
+    try:
+        sizes = json.loads(rec.get("sizes_json") or "[]")
+    except ValueError:
+        sizes = []
+    for s in sizes if isinstance(sizes, list) else []:
+        if isinstance(s, dict):
+            s["stock"] = stock_by_name.get(str(s.get("label") or "").strip().upper(), 0)
+    rec["sizes_json"], rec["stock_source"] = _j(sizes), "listing"
+    price, stored = _float(price), _float(rec.get("price"))
+    if price:
+        if stored and price < stored:
+            rec["sale_price"] = price
+        else:
+            rec["price"], rec["sale_price"] = price, None
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("UPDATE product_details SET sizes_json = ?, stock_source = ?, price = ?, sale_price = ? "
+                     "WHERE brand = ? AND product_key = ?",
+                     (rec["sizes_json"], rec["stock_source"], rec["price"], rec["sale_price"], row["brand"],
+                      row["product_key"]))
+        status = _set_status(conn, row, now, **mapping_of(row, rec, now_s))
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return status
+
+
 # --- M&S --------------------------------------------------------------------------------------------------
+
+NO_IDENTITY = "the page has no article code / SKU to check it against the product"
+
 
 def _default_fetch_ms(url):
     import crawler
@@ -454,7 +497,7 @@ def read_ms_product(row, fetch, sleep, budget):
             rows = again
             ident, page = ms_identity(row, rows)
     if ident == "missing":
-        return "unreadable", "the page has no article code / SKU to check it against the product"
+        return "unreadable", NO_IDENTITY
     if ident == "other":
         return "other_product", f"the page is product {page}, not {row.get('code')}"
     try:

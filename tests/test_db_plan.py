@@ -424,9 +424,12 @@ def test_tab_source_keeps_one_treeview_the_short_tag_and_the_save_path():
         encoding="utf-8")
 
 
-def test_run_new_products_does_not_use_the_database_plan_yet():
+def test_run_new_products_uses_the_same_database_plan_and_freshness_rule():
+    """Task #441 (phase 6): the job plans from the database with the tab's own functions: product_db.load_plan
+    (= usable_for_plan + the rows) and product_rules.db_plan; it has no freshness rule of its own."""
     src = (ROOT / "run_new_products.py").read_text(encoding="utf-8")
-    assert "db_plan" not in src and "usable_for_plan" not in src
+    assert "product_db.load_plan(" in src and "pr.db_plan(" in src
+    assert "PLAN_MAX_AGE_HOURS" not in src
 
 
 # --- the health check -----------------------------------------------------------------------------------------

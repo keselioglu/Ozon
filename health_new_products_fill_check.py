@@ -17,6 +17,13 @@ M&S call, no writes):
                                                  ("H&M delivered C of its S, M&S top-up added T" / ", nothing
                                                  made up for it", task #413), then building stopped, over the
                                                  quota, the drops at build
+  a product-database night (task #441: the line has source "product_db") under 85% whose WHOLE gap is
+  explained by the categories that ran out of ready products (db.ran_out_detail: wanted - ready offers,
+  summed, >= the day's number - created)        -> a NOTE naming them, not a problem (the database had no
+                                                 more ready products: the details reader / the mapping are
+                                                 the work, and the app and Telegram name the same
+                                                 categories); any other shortfall stays a PROBLEM, with
+                                                 "ran out: ..." among its reasons
   hm_blocked set (H&M answered 403 in 3 groups in a row, or the H&M Chrome would not start)
                                                -> PROBLEM: the slow read is still too fast, or H&M is down
                                                  (a run from before the slow read, without hm_slow: "H&M blocked
@@ -74,6 +81,38 @@ def hm_planned(plan):
     return sum(_int(n) for key, n in allocations.items() if str(key).split("/", 1)[0] == "H&M")
 
 
+def _hm_blocked_problems(rec, slow):
+    problems = []
+    if rec.get("hm_blocked") and isinstance(rec.get("hm_slow"), dict):
+        problems.append(f"PROBLEM: H&M stopped the slow read: {str(rec['hm_blocked'])[:200]} "
+                        f"({_int(slow.get('product_pages'))} product page(s) read before)")
+    elif rec.get("hm_blocked"):
+        # a run from before the slow read (no hm_slow): its own count of H&M product pages, not "0 read"
+        reads = rec.get("hm_reads") if isinstance(rec.get("hm_reads"), dict) else {}
+        problems.append(f"PROBLEM: H&M blocked the read: {str(rec['hm_blocked'])[:200]} "
+                        f"({_int(reads.get('product_reads'))} product page(s) requested, run from before the "
+                        f"slow read)")
+    return problems
+
+
+def ran_out(rec):
+    """A product-database line's categories that ran out of ready products -> ([text per category], the
+    offers they explain: sum of wanted - ready). ([], 0) for any other line. Never raises."""
+    try:
+        db = rec.get("db")
+        if rec.get("source") != "product_db" or not isinstance(db, dict):
+            return [], 0
+        detail = db.get("ran_out_detail") if isinstance(db.get("ran_out_detail"), dict) else {}
+        texts, gap = [], 0
+        for key in db.get("ran_out") or []:
+            d = detail.get(key) if isinstance(detail.get(key), dict) else {}
+            texts.append(f"{key} (wanted {_int(d.get('wanted')):,}, ready {_int(d.get('ready')):,})")
+            gap += max(0, _int(d.get("wanted")) - _int(d.get("ready")))
+        return texts, gap
+    except Exception:
+        return [], 0
+
+
 def check(rec, day, min_share=MIN_SHARE):
     """-> (lines, problems) for one history line (None = no run recorded). Pure; never raises."""
     if not isinstance(rec, dict):
@@ -102,9 +141,21 @@ def check(rec, day, min_share=MIN_SHARE):
     if rs:   # owner 2026-12-18: the reserve is 100% of the day (2,000 + 2,000 spare)
         line += (f"; reserve built {_int(rs.get('built')):,} of {_int(rs.get('planned')):,}, used "
                  f"{_int(rs.get('used_for_shortfall')):,} for short categories")
+    if rec.get("source") == "product_db" and isinstance(rec.get("db"), dict):   # task #441
+        db = rec["db"]
+        dropped = db.get("dropped_at_refresh") if isinstance(db.get("dropped_at_refresh"), dict) else {}
+        line += (f"; from the product database (picked {_int(db.get('picked')):,}, dropped "
+                 f"{sum(_int(n) for n in dropped.values()):,} at refresh)")
     problems = []
+    out_texts, out_gap = ran_out(rec)
+    if total and created < min_share * total and out_texts and out_gap >= total - created:
+        # the whole gap is ready products the database did not have: named, not a failure of the run
+        return [line, f"NOTE: created {created:,} of {total:,} - ready products ran out in: "
+                      + ", ".join(out_texts)], _hm_blocked_problems(rec, slow)
     if total and created < min_share * total:
         why = []
+        if out_texts:
+            why.append("ran out: " + ", ".join(out_texts))
         hm_share = hm_planned(plan)
         if hm_share > 0 and by.get("H&M", 0) < hm_share:
             made_up = (f", M&S top-up added {sum(_int(n) for n in (top.get('added') or {}).values()):,}"
@@ -126,15 +177,7 @@ def check(rec, day, min_share=MIN_SHARE):
             why.append("dropped at build: " + ", ".join(f"{k} {v}" for k, v in top3))
         problems.append(f"PROBLEM: the run created {created:,} of the day's {total:,} offers, under "
                         f"{min_share:.0%}" + (f" ({'; '.join(why)})" if why else ""))
-    if rec.get("hm_blocked") and isinstance(rec.get("hm_slow"), dict):
-        problems.append(f"PROBLEM: H&M stopped the slow read: {str(rec['hm_blocked'])[:200]} "
-                        f"({_int(slow.get('product_pages'))} product page(s) read before)")
-    elif rec.get("hm_blocked"):
-        # a run from before the slow read (no hm_slow): its own count of H&M product pages, not "0 read"
-        reads = rec.get("hm_reads") if isinstance(rec.get("hm_reads"), dict) else {}
-        problems.append(f"PROBLEM: H&M blocked the read: {str(rec['hm_blocked'])[:200]} "
-                        f"({_int(reads.get('product_reads'))} product page(s) requested, run from before the "
-                        f"slow read)")
+    problems += _hm_blocked_problems(rec, slow)
     return [line], problems
 
 

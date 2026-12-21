@@ -934,6 +934,13 @@ def new_products_metrics(panel):
     last = _as_dict(p.get("last"))
     created = sum(v for v in _as_dict(last.get("created")).values() if isinstance(v, int))
     last_plan = _as_dict(last.get("plan")).get("total")
+    # task #441: "created N / the day's number" = what the plan left to create, or Ozon's quota at the upload
+    # when lower (the new-products-day-filled check's rule); an older line without plan.left keeps plan.total
+    lp = _as_dict(last.get("plan"))
+    if _is_count(lp.get("left")):
+        last_plan = lp["left"]
+        if _is_count(lp.get("quota_left_at_upload")) and lp["quota_left_at_upload"] < last_plan:
+            last_plan = lp["quota_left_at_upload"]
     rs = _as_dict(last.get("reserve"))
     metrics = [
         (f"Next run plan ({nd})", f"{total} offers" if total else "0 -- nothing planned",
@@ -958,7 +965,25 @@ def new_products_metrics(panel):
                                            if not total else None)
     if last.get("error"):
         return metrics, f"last run error: {_text(last['error'])[:200]}", "critical"
+    ran = new_products_ran_out_text(last)
+    if ran:   # task #441: the categories whose ready products did not cover their share, before the plan split
+        return metrics, f"{_text(last.get('date')) or 'last run'}: {ran}" + (f" · {note}" if note else ""), "warning"
     return metrics, note, ("muted" if split else "warning")
+
+
+def new_products_ran_out_text(last):
+    """'ran out: M&S/Pajama (wanted 120, ready 64), ...' from a product-database run's history line
+    (db.ran_out / db.ran_out_detail, task #441), or "" (a site-read line, an older line, garbage). Pure."""
+    try:
+        db = _as_dict(_as_dict(last).get("db"))
+        detail = _as_dict(db.get("ran_out_detail"))
+        parts = []
+        for key in db.get("ran_out") if isinstance(db.get("ran_out"), list) else []:
+            d = _as_dict(detail.get(key))
+            parts.append(f"{_text(key)} (wanted {d.get('wanted', '?')}, ready {d.get('ready', '?')})")
+        return "ran out: " + ", ".join(parts) if parts else ""
+    except Exception:
+        return ""
 
 
 # 'Fix product errors' card (task #241): label -> task_status 'fix_errors' field, fixed order.

@@ -11,6 +11,9 @@ REM      complete the 2,000 (short categories, offers Ozon did not import), neve
 REM      Russian sizes (owner 2026-12-19): once ru_size_rules.NEW_PRODUCTS_LIVE is True every new offer gets the
 REM      Russian size of the approved size rules (ru_size_rules.json: by body measurement on Ozon's own size
 REM      chart, per brand and category); until then the old table (XS 42, S 44, M 46 ..., UK + 34, EUR + 6).
+REM Product database (task #441, epic #435): when product_db.sqlite is usable (synced < 30 h ago, ready products), step 2+3 are
+REM   replaced: ready products are picked by the saved priorities, only the picked products' price and stock are
+REM   refreshed (M&S product page, H&M saved listing hits), then build and upload as above. Not usable -> steps 2-3 as before.
 REM Numbers and priorities: new_product_rules.json (Ozon Sales app, New Product Adding). Plan 0 -> does nothing.
 REM Writes new_products_daily_YYYY-MM-DD.log, new_products_status.json, new_products_history.jsonl.
 cd /d "%~dp0"

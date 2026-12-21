@@ -987,6 +987,83 @@ def count_text(shown, total):
 
 # --- the plan's feed (task #440, epic #435 phase 5): read-only, never raise -------------------------------------
 
+# --- the new products job (task #441, epic #435 phase 6) ---------------------------------------------------
+
+def _as_dict(cur, rec):
+    return None if rec is None else {d[0]: v for d, v in zip(cur.description, rec)}
+
+
+def product_with_details(conn, brand, key):
+    """(products row, product_details row) of one product as plain dicts, each None when there is none. conn:
+    any open connection (connect() or open_readonly()). Never raises."""
+    try:
+        cur = conn.execute("SELECT * FROM products WHERE brand = ? AND product_key = ?", (brand, key))
+        row = _as_dict(cur, cur.fetchone())
+        cur = conn.execute("SELECT * FROM product_details WHERE brand = ? AND product_key = ?", (brand, key))
+        return row, _as_dict(cur, cur.fetchone())
+    except Exception:
+        return None, None
+
+
+def mark_not_ready(conn, brand, key, reason, now=None):
+    """The new products job found a ready product sold out / without a mappable size / outside the price rules
+    at refresh time: if its status is still 'ready' (the map columns are only worked out again when Ozon's
+    dictionaries are cached) it becomes needs_mapping with the reason, so no later night picks it. The next
+    detail read or remap works the real status out. -> True when a row changed. Never raises."""
+    try:
+        now_s = _iso(parse_time(now) or datetime.now())
+        cur = conn.execute("UPDATE products SET status = 'needs_mapping', status_reason = ?, updated_at = ? "
+                           "WHERE brand = ? AND product_key = ? AND status = 'ready'",
+                           (str(reason)[:200], now_s, brand, key))
+        conn.commit()
+        return cur.rowcount > 0
+    except Exception:
+        return False
+
+
+def mark_on_ozon(keys, now=None, path=None):
+    """The new products job, after Ozon imported its offers: each (brand, product_key) gets on_ozon 1 and its
+    status worked out again (on_ozon), in one transaction, so the next night's plan does not pick it before the
+    next list sync says the same. -> (rows changed, error text or None). Never raises; a missing database is
+    not created."""
+    conn = None
+    try:
+        keys = [(str(b), str(k)) for b, k in keys or () if b and k]
+        if not keys:
+            return 0, None
+        path = path or db_path()
+        if not os.path.isfile(path):
+            return 0, f"{os.path.basename(str(path))} missing"
+        conn = connect(path)
+        now_s = _iso(parse_time(now) or datetime.now())
+        changed = 0
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for brand, key in keys:
+                cur = conn.execute("SELECT * FROM products WHERE brand = ? AND product_key = ?", (brand, key))
+                row = _as_dict(cur, cur.fetchone())
+                if row is None or row.get("on_ozon"):
+                    continue
+                row["on_ozon"] = 1
+                status, reason = compute_status(row, now_s)
+                conn.execute("UPDATE products SET on_ozon = 1, status = ?, status_reason = ?, updated_at = ? "
+                             "WHERE brand = ? AND product_key = ?", (status, reason, now_s, brand, key))
+                changed += 1
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        return changed, None
+    except Exception as e:
+        return 0, f"{type(e).__name__}: {e}"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 PLAN_MAX_AGE_HOURS = 30        # the ONE freshness rule of a plan made from the database (usable_for_plan)
 PLAN_STATUSES = ("ready", "needs_details", "needs_mapping")   # supported, not on Ozon, not gone
 
