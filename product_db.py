@@ -683,18 +683,20 @@ UNREADABLE_DB_TEXT = f"{DB_FILE} is unreadable"
 DASH = "—"
 MAP_OK = "ok"                  # the category / colour map status compute_status accepts as mapped
 SIZE_MAPPED = SIZE_READY       # sizes: "partial" counts too (task #439: the product is added with the sizes that map)
+ON_OZON_MAP = "on Ozon"         # map columns of a product already on Ozon (never mapped here; not a dash)
 MAP_EMPTY = "empty"            # the map-status filter's choice for "not processed yet"
 ALL = "All"
 STATUS_LABELS = {"on_ozon": "On Ozon", "ready": "Ready", "needs_details": "Needs details",
                  "needs_mapping": "Needs mapping", "not_supported": "Not supported", "gone": "Gone"}
 # the progress card's bars, in display order: (key, title)
-PROGRESS_BARS = (("codes_found", "Codes found"), ("details_read", "Details read"),
+PROGRESS_BARS = (("codes_found", "Unique products"), ("details_read", "Details read"),
                  ("category_mapped", "Category mapped"), ("sizes_mapped", "Sizes mapped"),
                  ("ready_to_push", "Ready to push"), ("on_ozon", "On Ozon"))
-PROGRESS_NOTE = ("% of: codes found and on Ozon = the brand's products on the site (gone left out); details read, "
-                 "category mapped and sizes mapped = the products the job can add, with those already on Ozon "
-                 "counted as done (sizes: at least one in-stock size maps); ready to push = the products the job "
-                 "can add that are not on Ozon yet.")
+PROGRESS_NOTE = ("% of: unique products, category mapped and on Ozon = the brand's products on the site (gone left "
+                 "out; category mapped counts the not-supported categories as not mapped); details read and sizes "
+                 "mapped = the products in supported categories, with those already on Ozon counted as done "
+                 "(sizes: at least one in-stock size maps); ready to push = the products the job can add that "
+                 "are not on Ozon yet.")
 DB_SORTS = (("Code", "code"), ("Name", "name"), ("Status", "status"), ("Price", "price"),
             ("Last details read", "details"))
 _VIEW_COLS = ("brand", "product_key", "code", "url", "name", "department", "category", "price_try", "gone_at",
@@ -744,13 +746,15 @@ def _view_row(rec):
     price = _float(price)
     read = parse_time(read_at)
     cat_map, size_map = _text(cat_map), _text(size_map)
+    # a product on Ozon is never mapped here (it was added by the old path): say so instead of a dash (owner 12-21)
+    shown = (lambda v: v or ON_OZON_MAP) if status == "on_ozon" else (lambda v: v or DASH)
     code = _text(code) or _text(key) or ""
     name = _text(name) or ""
     return {"key": f"{brand}:{key}", "brand": brand, "code": code, "name": name or DASH,
             "category": _text(category) or DASH, "department": _text(department) or "",
             "status": STATUS_LABELS.get(status, str(status) if status else DASH), "status_key": status,
-            "category_map": cat_map or DASH, "size_map": size_map or DASH,
-            "colour_map": colour_map or DASH,
+            "category_map": shown(cat_map), "size_map": shown(size_map),
+            "colour_map": shown(colour_map),
             "category_map_key": cat_map, "size_map_key": size_map, "colour_map_key": colour_map,
             "price": f"₺{price:,.2f}" if price is not None else DASH, "price_value": price,
             "details_read": f"{read:%Y-%m-%d %H:%M}" if read else (_text(read_at) or DASH),
@@ -815,7 +819,7 @@ def _progress_entry(by_status, cat_ok, size_ok, codes):
     supported = g("on_ozon") + to_add
     return {"codes_found": _bar(site, site),
             "details_read": _bar(g("on_ozon") + g("ready") + g("needs_mapping"), supported),
-            "category_mapped": _bar(g("on_ozon") + cat_ok, supported),
+            "category_mapped": _bar(g("on_ozon") + cat_ok, site),   # owner 12-21: not-supported = not mapped
             "sizes_mapped": _bar(g("on_ozon") + size_ok, supported),
             "ready_to_push": _bar(g("ready"), to_add),
             "on_ozon": _bar(g("on_ozon"), site),
@@ -832,13 +836,14 @@ def progress_summary(db):
     or needs_mapping; not_supported left out):
       codes_found      n = of = site
       details_read     n = on Ozon + details read and fresh (status ready or needs_mapping); of = supported
-      category_mapped  n = on Ozon + not on Ozon with category_map_status "ok";              of = supported
+      category_mapped  n = on Ozon + not on Ozon with category_map_status "ok";              of = site
+                       (owner 2026-12-21: a not-supported category is not mapped, so it counts against the bar)
       sizes_mapped     n = on Ozon + not on Ozon with size_map_status "ok" or "partial"      of = supported
                        (task #439: at least one in-stock size maps, so the product can be added)
       ready_to_push    n = status ready;  of = supported and not on Ozon (ready + needs_details + needs_mapping)
       on_ozon          n = status on_ozon; of = site
     A product already on Ozon counts as done for details and mapping, so a finished database reads 100% on
-    details, category, sizes and ready. Total = both brands summed, then the percentages. Never raises."""
+    details, sizes and ready, and 100% on category once no category is left unsupported. Total = both brands summed, then the percentages. Never raises."""
     data = {b: {"by": {}, "cat": 0, "size": 0, "codes": set()} for b in BRANDS}
     try:
         for r in _view_rows(db):
