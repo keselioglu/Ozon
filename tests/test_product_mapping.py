@@ -710,7 +710,7 @@ def test_category_status_is_set_at_the_sync_without_details_or_dictionaries(monk
     groups = {(r["brand"], r["group"]): r["products"] for r in pm.mapping_worklist()}
     assert groups == {("M&S", "category to confirm"): 1, ("M&S", "Kids: not added by the job"): 1}
     bar = pdb.progress_summary(pdb.load_view())["brands"]["M&S"]["category_mapped"]
-    assert (bar["n"], bar["of"]) == (2, 3)                       # on Ozon 1 + category ok 1, of 3 supported
+    assert (bar["n"], bar["of"]) == (2, 4)                       # on Ozon 1 + category ok 1, of 4 on the site
     # a second sync changes no row; the CLI prints one note line for the missing dictionaries
     stamps = {k: r["updated_at"] for k, r in rows.items()}
     again, err = pdb.sync_from_site_products(doc, now="2026-12-20T09:00:00")

@@ -96,13 +96,14 @@ def test_progress_summary_numbers_and_denominators():
     s = pdb.progress_summary(pdb.load_view(make_db(small_rows())))
     assert [k for k, _t in pdb.PROGRESS_BARS] == ["codes_found", "details_read", "category_mapped",
                                                   "sizes_mapped", "ready_to_push", "on_ozon"]
-    # M&S: site 7 (gone left out), supported 6 (not_supported left out), to add 4
-    assert bars(s["brands"]["M&S"]) == {"codes_found": (7, 7), "details_read": (4, 6), "category_mapped": (4, 6),
+    # M&S: site 7 (gone left out), supported 6 (not_supported left out), to add 4; category mapped is of the
+    # whole site (owner 2026-12-21: a not-supported category is not mapped)
+    assert bars(s["brands"]["M&S"]) == {"codes_found": (7, 7), "details_read": (4, 6), "category_mapped": (4, 7),
                                        "sizes_mapped": (3, 6), "ready_to_push": (1, 4), "on_ozon": (2, 7)}
     assert s["brands"]["M&S"]["gone"] == 1 and s["brands"]["M&S"]["codes"] == 6   # 7 pages, 6 T-codes
     assert bars(s["brands"]["H&M"]) == {"codes_found": (2, 2), "details_read": (1, 2), "category_mapped": (1, 2),
                                        "sizes_mapped": (1, 2), "ready_to_push": (0, 1), "on_ozon": (1, 2)}
-    assert bars(s["total"]) == {"codes_found": (9, 9), "details_read": (5, 8), "category_mapped": (5, 8),
+    assert bars(s["total"]) == {"codes_found": (9, 9), "details_read": (5, 8), "category_mapped": (5, 9),
                                 "sizes_mapped": (4, 8), "ready_to_push": (1, 5), "on_ozon": (3, 9)}
     assert s["gone"] == {"M&S": 1, "H&M": 0}
     assert s["brands"]["M&S"]["details_read"]["pct"] == pytest.approx(66.666, abs=0.01)
@@ -117,8 +118,10 @@ def test_a_finished_database_reads_100_percent_and_nothing_to_count_is_a_dash():
             prod("H&M", "1300000001", "on_ozon")]
     s = pdb.progress_summary(pdb.load_view(make_db(rows)))
     ms = s["brands"]["M&S"]
-    for key in ("codes_found", "details_read", "category_mapped", "sizes_mapped", "ready_to_push"):
+    for key in ("codes_found", "details_read", "sizes_mapped", "ready_to_push"):
         assert ms[key]["pct"] == 100.0, key
+    # category mapped stays below 100% while a not-supported product is on the site (owner 2026-12-21)
+    assert (ms["category_mapped"]["n"], ms["category_mapped"]["of"]) == (2, 3)
     assert pdb.progress_text(ms["details_read"]) == "2 · 100%"
     assert pdb.progress_text(ms["on_ozon"]) == "1 of 3 · 33%"
     hm = s["brands"]["H&M"]                       # everything on Ozon: nothing left to push
@@ -152,6 +155,9 @@ def test_rows_texts_and_dashes_for_empty_fields():
     assert (r["status"], r["category_map"], r["size_map"], r["price"], r["details_read"]) == (
         "Needs mapping", "ok", "check", "₺1,299.95", "2026-12-19 10:00")
     assert by["M&S:1008"]["status"] == "Gone"                # gone products stay in the table
+    r = by["M&S:1001"]                       # on Ozon, never mapped here: "on Ozon", not a dash (owner 2026-12-21)
+    assert (r["category_map"], r["size_map"], r["colour_map"]) == (pdb.ON_OZON_MAP,) * 3
+    assert r["category_map_key"] is None                     # the filters still see it as not mapped here
     assert {r["status"] for r in by.values()} <= set(pdb.STATUS_LABELS.values())
     assert set(pdb.STATUS_LABELS) == set(pdb.STATUSES)
     cols = [c[0] for c in ui.PRODUCT_DB_TABLE_COLUMNS]
@@ -367,7 +373,7 @@ def test_tab_is_registered_right_after_products():
     assert [c[1] for c in ui.PRODUCT_DB_WORKLIST_COLUMNS] == ["Brand", "Kind", "Group", "Products", "Labels",
                                                               "Examples"]
     assert ui.PRODUCT_DB_VIEWS == ("Product table", "Mapping worklist")
-    assert [t for _k, t in ui.PRODUCT_DB_BARS] == ["Codes found", "Details read", "Category mapped",
+    assert [t for _k, t in ui.PRODUCT_DB_BARS] == ["Unique products", "Details read", "Category mapped",
                                                    "Sizes mapped", "Ready to push", "On Ozon"]
     assert ui.PRODUCT_DB_FOOTNOTE == ("View only. The nightly product list and the detail reader fill this "
                                       "database; the app never calls Ozon or the sites for it.")
@@ -422,7 +428,7 @@ def test_health_check_prints_the_tab_part_and_passes(capsys):
     make_db(small_rows())
     rc, out = _check(capsys, "--now", NOW.isoformat())
     assert rc == 0 and out[-1] == "Product database OK"
-    assert ("Product DB tab M&S: codes found 7 · 100%, details read 4 of 6 · 66%, category mapped 4 of 6 · 66%, "
+    assert ("Product DB tab M&S: unique products 7 · 100%, details read 4 of 6 · 66%, category mapped 4 of 7 · 57%, "
             "sizes mapped 3 of 6 · 50%, ready to push 1 of 4 · 25%, on ozon 2 of 7 · 28%") in out
     assert any(x.startswith("Product DB tab H&M: ") for x in out)
     assert any(x.startswith("Product DB tab Total: ") for x in out)

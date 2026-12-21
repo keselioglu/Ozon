@@ -1074,15 +1074,19 @@ site request, no subprocess, no write to the database; Refresh (the tab's only b
   entry the six bars `{n, of, pct}` plus `gone` and `codes` (distinct codes; an M&S T-code can have several colour
   pages). **Denominators**, with site = rows not gone and supported = site rows with status on_ozon / ready /
   needs_details / needs_mapping (not_supported left out):
-  - codes found: n = of = site (the number is the point);
+  - unique products (was "codes found", renamed by the owner 2026-12-21): n = of = site (the number is the point);
   - details read: on Ozon + status ready or needs_mapping (details read and not older than 14 days), of supported;
-  - category mapped / sizes mapped: on Ozon + not on Ozon with `category_map_status` "ok" / `size_map_status`
-    "ok" or "partial" (`SIZE_MAPPED`, task #439: at least one in-stock size maps, the product can be added), of
-    supported;
+  - category mapped: on Ozon + not on Ozon with `category_map_status` "ok", of **site** (owner 2026-12-21: the bar
+    read 100% while the table showed not_supported categories; a not-supported category is not mapped, so it counts
+    against the bar: 2026-12-21 M&S 73%, H&M 91%);
+  - sizes mapped: on Ozon + not on Ozon with `size_map_status` "ok" or "partial" (`SIZE_MAPPED`, task #439: at
+    least one in-stock size maps, the product can be added), of supported;
   - ready to push: status ready, of supported not on Ozon (ready + needs_details + needs_mapping);
   - on Ozon: status on_ozon, of site.
   A product already on Ozon counts as done for details and mapping, so a finished database reads 100% on details,
-  category, sizes and ready. Gone products are left out of every bar (the note under the bars,
+  sizes and ready, and on category once no category is left unsupported. Its Category / Size / Colour map cells
+  read "on Ozon" (`ON_OZON_MAP`, owner 2026-12-21; it was a dash) because it was added by the old path and is
+  never mapped here; the Map status filter still treats it as empty. Gone products are left out of every bar (the note under the bars,
   `product_db.PROGRESS_NOTE`, names them: "No longer on the site ...: M&S 12"). Until later phases read details
   and map, the three middle bars sit at the on-Ozon share (2026-12-20 live list: M&S 73%, H&M 16%, total 38%) and
   ready to push at 0%.
