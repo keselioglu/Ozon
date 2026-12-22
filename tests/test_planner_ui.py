@@ -796,3 +796,122 @@ def test_parse_rules_inputs_max_sale_usd():
     vals, errs = ui.parse_rules_inputs("100", "15", "664")
     assert errs == [] and vals["max_sale_usd"] == 664 and "max_cost_try" not in vals
     assert ui.parse_rules_inputs("100", "15", "-1")[1] == ["Max sale price: must be 0 or more"]
+
+
+# --- task #459: Oysho rows in New Product Adding save to oysho_rules.json ------------------------------------
+
+class _Var:
+    def __init__(self, v=""):
+        self.v = v
+
+    def get(self):
+        return self.v
+
+    def set(self, v):
+        self.v = v
+
+
+class _Msg:
+    text = ""
+
+    def configure(self, text=None, **_):
+        if text is not None:
+            self.text = text
+
+
+def _oysho_tab(tmp_path, monkeypatch):
+    import json as _json
+    import oysho_rules
+    np_path = tmp_path / "new_product_rules.json"
+    np_path.write_text(_json.dumps({"version": 1, "daily_offers": 2000, "priorities": {"M&S/Pajama": "urgent"}}),
+                       encoding="utf-8")
+    oy_path = tmp_path / "oysho_rules.json"
+    oy_path.write_text(_json.dumps({"_doc": "doc", "daily_offers": 500,
+                                    "priorities": {"Oysho/Pajama": "urgent", "Oysho/Bra": "never"}}),
+                       encoding="utf-8")
+
+    class Root:
+        def after(self, _ms, fn):
+            fn()
+            return "id"
+
+        def after_cancel(self, _id):
+            pass
+
+    class App:
+        root = Root()
+
+    tab = ui.NewProductRulesTab.__new__(ui.NewProductRulesTab)
+    tab.app, tab._loading, tab.msg = App(), False, _Msg()
+    tab.rules_path, tab.rules = str(np_path), ui.product_rules.load_rules(str(np_path))
+    tab.oysho_path, tab.oysho_rules = str(oy_path), oysho_rules.load(oy_path)
+    tab.oysho_max_var = _Var("500")
+    tab._oysho_save_after, tab._save_after, tab.oysho_plan = None, None, None
+    tab.oysho_rows = [{"key": "Oysho/Pajama", "label": "Pajama", "supported": True, "locked": False,
+                       "candidate_offers": [3, 2]},
+                      {"key": "Oysho/Underwear", "label": "Underwear", "supported": True, "locked": False,
+                       "candidate_offers": [4]},
+                      {"key": "Oysho/not added: bag", "label": "not added: bag", "supported": False, "locked": True,
+                       "candidate_offers": []}]
+    tab.cat_rows = {r["key"]: r for r in tab.oysho_rows}
+    tab.cat_rows["M&S/Pajama"] = {"key": "M&S/Pajama", "supported": True}
+    tab.levels = {"Oysho/Pajama": "urgent", "Oysho/Underwear": "urgent", "Oysho/not added: bag": "never",
+                  "M&S/Pajama": "urgent"}
+    tab._draw_rows = lambda *a, **k: None
+    tab._render_categories = lambda *a, **k: None
+    tab._render_summary = lambda *a, **k: None
+    tab.f_prio, tab.sort_col = _Var("All"), None
+    tab._changed = lambda: pytest.fail("an Oysho edit went to new_product_rules.json")
+    return tab, np_path, oy_path
+
+
+def test_oysho_level_and_max_save_to_oysho_rules_only(tmp_path, monkeypatch):
+    import oysho_daily
+    tab, np_path, oy_path = _oysho_tab(tmp_path, monkeypatch)
+    np_before = np_path.read_bytes()
+    tab._set_level(["Oysho/Pajama"], "never")
+    tab.oysho_max_var.set("300")
+    tab._oysho_changed()
+    assert np_path.read_bytes() == np_before                     # new_product_rules.json untouched
+    rules = oysho_daily.load_rules(oy_path)
+    assert rules["daily_offers"] == 300 and rules["priorities"]["Oysho/Pajama"] == "never"
+    assert rules["priorities"]["Oysho/Bra"] == "never" and "Oysho/not added: bag" not in rules["priorities"]
+    assert __import__("json").loads(oy_path.read_text(encoding="utf-8"))["_doc"] == "doc"
+    assert tab.msg.text.startswith("Saved") and tab.oysho_plan["total"] == 4      # Pajama never: Underwear only
+    # a 'not added' row's priority can't change
+    tab._set_level(["Oysho/not added: bag"], "urgent")
+    assert tab.levels["Oysho/not added: bag"] == "never"
+
+
+def test_oysho_bad_max_is_not_saved(tmp_path, monkeypatch):
+    tab, _np, oy_path = _oysho_tab(tmp_path, monkeypatch)
+    before = oy_path.read_bytes()
+    for text in ("abc", "2001", "-3", ""):
+        tab.oysho_max_var.set(text)
+        tab._oysho_changed()
+        assert oy_path.read_bytes() == before and tab.msg.text.startswith("Not saved: Oysho max per day")
+
+
+def test_ms_level_change_does_not_touch_oysho_rules(tmp_path, monkeypatch):
+    tab, _np, oy_path = _oysho_tab(tmp_path, monkeypatch)
+    before = oy_path.read_bytes()
+    called = []
+    tab._changed = lambda: called.append(1)
+    tab._set_level(["M&S/Pajama"], "medium")
+    assert called == [1] and oy_path.read_bytes() == before
+    tab.daily_var, tab.min_var, tab.max_var, tab.hm_max_var = _Var("2000"), _Var("15"), _Var("664"), _Var("")
+    tab.levels["Oysho/Pajama"] = "never"
+    rules, errs = tab._current_rules()
+    assert errs == [] and not any(k.startswith("Oysho/") for k in rules["priorities"])
+
+
+def test_oysho_cells_and_max_parse():
+    row = {"locked": False}
+    assert ui.oysho_cell_text(row, "ready", "urgent", 5) == "—"
+    assert ui.oysho_cell_text(row, "planned", "urgent", 1200) == "1,200"
+    assert ui.oysho_cell_text(row, "planned", "never", 0) == ""
+    assert ui.oysho_cell_text({"locked": True}, "priority", "never", 0) == "not added"
+    assert ui.oysho_cell_text(row, "products", "urgent", 0) is None
+    assert ui.parse_oysho_max("300") == (300, []) and ui.parse_oysho_max("x")[0] is None
+    assert "Oysho max per day" in ui.RULES_FIELD_HINTS["oysho_daily_offers"] or \
+        "Oysho's own nightly job (00:30)" in ui.RULES_FIELD_HINTS["oysho_daily_offers"]

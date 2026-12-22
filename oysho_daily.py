@@ -68,23 +68,14 @@ def log(msg=""):
 # --- rules ----------------------------------------------------------------------------------------------------
 
 def load_rules(path=RULES_FILE):
-    import oysho_catalog as oc
-    out = {"daily_offers": DEFAULT_DAILY_OFFERS, "priorities": dict(oc.DEFAULT_PRIORITIES)}
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        if isinstance(data.get("daily_offers"), int) and data["daily_offers"] >= 0:
-            out["daily_offers"] = data["daily_offers"]
-        for k, v in (data.get("priorities") or {}).items():
-            if v in LEVELS:
-                out["priorities"][k] = v
-    except (OSError, ValueError, AttributeError):
-        pass
-    return out
+    """oysho_rules.load (task #459: the app's New Product Adding tab edits the same file through oysho_rules)."""
+    import oysho_rules
+    return oysho_rules.load(path)
 
 
 def level_of(label, rules):
-    import oysho_catalog as oc
-    return rules["priorities"].get(f"Oysho/{label}", oc.DEFAULT_LEVEL)
+    import oysho_rules
+    return oysho_rules.level_of(label, rules)
 
 
 # --- 1. catalogue ---------------------------------------------------------------------------------------------
@@ -158,14 +149,9 @@ def save_catalogue(doc):
 
 
 def colour_records(doc):
-    """article -> record (the first one seen; one Oysho colour = one record)."""
-    import oysho_site as oy
-    out = {}
-    for e in (doc.get("products") or {}).values():
-        for r in oy.colour_records(e):
-            if re.fullmatch(r"\d{10}", r.get("article") or ""):
-                out.setdefault(r["article"], r)
-    return out
+    """article -> record (the first one seen; one Oysho colour = one record). In oysho_rules since task #459."""
+    import oysho_rules
+    return oysho_rules.colour_records(doc)
 
 
 # --- Ozon reads -----------------------------------------------------------------------------------------------
@@ -261,46 +247,11 @@ def run_stock(recs, doc, all_ids, apply):
 # --- 3. new products ------------------------------------------------------------------------------------------
 
 def candidates(recs, on_ozon_index, rules, price_rules):
-    """-> (ordered list of (level, label, rec, cat, tid, sizes), skip counts). Urgent labels take turns first,
-    then medium labels take turns; never is left out."""
-    import oysho_catalog as oc
-    import product_rules
-    by_label, skips = defaultdict(list), Counter()
-    for rec in recs.values():
-        if oc.is_on_ozon(rec, on_ozon_index):
-            skips["on Ozon"] += 1
-            continue
-        cat, tid, label, reason = oc.classify(rec)
-        if reason:
-            skips[reason] += 1
-            continue
-        level = level_of(label, rules)
-        if level == "never":
-            skips[f"never: {label}"] += 1
-            continue
-        if not oc.oysho_color(rec.get("colour")):
-            skips["colour not mapped"] += 1
-            continue
-        block = product_rules.price_block(rec.get("price_try"), price_rules)
-        if block:
-            skips[f"price: {block}"] += 1
-            continue
-        if not rec.get("photos"):
-            skips["no photo"] += 1
-            continue
-        sizes, _ = oc.sizes_for(rec, tid)
-        if not sizes:
-            skips["no in-stock size that maps"] += 1
-            continue
-        by_label[(level, label)].append((level, label, rec, cat, tid, sizes))
-    ordered = []
-    for level in ("urgent", "medium"):
-        queues = [list(v) for (lv, _l), v in sorted(by_label.items(), key=lambda x: x[0][1]) if lv == level]
-        while any(queues):
-            for q in queues:
-                if q:
-                    ordered.append(q.pop(0))
-    return ordered, skips, {f"{lv}:{lb}": len(v) for (lv, lb), v in by_label.items()}
+    """-> (ordered list of (level, label, rec, cat, tid, sizes), skip counts, available). Urgent labels take turns
+    first, then medium labels take turns; never is left out. In oysho_rules since task #459 (the app's plan uses
+    the same function)."""
+    import oysho_rules
+    return oysho_rules.candidates(recs, on_ozon_index, rules, price_rules)
 
 
 def system_prompt():

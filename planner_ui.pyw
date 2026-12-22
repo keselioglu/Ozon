@@ -136,6 +136,7 @@ import product_mapping  # noqa: E402  (task #439: the mapping worklist of that d
 import product_db  # noqa: E402  (the Product DB tab: a read-only SQLite connection, never calls Ozon / M&S / H&M)
 import product_weekly_check  # noqa: E402  (task #442: the Weekly check card reads its saved report; stdlib + product_db)
 import product_register  # noqa: E402  (the Products tab's list: local job files only, never calls Ozon / M&S / H&M)
+import oysho_rules  # noqa: E402  (task #459: the Oysho job's oysho_rules.json and its category rows; local files only)
 import product_rules  # noqa: E402  (pure logic + local JSON; refresh_live_snapshot pages the Ozon product list via catalog_status, worker thread only)
 import task_status  # noqa: E402  (read-only: local JSON + a scheduler query, never changes a task)
 
@@ -188,7 +189,7 @@ ACCENT = "#4c8bf5"
 ACCENT_ACTIVE = "#2f74ff"   # hover on a blue background
 ACCENT_SOFT = "#2c3550"
 ON_ACCENT = "#ffffff"
-BRAND_COLORS = {"M&S": "#4fc58a", "H&M": "#ff6b74", "Other": "#b49cf0"}
+BRAND_COLORS = {"M&S": "#4fc58a", "H&M": "#ff6b74", "Other": "#b49cf0", "Oysho": "#f0a6c8"}   # Oysho: task #459
 TAB_TITLE_SIZE = 16
 CARD_TITLE_SIZE = 10
 POLL_MS = 100
@@ -4123,6 +4124,8 @@ NEW_PRODUCTS_FOOTNOTE = ("Double-click a product to open its page. Every change 
                          "itself still reads the site list until it is switched to the database. "
                          + colour_on_ozon.RULE_TEXT)
 RULES_FIELD_HINTS = {"hm_daily_offers": "Of the offers per day, at most this many are H&M. Empty = no limit.",
+                     "oysho_daily_offers": "Oysho's own nightly job (00:30) adds at most this many new Oysho "
+                                           "offers; they come out of Ozon's 2,000 a day.",
                      "min_sale_usd": "A product whose first sale price (cost x the fixed rate) is below this is "
                                      "not added. Empty = no limit.",
                      "max_sale_usd": "A product whose first sale price (cost x the fixed rate) is above this is "
@@ -4447,6 +4450,34 @@ def live_list_text(built, count, err=None, now=None, stale_hours=26):
     return text, (STATUS["warning"] if old else MUTED)
 
 
+def parse_oysho_max(text):
+    """'Oysho max per day' entry text -> (int or None, errors). A whole number 0-2000 (task #459). Pure."""
+    t = _text(text).strip()
+    if not t:
+        return None, ["Oysho max per day: enter a number (0 = no new Oysho offers)"]
+    try:
+        v = int(t)
+    except ValueError:
+        return None, ["Oysho max per day: not a whole number"]
+    if not 0 <= v <= oysho_rules.MAX_DAILY_OFFERS:
+        return None, [f"Oysho max per day: must be 0 to {oysho_rules.MAX_DAILY_OFFERS:,}"]
+    return v, []
+
+
+def oysho_cell_text(row, col, level, planned):
+    """A cell of an Oysho row in the category table (task #459): the DB columns '—', Priority 'not added' on a
+    grey skip row, Tonight = the Oysho plan. None = the shared cell text. Pure."""
+    if col == "priority":
+        return "not added" if row.get("locked") else f"{level}  ▾"
+    if col == "planned":
+        if row.get("locked"):
+            return "not added"
+        return "" if level == "never" else f"{int(planned or 0):,}"
+    if col in CATEGORY_DB_KEYS:
+        return "—"
+    return None
+
+
 class NewProductRulesTab(_WidgetHelpers):
     """New Product Adding (owner design 2026-11-26): offers per day, min sale price, max cost
     price, a priority per category -> the products the 03:00 job would add with these rules
@@ -4466,6 +4497,11 @@ class NewProductRulesTab(_WidgetHelpers):
         self.quota = None
         self.levels = {}           # row key -> priority shown in the table
         self._save_after = None
+        # task #459: Oysho's rows and number go to oysho_rules.json (the 00:30 Oysho job), never new_product_rules
+        self.oysho_path = str(HERE / oysho_rules.RULES_FILE.name)
+        self.oysho_rules = oysho_rules.load(self.oysho_path)
+        self.oysho_rows, self.oysho_plan, self.oysho_info = [], None, {}
+        self._oysho_save_after = None
         self._loading = False
 
         outer = tk.Frame(parent, bg=BG)
@@ -4484,12 +4520,15 @@ class NewProductRulesTab(_WidgetHelpers):
         self.hm_max_var = tk.StringVar(value="" if hm_max is None else str(hm_max))
         self.min_var = tk.StringVar(value=self._fmt(self.rules["min_sale_usd"]))
         self.max_var = tk.StringVar(value=self._fmt(product_rules.max_sale_limit(self.rules)))
+        self.oysho_max_var = tk.StringVar(value=str(self.oysho_rules["daily_offers"]))
         for col, (text, var, hint) in enumerate((("Offers to add per day", self.daily_var, ""),
                                                  ("H&M max per day", self.hm_max_var,
                                                   RULES_FIELD_HINTS["hm_daily_offers"]),
                                                  ("Min sale price ($)", self.min_var, RULES_FIELD_HINTS["min_sale_usd"]),
                                                  ("Max sale price ($)", self.max_var,
-                                                  RULES_FIELD_HINTS["max_sale_usd"]))):
+                                                  RULES_FIELD_HINTS["max_sale_usd"]),
+                                                 ("Oysho max per day", self.oysho_max_var,
+                                                  RULES_FIELD_HINTS["oysho_daily_offers"]))):
             box = tk.Frame(s, bg=CARD)
             box.grid(row=0, column=col, sticky="w", padx=(0, 28))
             top = tk.Frame(box, bg=CARD)
@@ -4500,11 +4539,12 @@ class NewProductRulesTab(_WidgetHelpers):
             e = tk.Entry(box, textvariable=var, width=10, bg="#3f3f3b", fg=FG, insertbackground=FG,
                          relief="solid", bd=1, font=(FONT, 13), justify="right")
             e.pack(anchor="w", pady=(2, 0))
-            var.trace_add("write", lambda *a: self._changed())
-        s.columnconfigure(4, weight=1)
+            var.trace_add("write", lambda *a, v=var: self._oysho_changed() if v is self.oysho_max_var
+                          else self._changed())
+        s.columnconfigure(5, weight=1)
         # the next run, in plain lines (owner 2026-12-15): when, how many offers, Ozon's limit, the last run
         sbox = tk.Frame(s, bg=CARD)
-        sbox.grid(row=0, column=4, sticky="e")
+        sbox.grid(row=0, column=5, sticky="e")
         self.summary = self.label(sbox, "", 12, FG, True, wraplength=self.px(560))
         self.summary.pack(anchor="e")
         prow = tk.Frame(sbox, bg=CARD)
@@ -4512,6 +4552,9 @@ class NewProductRulesTab(_WidgetHelpers):
         self.summary_plan = self.label(prow, "", 12, FG, True, wraplength=self.px(560))
         self.summary_plan.pack(side="left")
         self.info_icon(prow, RESERVE_INFO).pack(side="left", padx=(4, 0))
+        # task #459: 'Oysho: planned N offers for the 00:30 run (max M)'
+        self.summary_oysho = self.label(sbox, "", 10, BRAND_COLORS["Oysho"], True, wraplength=self.px(560))
+        self.summary_oysho.pack(anchor="e")
         nrow = tk.Frame(sbox, bg=CARD)
         nrow.pack(anchor="e", pady=(2, 0))
         self.summary_note = self.label(nrow, "", 9, MUTED, wraplength=self.px(560), anchor="e")
@@ -4564,7 +4607,7 @@ class NewProductRulesTab(_WidgetHelpers):
         self.f_addable = tk.BooleanVar(value=False)
         import site_categories
         for text, var, values in (("Department", self.f_dep, ("All",) + site_categories.DEPARTMENTS),
-                                  ("Brand", self.f_brand, ("All", MS, HM)),
+                                  ("Brand", self.f_brand, ("All", MS, HM, oysho_rules.BRAND)),
                                   ("Priority", self.f_prio, ("All",) + tuple(product_rules.LEVELS))):
             tk.Label(fb, text=text, bg=CARD, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=(0, 4))
             cb = ttk.Combobox(fb, textvariable=var, values=list(values), state="readonly", width=12)
@@ -4678,6 +4721,11 @@ class NewProductRulesTab(_WidgetHelpers):
             except Exception as e:
                 db = {"ok": False, "reason": f"{type(e).__name__}: {e}", "info": {}, "rows": []}
             self.app.post(self._data_loaded, cands, q, err, table, db, live)
+            try:   # task #459: Oysho's rows from the last oysho_catalog.json (local files only)
+                oysho = oysho_rules.tab_data(str(HERE))
+            except Exception as e:
+                oysho = {"rows": [], "error": f"{type(e).__name__}: {e}"}
+            self.app.post(self._oysho_loaded, oysho)
         threading.Thread(target=work, daemon=True).start()
 
     def _periodic_reload(self):
@@ -4711,16 +4759,75 @@ class NewProductRulesTab(_WidgetHelpers):
                                   else f"product data failed: {err}", fg=fg if not err else STATUS["critical"])
         self.replan()
 
+    def _oysho_loaded(self, data):
+        """Task #459: the Oysho rows (oysho_rules.tab_data) into the category table, after the H&M rows."""
+        data = data if isinstance(data, dict) else {}
+        rows = [r for r in data.get("rows") or [] if isinstance(r, dict) and r.get("key")]
+        self.oysho_info = {k: data.get(k) for k in ("catalog", "catalog_read_at", "error", "dictionaries")}
+        if rows != self.oysho_rows:
+            self.oysho_rows = rows
+            self._build_category_rows()
+        self.replan()
+
     # ---------- plan ----------
     def _current_rules(self):
         vals, errs = parse_rules_inputs(self.daily_var.get(), self.min_var.get(), self.max_var.get(),
                                         self.hm_max_var.get())
         rules = dict(self.rules, **vals)
-        # rows not drawn (yet) keep their saved priority
-        rules["priorities"] = dict(self.rules.get("priorities") or {}, **self.levels)
+        # rows not drawn (yet) keep their saved priority; Oysho's rows belong to oysho_rules.json (task #459)
+        rules["priorities"] = dict(self.rules.get("priorities") or {},
+                                   **{k: v for k, v in self.levels.items() if not oysho_rules.is_oysho_key(k)})
         return rules, errs + (product_rules.validate(rules) if not errs else [])
 
+    def _oysho_current(self):
+        """The Oysho rules the tab shows (task #459): the entry's number and the Oysho rows' priorities over the
+        saved oysho_rules.json. -> (rules, errors)."""
+        daily, errs = parse_oysho_max(self.oysho_max_var.get()) if hasattr(self, "oysho_max_var") else \
+            (self.oysho_rules.get("daily_offers"), [])
+        prios = dict(self.oysho_rules.get("priorities") or {})
+        for k, v in self.levels.items():
+            row = (getattr(self, "cat_rows", None) or {}).get(k) or {}
+            if oysho_rules.is_oysho_key(k) and not row.get("locked"):
+                prios[k] = v
+        rules = {"daily_offers": daily, "priorities": prios}
+        return rules, errs or oysho_rules.validate(rules)
+
+    def _replan_oysho(self):
+        rules, errs = self._oysho_current()
+        if not errs:
+            self.oysho_plan = oysho_rules.plan(self.oysho_rows, rules)
+        return errs
+
+    def _oysho_changed(self):
+        if self._loading:
+            return
+        errs = self._replan_oysho()
+        self._render_categories()
+        self._render_summary()
+        if errs:
+            self.msg.configure(text="Not saved: " + "; ".join(errs), fg=STATUS["critical"])
+            return
+        self.msg.configure(text="Saving…", fg=MUTED)
+        if self._oysho_save_after:
+            self.app.root.after_cancel(self._oysho_save_after)
+        self._oysho_save_after = self.app.root.after(700, self._save_oysho)
+
+    def _save_oysho(self):
+        """Oysho's priorities and number -> oysho_rules.json (oysho_rules.save), never new_product_rules.json."""
+        self._oysho_save_after = None
+        rules, errs = self._oysho_current()
+        if not errs:
+            _saved, errs = oysho_rules.save(rules, self.oysho_path)
+        if errs:
+            self.msg.configure(text="Oysho not saved: " + "; ".join(errs), fg=STATUS["critical"])
+            return False
+        self.oysho_rules = oysho_rules.load(self.oysho_path)
+        self.msg.configure(text=f"Saved {datetime.now():%H:%M:%S} -- the next Oysho run (00:30) uses these "
+                                "settings.", fg=STATUS["good"])
+        return True
+
     def replan(self):
+        self._replan_oysho()
         rules, errs = self._current_rules()
         if errs:
             self.msg.configure(text="Not saved: " + "; ".join(errs), fg=STATUS["critical"])
@@ -4781,6 +4888,11 @@ class NewProductRulesTab(_WidgetHelpers):
             if r["key"] not in self.cat_rows:
                 self.cat_rows[r["key"]] = r
                 self.levels[r["key"]] = product_rules.priority_of_key(self.rules, r["key"])
+        for r in getattr(self, "oysho_rows", None) or []:      # task #459: after the M&S / H&M rows
+            if r["key"] not in self.cat_rows:
+                self.cat_rows[r["key"]] = r
+                self.levels[r["key"]] = "never" if r.get("locked") else \
+                    oysho_rules.level_of(r["label"], self.oysho_rules)
         tree = self.cat_tree
         tree.delete(*tree.get_children(""))
         tree.delete(*[k for k in getattr(self, "_cat_detached", ()) if tree.exists(k)])
@@ -4797,8 +4909,12 @@ class NewProductRulesTab(_WidgetHelpers):
         for key in (keys if keys is not None else self.cat_rows):
             row, level = self.cat_rows[key], self.levels[key]
             values = []
+            oysho = oysho_rules.is_oysho_key(key)
             for col in self.cat_cols:
-                if col == "priority":
+                cell = oysho_cell_text(row, col, level, self._planned.get(key)) if oysho else None
+                if cell is not None:
+                    values.append(cell)
+                elif col == "priority":
                     values.append(f"{level}  ▾")
                 elif col in CATEGORY_DB_KEYS and stats is not None:
                     values.append(db_cell_text(stats.get(key), col, row.get("supported"), level))
@@ -4863,7 +4979,8 @@ class NewProductRulesTab(_WidgetHelpers):
 
     def _cat_motion(self, event):
         key, col = self._cat_cell(event)
-        hand = key and (col == "priority" or (col == "url" and self.cat_rows[key].get("url")))
+        hand = key and ((col == "priority" and not self.cat_rows[key].get("locked"))
+                        or (col == "url" and self.cat_rows[key].get("url")))
         want = "hand2" if hand else ""
         if self.cat_tree.cget("cursor") != want:
             self.cat_tree.configure(cursor=want)
@@ -4881,7 +4998,7 @@ class NewProductRulesTab(_WidgetHelpers):
         """Priority menu for the clicked row -- or for every selected row when the click is inside a selection
         of several (select with Shift / Ctrl, then one click sets them all)."""
         key, _col = self._cat_cell(event)
-        if not key:
+        if not key or self.cat_rows[key].get("locked"):    # an Oysho 'not added' row: no priority
             return None
         sel = self.cat_tree.selection()
         keys = list(sel) if key in sel and len(sel) > 1 else [key]
@@ -4901,13 +5018,19 @@ class NewProductRulesTab(_WidgetHelpers):
         return "break"
 
     def _set_level(self, keys, level):
-        changed = [k for k in keys if k in self.levels and self.levels[k] != level]
+        rows = getattr(self, "cat_rows", None) or {}
+        changed = [k for k in keys if k in self.levels and self.levels[k] != level
+                   and not (rows.get(k) or {}).get("locked")]
         if not changed or self._loading:
             return
         for k in changed:
             self.levels[k] = level
         self._draw_rows(changed)
-        self._changed()          # re-plans (the Planned offers of every row) and saves
+        # task #459: Oysho keys go to oysho_rules.json, the M&S / H&M ones to new_product_rules.json
+        if any(oysho_rules.is_oysho_key(k) for k in changed):
+            self._oysho_changed()
+        if any(not oysho_rules.is_oysho_key(k) for k in changed):
+            self._changed()      # re-plans (the Planned offers of every row) and saves
         if self.sort_col == "priority" or self.f_prio.get() != "All":
             self._regrid_categories()
 
@@ -4918,6 +5041,9 @@ class NewProductRulesTab(_WidgetHelpers):
                 for c in (self.plan or {}).get("categories") or []}
         self._planned = {key: ((plan.get(key) or {}).get("planned") or 0) if row.get("supported") else 0
                          for key, row in self.cat_rows.items()}
+        for key, v in ((getattr(self, "oysho_plan", None) or {}).get("by_key") or {}).items():   # task #459
+            if key in self._planned:
+                self._planned[key] = v.get("offers") or 0
         self._draw_rows()
 
     def _render_products(self):
@@ -4958,6 +5084,12 @@ class NewProductRulesTab(_WidgetHelpers):
                 self.plan.get("reserve_total") if self._db_stats is not None else None)
             color = STATUS[key]
         self.summary_plan.configure(text=text, fg=color)
+        if hasattr(self, "summary_oysho"):   # task #459
+            info = getattr(self, "oysho_info", None) or {}
+            otext = oysho_rules.summary_text(self.oysho_plan) if self.oysho_plan else "Oysho: counting…"
+            if info and not info.get("catalog"):
+                otext += " · no Oysho catalogue yet (the 00:30 run reads it)"
+            self.summary_oysho.configure(text=otext)
         state = self.db_state
         if state is None:
             self.summary_db.configure(text="", fg=MUTED)

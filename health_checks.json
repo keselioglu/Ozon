@@ -259,6 +259,13 @@
    "task": "OzonSales_Oysho"
   },
   {
+   "id": "oysho-rules",
+   "name": "Oysho priorities and nightly number (New Product Adding) are readable",
+   "why": "Task #459: the owner sets the Oysho categories' priorities and 'Oysho max per day' in the app's New Product Adding tab; they are saved to oysho_rules.json, which the 00:30 Oysho job reads. A broken file or a bad value makes the job fall back to its defaults (the owner's choices silently ignored), and a failing row / plan helper leaves the tab without Oysho rows. Read-only, no Ozon or shop call. Fails when oysho_rules.json is unreadable or has an invalid priority or daily_offers, or when the category rows / plan raise or come out empty while oysho_catalog.json exists (a missing catalogue is a note).",
+   "run": "python oysho_rules.py --check",
+   "timeout_s": 120
+  },
+  {
    "id": "log-fix-errors",
    "name": "Product error fixer finished cleanly",
    "why": "No crash in the fixer, and its Done line carries the count of offers with Ozon errors that the Daily tasks card shows.",

@@ -35,7 +35,7 @@ def _contrast(a, b):
 
 def test_palette_constants_and_contrast():
     assert ui.OZON_BLUE == "#005bff"
-    assert set(ui.BRAND_COLORS) == {"M&S", "H&M", "Other"}
+    assert set(ui.BRAND_COLORS) == {"M&S", "H&M", "Other", "Oysho"}
     assert ui.ON_ACCENT == "#ffffff"
     assert _contrast(ui.ON_ACCENT, ui.OZON_BLUE) >= 4.5      # heading / selected tab text
     assert _contrast(ui.ACCENT, ui.BG) >= 4.5                # tab titles on the dark background

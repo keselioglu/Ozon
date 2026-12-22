@@ -2557,10 +2557,33 @@ pajamas, slippers are urgent categories others are medium bras are never."
   trims to what is left of the quota (`trim_to_quota`): Oysho's 500 come out of the day's 2,000.
 - 2026-12-22 dry run: 1,715 colours addable (urgent: panty sets 77, panties 23, flip-flops 20, house slippers 4;
   Oysho Turkey sells **no pyjamas**), 127 already on Ozon, 66 bras left out (never).
+- **New Product Adding tab** (task #459, done): `oysho_rules.py` (pure, Tk-free, never raises; no shop or Ozon call)
+  owns the rules file: `load` (= `oysho_daily.load_rules`, which now calls it, as do `oysho_daily.level_of`,
+  `colour_records` and `candidates`: moved there, behaviour unchanged), `save` (validated: daily_offers a whole
+  number 0-2,000, keys `Oysho/<label>`, levels urgent / medium / never; atomic .tmp + `os.replace`; keeps `_doc` and
+  any other key; writes every set priority, defaults included). `category_rows(catalogue, rules, on_ozon_ids,
+  price_rules)` = one row per label of the last `oysho_catalog.json` (`oysho_catalog.classify`) with products, offers
+  (all mapped sizes), offers in stock, on Ozon (products, `is_on_ozon` over `catalog_live_offer_ids.json`) and the
+  run's candidates (`candidates` with every label medium: offers per addable product, in the run's order), plus a row
+  for every label with a set priority (Pajama shows with 0) and one grey locked "not added: <reason>" row per skip
+  reason (bag, hat, ...); Ozon dictionaries only from the local cache (`offline_dictionaries`). `plan(rows, rules)` =
+  urgent labels take turns, then medium, never 0, capped like `build_new` (`cap_order`: a product that would go over
+  the number is skipped unless nothing is built yet). In the tab (`NewProductRulesTab`): the Oysho rows come after
+  the H&M rows in the one `cat_tree` (brand "Oysho", Brand filter "Oysho"; Priority editable by click / right-click
+  / U M N, several rows at once; a locked row says "not added" and can't be changed; Tonight = the Oysho plan; the
+  database columns "—"), loaded on the worker thread (`oysho_rules.tab_data`, posted after the main data). The
+  field **Oysho max per day** (hint `RULES_FIELD_HINTS["oysho_daily_offers"]`) and the Oysho priorities are saved
+  700 ms after a change to `oysho_rules.json` (`_save_oysho` -> `oysho_rules.save`; a bad number: "Not saved: Oysho
+  max per day ..." in `self.msg`); M&S / H&M changes still go to `new_product_rules.json` and an Oysho edit never
+  touches it (`_current_rules` leaves `Oysho/` keys out). Summary line "Oysho: planned N offers for the 00:30 run
+  (max M)" in `BRAND_COLORS["Oysho"]` (#f0a6c8). The numbers are a preview from the last catalogue; the run re-reads
+  the shop at 00:30. `python oysho_rules.py` prints the rows; check `oysho-rules` (`python oysho_rules.py --check`:
+  fails on an unreadable file or an invalid level / daily_offers, or rows / plan raising or empty while the
+  catalogue exists; a missing catalogue is a note).
 - **Not done yet** (Dev Manager tasks): the 05:00 price job's ladder / Elastic Boosting for Oysho (its `brand_of`
-  only knows M&S and H&M, so Oysho offers keep the upload price), the app (New Product Adding rows / priorities,
-  Daily tasks card, Overview, Price Management), `oysho_daily.py` in Dev Manager's merge guard.
-- Tests: `tests/test_oysho.py`.
+  only knows M&S and H&M, so Oysho offers keep the upload price), the app's Daily tasks card, Overview and Price
+  Management for Oysho, `oysho_daily.py` in Dev Manager's merge guard.
+- Tests: `tests/test_oysho.py`, `tests/test_oysho_rules.py` (and the Oysho tests in `tests/test_planner_ui.py`).
 
 ## Task status (`task_status.py`)
 
