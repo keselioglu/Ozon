@@ -1,0 +1,52 @@
+{
+ "brand": "Pull&Bear",
+ "url": "https://www.pullandbear.com/tr/vneck-tisort-l03230317?pelement=750179724&cS=800",
+ "gender": "women",
+ "title_tr": "V-neck tişört",
+ "article": "3230317800",
+ "color_tr": "Siyah",
+ "price_try": 490.0,
+ "list_price_try": 490.0,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": true
+  },
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": false
+  },
+  {
+   "label": "XL",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://static.pullandbear.net/assets/public/878b/cc31/74c3420ebf6f/458ef954944a/03230317800-A4M/03230317800-A4M.jpg?ts=1772034606380",
+  "https://static.pullandbear.net/assets/public/a1f1/6d08/630446d5a9d3/6c17b059bb97/03230317800-K1/03230317800-K1.jpg?ts=1772034604260",
+  "https://static.pullandbear.net/assets/public/53a7/8e7c/cd5246e190e3/eed2f58264f9/03230317800-A3M/03230317800-A3M.jpg?ts=1772034608748",
+  "https://static.pullandbear.net/assets/public/a0c4/aeb8/07c64d0491f9/f159467fc271/03230317800-M/03230317800-M.jpg?ts=1772034605166",
+  "https://static.pullandbear.net/assets/public/a4b6/cc03/a71c4ad295a6/b3482a51c33e/03230317800-K2/03230317800-K2.jpg?ts=1772034603986",
+  "https://static.pullandbear.net/assets/public/3c76/0e73/160846019969/128be3fcae81/03230317800-A8M/03230317800-A8M.jpg?ts=1765459674491",
+  "https://static.pullandbear.net/assets/public/4fd3/e1e8/f5b342dab949/a5b02124702c/03230317800-Z/03230317800-Z.jpg?ts=1765459674109",
+  "https://static.pullandbear.net/assets/public/f4a4/e7cf/4ce244b29bdc/670cf081507f/03230317800-A6M/03230317800-A6M.jpg?ts=1765459674426",
+  "https://static.pullandbear.net/assets/public/85eb/f20c/fd734d548700/cd826af4c3be/03230317800-C/03230317800-C.jpg?ts=1765459673893",
+  "https://static.pullandbear.net/assets/public/b6f2/661b/7e60441da5db/ec729358b489/03230317800-A2M/03230317800-A2M.jpg?ts=1772034608242"
+ ],
+ "description_tr": "Fitted V-neck tişört with short sleeves.",
+ "composition_tr": "%95 pamuk, %5 elastan",
+ "care_tr": "Maksimum 30 ºC'de makinede hassas yıkama, Beyazlatıcı kullanılmaz, Maksimum 110 ºC'de ütüleme, Kuru temizleme yapılmaz, Tamburlu kurutma yapılmaz",
+ "attributes": {
+  "Yaka": "V yaka"
+ },
+ "how": "Plain HTTP gives a JS shell. In headless Chrome (Playwright, tr-TR) opened https://www.pullandbear.com/tr/kadin-n6417 (cookies rejected), then from inside that page used same-origin fetch of the shop's own itxrest API: category tree /itxrest/2/catalog/store/25009521/20309459/category?languageId=-43&typeCatalog=1&appId=1 (women T-shirt 'Tumunu gor' id 1030204632); /itxrest/3/catalog/store/25009521/20309459/category/1030204632/product?showProducts=false&priceFilter=true&appId=1&languageId=-43 (id list); /itxrest/3/catalog/store/25009521/20309459/productsArray?categoryId=1030204632&productIds=<ids>&appId=1&languageId=-43 gives colours, sizes[] (price in kurus: 49000 = 490 TL, isBuyable), detail.composition/care/xmedia (images on static.pullandbear.net). Product page also checked: title, 490,00 TL, 'Ref. 3230317800 - Siyah', description line, size list XS/S/M visible.",
+ "problems": "Page description is English/Turkish mixed (as on the page). Stock per size comes from the API field sizes[].visibilityValue (SHOW = available, SOLD_OUT = sold out; L is SOLD_OUT); isBuyable is true for all sizes so it is not usable as the stock flag. No numeric stock. Only XS/S/M were visible in my page screenshot, the rest from the API."
+}

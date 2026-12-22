@@ -1,0 +1,61 @@
+{
+ "brand": "Columbia",
+ "url": "https://www.columbia.com.tr/beyaz-csc-basic-slogo-brushed-erkek-kisa-kollu-t-shirt-p-30174",
+ "gender": "men",
+ "title_tr": "CSC Basic SLogo Brushed Erkek Kısa Kollu T-Shirt",
+ "article": "CS0282_100",
+ "color_tr": "Beyaz",
+ "price_try": 2899.9,
+ "list_price_try": 2899.9,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": false
+  },
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  },
+  {
+   "label": "XL",
+   "in_stock": true
+  },
+  {
+   "label": "2XL",
+   "in_stock": true
+  },
+  {
+   "label": "3XL",
+   "in_stock": true
+  },
+  {
+   "label": "4XL",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://img-phantomcolumbia.mncdn.com/img/assets/base/originals/CS0282_100-0-260728122548445.jpg",
+  "https://img-phantomcolumbia.mncdn.com/img/assets/base/originals/CS0282_100-1-260728122549252.jpg",
+  "https://img-phantomcolumbia.mncdn.com/img/assets/base/originals/CS0282_100-2-260728122549939.jpg",
+  "https://img-phantomcolumbia.mncdn.com/img/assets/base/originals/CS0282_100-3-260728122550446.jpg",
+  "https://img-phantomcolumbia.mncdn.com/img/assets/base/originals/CS0282_100-4-260728122551278.jpg"
+ ],
+ "description_tr": "Minimalist Şıklık ve Gün Boyu Konfor. Bisiklet yakalı kısa kollu T-shirt, %50 pamuk ve %50 polyester karışımından üretilen özel fırçalanmış kumaş yapısı, tenine dokunduğu andan itibaren yumuşacık bir his bırakırken nefes alabilen yapısıyla seni her mevsim ferah tutar. Modern ve rahat kesimi sayesinde hareket özgürlüğünü kısıtlamayan bu model, ister tek başına istersen favori sweatshirtlerinle kullanman için tasarlandı. Üründe hayvansal içerik bulunmamaktadır.",
+ "composition_tr": "%50 pamuk, %50 polyester",
+ "care_tr": "",
+ "attributes": {
+  "Model No": "CS0282",
+  "Yaka": "Bisiklet yaka",
+  "Manken": "Bu modelin boyu 182 cm'dir ve M bedendir. Göğüs ölçüsü 97 cm, Bel ölçüsü 81 cm, Kalça ölçüsü 94 cm'dir."
+ },
+ "how": "Category https://www.columbia.com.tr/erkek-tekstil-t-shirt (plain GET, product links in HTML). Product page plain GET: __NEXT_DATA__ script (Next.js) -> pageProps.product: productName, fullDescription (HTML), modelNumber CS0282, erpCode CS0282_100 (colour), variants[] with specValueName (size), quantity (stock), oldPrice/newPrice; pictures[] (first 5 urls = this colour, CS0282_100-*.jpg; later urls belong to other colours); colour from the variant colour list specValueName 'Beyaz'.",
+ "problems": "Price: page shows 2.899,90 TL as list price and a red line 'Sepette 2.319,92 TL' (price in basket, 20% off); price_try is the 2899.9 shelf price (newPrice in JSON), the basket price 2319.92 is a campaign shown as text only. Composition is only stated inside the description text (no separate field); care instructions not on page. Colour/yaka derived from description/title (Bisiklet yakalı). Stock quantities are real numbers from variants[].quantity; XS is 0."
+}

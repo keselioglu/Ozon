@@ -1,0 +1,43 @@
+{
+ "brand": "Levi's",
+ "url": "https://www.levis.com.tr/favorite-cotton-tisort_130067",
+ "gender": "women",
+ "title_tr": "Favorite Cotton Tişört",
+ "article": "006WJ00010",
+ "color_tr": "Siyah",
+ "price_try": 649.9,
+ "list_price_try": 1299.9,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": true
+  },
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  },
+  {
+   "label": "XL",
+   "in_stock": false
+  }
+ ],
+ "images": [
+  "https://st-levis.mncdn.com/mnresize/1000/1000/Content/media/ProductImg/original/006wj00010-favorite-cotton-tisort-639325178386638668.jpeg",
+  "https://st-levis.mncdn.com/mnresize/1000/1000/Content/media/ProductImg/original/006wj00010-favorite-cotton-tisort-639325178381482374.jpeg",
+  "https://st-levis.mncdn.com/mnresize/1000/1000/Content/media/ProductImg/original/006wj00010-favorite-cotton-tisort-639325178376326184.jpeg"
+ ],
+ "description_tr": "",
+ "composition_tr": "",
+ "care_tr": "",
+ "attributes": {},
+ "how": "GET product page HTML (requests, Chrome UA). JSON-LD Product: name, color, sku 130067, offers.price 649.90 and StrikethroughPrice 1299.90, 3 images (mnresize/1000/1000 URLs; used as given). Sizes+stock: <li data-js=size-item title=S data-stock=9 class='... unavailable'> in size-options. Style code: 'Style # 006WJ00010' in div.content.style.",
+ "problems": "Levi's TR pages have empty description (<p></p>) and no composition/care/spec rows for any product tried (4 checked). Only 3 images. Sale price 649.90 vs crossed-out 1299.90 (from JSON-LD StrikethroughPrice). Site SKU/page id is 130067; article = Style # 006WJ00010. Stock counts XS4 S9 M6 L3 XL0. Images are the mnresize/1000/1000 URLs from JSON-LD (the no-resize original is only 481x640); first two checked 200 image/jpeg."
+}

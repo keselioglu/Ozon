@@ -1,0 +1,49 @@
+{
+ "brand": "Oysho",
+ "url": "https://www.oysho.com/tr/teknik-uzun-kol-yar%C4%B1m-fermuarl%C4%B1-tshirt-l37593896?pelement=251676419&colorId=800",
+ "gender": "women",
+ "title_tr": "Teknik uzun kol yarım fermuarlı t-shirt",
+ "article": "7593/896/800",
+ "color_tr": "Siyah",
+ "price_try": 1790.0,
+ "list_price_try": 1790.0,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": true
+  },
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  },
+  {
+   "label": "XL",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://static.oysho.net/assets/public/d4c3/f55f/93cc4ef9ac6a/f83b64cdd262/37593896800-x1/37593896800-x1.jpg?ts=1796294644818",
+  "https://static.oysho.net/assets/public/2f39/7a60/13f24e47a13a/c947541e3b78/37593896800-x2/37593896800-x2.jpg?ts=1796294652067",
+  "https://static.oysho.net/assets/public/b63e/96da/a369421f8635/58a4ed124f3a/37593896800-a1/37593896800-a1.jpg?ts=1796292767815",
+  "https://static.oysho.net/assets/public/e8c0/8b26/a8954bc98964/6d1b35d01480/37593896800-p/37593896800-p.jpg?ts=1796292600857",
+  "https://static.oysho.net/assets/public/74dc/bd72/528c45ee9de1/10852500dc05/37593896800-a2/37593896800-a2.jpg?ts=1796292767787",
+  "https://static.oysho.net/assets/public/e3ab/8056/10a04dbfa649/eb45c75e965e/37593896800-n1/37593896800-n1.jpg?ts=1796294600540",
+  "https://static.oysho.net/assets/public/fe18/d6aa/ecee4104b3bb/ceca4cfa13b9/37593896800-a13/37593896800-a13.jpg?ts=1796301016735"
+ ],
+ "description_tr": "Running için tasarlanmış, yarım fermuarlı teknik uzun kol t-shirt. Kol manşetindeki stratejik açıklık, daha fazla hareket özgürlüğü için başparmağın geçirilmesine olanak tanır. Nefes alabilir ve çabuk kuruma özellikli kumaş.",
+ "composition_tr": "%100 polyester",
+ "care_tr": "30ºC DE MAKİNADA HASSAS YIKAMA, BEYAZLATICI KULLANILMAZ, 110ºC DERECEDE ÜTÜLEME, KURU TEMİZLEME YAPILAMAZ, MERDANELİ TEMİZLEME YAPILAMAZ",
+ "attributes": {
+  "Teknik özellikler": "Nefes alabilir, Hızlı kuruyan"
+ },
+ "how": "Plain HTTP gives a JS shell. In headless Chrome (Playwright, tr-TR) opened https://www.oysho.com/tr/ (storeId 64009621, catalogId 60361115 from /itxrest/2/catalog/store/64009621), then same-origin fetch from inside the page of the shop's own API: category tree /itxrest/2/catalog/store/64009621/60361115/category?languageId=-43&typeCatalog=1&appId=1 (id 1010812088 'Siyah tisort'); .../category/1010812088/product?showProducts=false&priceFilter=true&appId=1&languageId=-43 (ids); .../productsArray?categoryId=1010812088&productIds=<ids>&appId=1&languageId=-43 -> colours, sizes[] (price in kurus 179000 = 1790 TL, visibilityValue), detail.composition/care/xmedia. Product page (same URL) loads .../60361115/product/stock?languageId=-43&appId=1&productIds=251676419 which returned availability in_stock for all 5 sizes. Page text confirmed 1.790,00 TL, Ref. 7593/896/800, colour Siyah.",
+ "problems": "Sports (running) top, not a fashion tee. Stock per size: the page's product/stock endpoint returned in_stock for all 5 sizes (thresholds ALTO/MEDIO, no counts); API visibilityValue also all SHOW. Composition and care come from the API (care text uppercase as in API), the page accordion was not opened. Page shows a short blurb under the price and the long text (used here) under 'Ürün tanımı'."
+}

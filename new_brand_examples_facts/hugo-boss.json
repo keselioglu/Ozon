@@ -1,0 +1,4 @@
+{
+ "brand": "Hugo Boss",
+ "failed": "https://www.hugoboss.com/tr/ redirects to https://www.hugoboss.com/tr/en/home (English only, site currency TRY, 200 to plain GET). Product pages (e.g. https://www.hugoboss.com/tr/en/slim-fit-cotton-t-shirt/hbeu50578680_100.html, BOSS line, white) load with name, colour, sizes list, material/care text, but the <html> carries class 'ecommerce-disabled': the Turkish store is a catalogue only. There is NO price anywhere in the page or JSON-LD (no offers), no per-size stock, no add-to-cart; the top banner says 'you won't be able to use all of the features of the Online Store. Shop BOSS on our partner website now' and links to Trendyol (https://www.trendyol.com/en/hugo-boss-x-b184; stores trendyol.com/magaza/boss-m-804476 and /magaza/hugo-m-815951). So no official own TRY online shop with price/stock exists; sales go via Trendyol. Not read further (Trendyol is not the brand's own shop)."
+}

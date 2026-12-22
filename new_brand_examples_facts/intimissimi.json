@@ -1,0 +1,49 @@
+{
+ "brand": "Intimissimi",
+ "url": "https://www.intimissimi.com/tr/product/dantelli_i%CC%87pek_atlet-LTD71S.html?dwvar_LTD71S_Z_COL_INTD=1473",
+ "gender": "women",
+ "title_tr": "Dantelli İpek Atlet",
+ "article": "LTD71S 1473",
+ "color_tr": "kırmızı",
+ "price_try": 4990.0,
+ "list_price_try": 4990.0,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": true
+  },
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  },
+  {
+   "label": "XL",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://www.intimissimi.com/on/demandware.static/-/Sites-INT_EC_COM/default/dw19464719/images/LTD71S1473-M.jpeg",
+  "https://www.intimissimi.com/on/demandware.static/-/Sites-INT_EC_COM/default/dw7553dbdc/images/LTD71S1473-FI.jpeg",
+  "https://www.intimissimi.com/on/demandware.static/-/Sites-INT_EC_COM/default/dw95ad9bdb/images/LTD71S1473-DT1W.jpeg",
+  "https://www.intimissimi.com/on/demandware.static/-/Sites-INT_EC_COM/default/dw464f8116/images/LTD71S1473-BI.jpeg",
+  "https://www.intimissimi.com/on/demandware.static/-/Sites-INT_EC_COM/default/dw9de66a1d/images/LTD71S1473-F.jpeg"
+ ],
+ "description_tr": "Zarafeti ilk dokunuşta hissettiren %100 ipek atlet, sofistike bir stil anlayışını zamansız bir yorumla sunar. V formlu ön kesim, yaka ve etek ucunda yer alan ince dantel detaylarla feminen bir görünüm kazanır. Ayarlanabilir askıları sayesinde vücuda uyum sağlar ve konforlu bir kullanımı mümkün kılar. Ana kumaşı %100 doğal ipekten üretilen dantelli askılı atlet, cildin nefes almasına olanak tanıyan yapısıyla her mevsim ideal bir tercih oluşturur. Hem iç giyim parçası olarak hem ceket altında uyumla taşınabilen bu özel ipek atlet bluz, gündüzden geceye uzanan şık bir alternatif yaratır. Doğal liflerin en asil formlarından biri olan ipek, doğru bakım şartları sağlandığı takdirde formunu koruyarak size eşlik eder. Kumaş kalitesini korumak için elde veya makinanızın elde yıkama programında düşük sıcaklıkta yıkama tavsiye edilir, bu ürün kurutma makinası kullanımına uygun değildir. Model 179 cm boyunda ve S bedendir.",
+ "composition_tr": "",
+ "care_tr": "Maksimum yıkama sıcaklığı 30° - normal işlem; Ağartıcı kullanmayın; Tamburlu kurutma yapmayın; Asarak kurutun; Gerekirse soğuk ütü yapın; Kuru temizleme yapmayın; Hassas ıslak temizleme",
+ "attributes": {
+  "Ürün kodu": "LTD71S",
+  "Renk kodu": "1473",
+  "Kategori": "int_woman/int_woman_nightwear/int_woman_nightwear_type_short_pyjamas"
+ },
+ "how": "GET product URL (plain requests): JSON-LD ProductGroup has name, description, hasVariant (sku per size 'LTD71S   1473XS', offers price+availability), image list (this colour, jpeg, direct). Color name from html 'Renk: kırmızı - 1473'. Sizes also as radio inputs data-size-id (data-allocation = qty on 1st block). Care icons text: GET /on/demandware.store/Sites-intimissimi-tr-Site/tr_TR/Product-RF_Composition?pid=LTD71S&dwvar_LTD71S_Z_COL_INTD=1473&dwvar_LTD71S_Z_TAGLIE_0001=S (JSON, key html).",
+ "problems": "Composition endpoint returned only care symbols, no fabric percentages; fabric only in description (Ana kumaşı %100 doğal ipek, dantel not specified), so composition_tr left empty. Item is an atlet (silk camisole), no sale price shown. Images are .jpeg at default size (page also offers sw= resize params)."
+}

@@ -1,0 +1,4 @@
+{
+ "brand": "Mango",
+ "failed": "Home (https://shop.mango.com/tr/tr), women hub (/tr/tr/h/kadin) and t-shirt category (/tr/tr/c/kadin/tisort/8e23bdfb) returned 200 with plain requests (no product data in them, only links). Product page https://shop.mango.com/tr/tr/p/kadin/tisort/basic-urunler/100-pamuklu-yuvarlak-yakalı-tisort/37091331 returned 403 'Forbidden' (Vercel firewall) with plain requests, and also 403 in headless Chrome via Playwright. Stopped per the anti-bot rule, no further attempts."
+}

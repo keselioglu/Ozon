@@ -1,0 +1,4 @@
+{
+ "brand": "Diesel",
+ "failed": "Plain GET https://www.diesel.com/ -> 302 to https://www.diesel.com/int/ ... then 403 Forbidden (anti-bot); https://www.diesel.com/tr-tr/ also 403 (per caller), tr.diesel.com does not connect, diesel.com.tr is an unrelated diesel-engine site. Web search found no official Diesel Turkey shop selling in TRY; Diesel products in Turkey appear only via third parties (Trendyol 'Resmi satıcı', N11, Giglio en-tr). Stopped, did not work around the block."
+}

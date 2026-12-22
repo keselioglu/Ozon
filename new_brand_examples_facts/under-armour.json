@@ -1,0 +1,49 @@
+{
+ "brand": "Under Armour",
+ "url": "https://www.underarmour.com.tr/kadin-ua-rival-rib-mock-uzun-kollu-t-shirt-siyah/",
+ "gender": "women",
+ "title_tr": "Kadın UA Rival Rib Mock Uzun Kollu T-Shirt",
+ "article": "6014795-008",
+ "color_tr": "Siyah",
+ "price_try": 2490.0,
+ "list_price_try": 2490.0,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": true
+  },
+  {
+   "label": "S",
+   "in_stock": false
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  },
+  {
+   "label": "XL",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://img-underarmour.mncdn.com/products/2026/07/07/183654/68b8bd1c-1e85-431c-8583-9fa0398a1bc8_size625x921_cropCenter.jpg",
+  "https://img-underarmour.mncdn.com/products/2026/07/07/183654/452db393-73ed-4066-8770-532f0d8f1dbe_size625x921_cropCenter.jpg",
+  "https://img-underarmour.mncdn.com/products/2026/07/07/183654/e209cacf-d70a-4296-873e-e0c89b5b3863_size625x921_cropCenter.jpg"
+ ],
+ "description_tr": "Bu uzun kollu mock neck (yüksek yaka) model, yumuşak ribaanalı kumaşıyla gün boyu rahat hissetmenizi sağlar. Hafif ve esnek yapısıyla stüdyodan sokağa kadar her anınıza kolayca ayak uydurur. Ürün Özellikleri: Ribanalı dokuya sahip yumuşak pamuk karışımlı kumaş, esnek yapısıyla rahat bir kullanım sunar; 4 yöne esneyen yapısı her açıdan mükemmel hareket kabiliyeti sunar; Mock neck (yüksek yaka) tasarımı ekstra koruma sunar; Ana gövde kumaşı, aksesuar ve süslemeler hariç en az %30 geri dönüştürülmüş polyester içerir; Koku önleyici teknoloji kötü kokuları en aza indirir.",
+ "composition_tr": "57% Pamuk, 38% Polyester, 5% Elastan",
+ "care_tr": "",
+ "attributes": {
+  "Stil": "6014795",
+  "Kesim": "Dar Kalıp",
+  "Menşei": "Malezya",
+  "Renk detay": "Ultimate Black /  / White",
+  "Sezon": "FW26"
+ },
+ "how": "GET product page HTML (requests, Chrome UA). Akinon server-rendered. Title: h1.product-info__name. Price: <pz-price>2490 / og:price:amount / JSON-LD ProductGroup hasVariant offers. Article: 'Materyal Kodu: 6014795-008' (style 6014795 = productGroupID). Sizes: <pz-variant-option value=XS class=' stocktrue|stockfalse' label=XS> (value codes SM/MD/LG map to labels S/M/L). Description/composition/fit: pz-tab-content 'Ürün Özellikleri' + 'Teknik Özellikler' (Lif Bileşeni, Kesim, Menşei). Images: URLs under .../products/2026/07/07/183654/ on img-underarmour.mncdn.com with suffix _size625x921_cropCenter.jpg (largest variant served; bare/larger suffixes return a smaller 23 KB file).",
+ "problems": "Per-size stock is only true/false (class stocktrue/stockfalse), no counts. No care instructions on page. No crossed-out price shown (list = price). Only 3 images found for this colour (gallery thumbnails; JSON-LD lists one image per colour). Colour 'Siyah' is the shop's label (internal 'Ultimate Black / White')."
+}

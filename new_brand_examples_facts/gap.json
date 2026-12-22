@@ -1,0 +1,53 @@
+{
+ "brand": "GAP",
+ "url": "https://gap.com.tr/favorite-gap-logo-bisiklet-yaka-t-shirt-1189068-beyaz/",
+ "gender": "women",
+ "title_tr": "Favorite Gap Logo Bisiklet Yaka T-Shirt",
+ "article": "1189068",
+ "color_tr": "Beyaz",
+ "price_try": 1999.95,
+ "list_price_try": 1999.95,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": false
+  },
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  },
+  {
+   "label": "XL",
+   "in_stock": true
+  },
+  {
+   "label": "XXL",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://8f7eaa-gap.akinoncloudcdn.com/products/2026/11/19/827941/663b4bb4-a28b-4504-a45d-d54b072163ab_size2880x4320_cropCenter.jpg",
+  "https://8f7eaa-gap.akinoncloudcdn.com/products/2026/11/19/827927/fbd7c908-8ff9-4c8c-8b9c-7e21bded0fa8_size2880x4320_cropCenter.jpg",
+  "https://8f7eaa-gap.akinoncloudcdn.com/products/2026/11/19/827927/89a819fb-8787-42f3-a967-1510c3e26d41_size2880x4320_cropCenter.jpg",
+  "https://8f7eaa-gap.akinoncloudcdn.com/products/2026/11/19/827927/002bcad5-00d2-4341-98ed-4bf618164d8a_size2880x4320_cropCenter.jpg"
+ ],
+ "description_tr": "Şıklığı ve konforu bir arada sunan bu kadın T-Shirt, Soft jersey knit kumaşıyla gün boyu rahatlık sağlar. Uzun kollu tasarımı ve klasik crewneck yaka detayıyla her ortamda şıklığınızı tamamlayacak. Ön kısmındaki Gap logo, zarif bir dokunuş katarken, stilinizi ön plana çıkarır. Hem günlük hem de özel anlar için ideal bir seçim olan bu T-Shirt ile gardırobunuza modern bir parça ekleyin.",
+ "composition_tr": "%100 Pamuk",
+ "care_tr": "Soğuk Makinede Yıkayın, Düşük Isıda Kurutun.",
+ "attributes": {
+  "Kesim": "Düz, rahat kesim. Kalçaya kadar iniyor.",
+  "Desen": "Logo",
+  "Cinsiyet": "kadin",
+  "Kol Boyu": "Long Sleeve"
+ },
+ "how": "GET product page HTML (requests, Chrome UA). Akinon server-rendered page. JSON-LD Product: name, image[4], additionalProperty (Renk, Materyal incl. care), offers price 1999.95. Sizes+stock: <pz-variant-option value=\"S\" label=\"S\" stock=\"9\"> inside pz-variant name=Beden. Article/description/fit: <pz-expandable title='Ürün İçeriği'> ('Ürün Kodu: 1189068') and title='Kesim ve Beden'. Images: JSON-LD URLs with the '_size2880x4320_cropCenter' suffix added (that suffix is how the page's own gallery serves large versions). Category: /kadin-t-shirt/.",
+ "problems": "No crossed-out price (list = price; dataLayer old_price also 1999.95). Page 'Ürün Kodu' in the header is the per-size SKU (323932724 for the XL variant); I used the style number 1189068 from the description block. Stock counts XS0 S9 M6 L10 XL6 XXL2 (stock attr on options). Gap's JSON-LD labels it 'Long Sleeve' while title has no sleeve info."
+}

@@ -1,0 +1,4 @@
+{
+ "brand": "Ralph Lauren",
+ "failed": "https://www.ralphlauren.com.tr/ redirects to https://www.ralphlauren.global/tr/en; plain GET gave 403 (Akamai). One try in Playwright with installed real Chrome (headless, tr-TR): still 403, page title 'Access to this page has been denied'. Stopped, no workaround attempted."
+}

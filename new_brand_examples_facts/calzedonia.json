@@ -1,0 +1,51 @@
+{
+ "brand": "Calzedonia",
+ "url": "https://www.calzedonia.com/tr/product/pamuklu_tayt-MIP026.html?dwvar_MIP026_Z_COL_COLLD=019",
+ "gender": "women",
+ "title_tr": "Pamuklu Tayt",
+ "article": "MIP026 019",
+ "color_tr": "Siyah",
+ "price_try": 1990.0,
+ "list_price_try": 1990.0,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": true
+  },
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  },
+  {
+   "label": "XL",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://www.calzedonia.com/on/demandware.static/-/Sites-CAL_EC_COM/default/dw71566238/images/MIP026019-M.jpeg",
+  "https://www.calzedonia.com/on/demandware.static/-/Sites-CAL_EC_COM/default/dw2d238841/images/MIP026019-FI.jpeg",
+  "https://www.calzedonia.com/on/demandware.static/-/Sites-CAL_EC_COM/default/dw54fdd455/images/MIP026019-BI.jpeg",
+  "https://www.calzedonia.com/on/demandware.static/-/Sites-CAL_EC_COM/default/dw143104fa/images/MIP026019-DT1W.jpeg",
+  "https://www.calzedonia.com/on/demandware.static/-/Sites-CAL_EC_COM/default/dw27c539c5/images/MIP026019-F.jpeg"
+ ],
+ "description_tr": "Gün boyu yüksek konfor sunan, yumuşak ve nefes alan pamuktan yapılmış kadın tayt. Yüksek belli tasarımıyla silueti öne çıkaran bir görünümü vardır. Kaliteli kumaşıyla hem dayanıklı hem giyimi keyiflidir. Lastikli bel bandı vücudu nazikçe sararak taytın her zaman konforlu bir şekilde yerinde kalmasını sağlar.",
+ "composition_tr": "%92 Pamuk, %8 Elastan",
+ "care_tr": "",
+ "attributes": {
+  "Model bilgisi": "Modelin boyu 175 cm, giydiği beden M. Bel: 70 cm / Kalça: 96 cm.",
+  "Stil kodu": "MIP026",
+  "Kategori": "Kadin / Tayt & pantolon / Pamuklu tayt",
+  "Özellikler": "featureKeys: elastic-waistband, non-see-through, stretch-fabric",
+  "Care code": "G"
+ },
+ "how": "GET product URL with plain requests (Salesforce PWA Kit). Product JSON-LD (script type ld+json) gives name, color, price 1990 TRY, availability. <script id=mobify-data> -> __PRELOADED_STATE__.__reactQuery.queries: entry whose data.id == 'MIP026_color_019' has variants[] (Z_TAGLIE_C027 size + orderable), c_mainComposition [{Pamuk 92},{Elastan 8}], longDescription, c_modelDescription, c_images.large[].absURL (this colour, jpeg), c_price.sales/list (list null).",
+ "problems": "Per-size stock quantity not in page; only orderable true/false per size (all 5 true; product-level inventory ats=50). Care instructions not given as text in the page state (only care code 'G' with icon folder), care_tr left empty. attributes 'non-see-through' feature key is translated by me from featureKey; fix if exact wording needed. Active promotion 3. ürüne -%50 does not change shown price."
+}

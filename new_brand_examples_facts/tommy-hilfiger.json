@@ -1,0 +1,47 @@
+{
+ "brand": "Tommy Hilfiger",
+ "url": "https://tr.tommy.com/kadin-full-needle-kazak_208800",
+ "gender": "women",
+ "title_tr": "Kadın Full Needle Kazak",
+ "article": "WW0WW52298C1G",
+ "color_tr": "Lacivert",
+ "price_try": 7469.0,
+ "list_price_try": 7469.0,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": true
+  },
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://st-tommy.mncdn.com/mnpadding/1000/1335/FFFFFF/Content/media/ProductImg/original/639307889144623688.webp",
+  "https://st-tommy.mncdn.com/mnpadding/1000/1335/FFFFFF/Content/media/ProductImg/original/639307889146186182.webp",
+  "https://st-tommy.mncdn.com/mnpadding/1000/1335/FFFFFF/Content/media/ProductImg/original/639307889147592426.webp",
+  "https://st-tommy.mncdn.com/mnpadding/1000/1335/FFFFFF/Content/media/ProductImg/original/639307889149154941.webp",
+  "https://st-tommy.mncdn.com/mnpadding/1000/1335/FFFFFF/Content/media/ProductImg/original/639307889150717486.webp",
+  "https://st-tommy.mncdn.com/mnpadding/1000/1335/FFFFFF/Content/media/ProductImg/original/639307889152280336.webp",
+  "https://st-tommy.mncdn.com/mnpadding/1000/1335/FFFFFF/Content/media/ProductImg/original/639307889153842509.webp"
+ ],
+ "description_tr": "Bu premium örgü kazak, zamansız bisiklet yaka tasarımı ve rafine marka detaylarıyla imza bir görünüm sunuyor. Ürün Özellikleri: Saf pamuk; Bisiklet yaka; Ribanalı yaka, manşetler ve etek ucu; Yaka iç kısmında küresel şerit; Yan kısımda Tommy Hilfiger el yazısı logo nakışı; Tommy Hilfiger markalama; Manşet üzerinde Tommy Hilfiger metal bayrak. Şekil ve Kalıp: Regular fit - Normal kesim.",
+ "composition_tr": "%100 pamuk",
+ "care_tr": "",
+ "attributes": {
+  "Kalıp": "Regular fit - Normal kesim",
+  "Yaka": "Bisiklet yaka",
+  "Menşei": "Vietnam"
+ },
+ "how": "GET product page HTML (requests, Chrome UA). Price: div.p-price .productp (also dataLayer price). Sizes+stock: <a data-js=size-item title=XS data-stock=4> in ul[data-js=size-options]. Images: mnpadding/1000/1335 URLs in page, gallery order. Code: 'Ürün Kodu' in #detail accordion / d-p-code. Colour: span.color.",
+ "problems": "Page lists only sizes that exist (all with stock>0, stock counts 4/5/6/4); no sold-out sizes shown. No care instructions on page. Title taken from og/twitter title (h1 is lowercase). Price 7.469 TL is high (wool-looking but 100% cotton)."
+}

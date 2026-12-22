@@ -1,0 +1,50 @@
+{
+ "brand": "Massimo Dutti",
+ "url": "https://www.massimodutti.com/tr/pamuk-kar%C4%B1s%C4%B1ml%C4%B1-dik-yaka-triko-ti%C5%9Fort-l06269106?pelement=70845616&colorId=812",
+ "gender": "women",
+ "title_tr": "Pamuk karışımlı dik yaka triko tişört",
+ "article": "6269/106",
+ "color_tr": "MELANJ GRİ",
+ "price_try": 3200.0,
+ "list_price_try": 3200.0,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": true
+  },
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  },
+  {
+   "label": "XL",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://static.massimodutti.net/assets/public/a8d7/1d76/22f740b89549/bfb587c9dc78/06269106812-o1/06269106812-o1.jpg?ts=1790173088814",
+  "https://static.massimodutti.net/assets/public/1fbd/12ae/619c4d7d8534/c0fb3911ce20/06269106812-o2/06269106812-o2.jpg?ts=1790173090881",
+  "https://static.massimodutti.net/assets/public/0b1d/4df4/e65747428465/e47fd0baf467/06269106812-o3/06269106812-o3.jpg?ts=1790173087317",
+  "https://static.massimodutti.net/assets/public/be6c/ca0c/03234d4db4d7/4a87fd5fa5b7/06269106812-o4/06269106812-o4.jpg?ts=1790173108722",
+  "https://static.massimodutti.net/assets/public/239b/3497/77a34a9f9024/896a2c7b558f/06269106812-o5/06269106812-o5.jpg?ts=1790173107352",
+  "https://static.massimodutti.net/assets/public/dae1/b9ba/41954204ad28/1e295c213b65/06269106812-o6/06269106812-o6.jpg?ts=1792503255876",
+  "https://static.massimodutti.net/assets/public/35a1/f189/fcde425c8b0b/850c0201b5fc/06269106812-o7/06269106812-o7.jpg?ts=1792503261378",
+  "https://static.massimodutti.net/assets/public/8d9b/026d/bb4243479021/1a4b9c031e84/06269106812-o8/06269106812-o8.jpg?ts=1792503263379",
+  "https://static.massimodutti.net/assets/public/9919/479a/369f460983fa/b5bd44c8cf1e/06269106812-o9/06269106812-o9.jpg?ts=1792503261104",
+  "https://static.massimodutti.net/assets/public/cfbd/1e17/a16a446f92e8/a7fe4765f3b4/06269106812-o10/06269106812-o10.jpg?ts=1792503263461"
+ ],
+ "description_tr": "Pamuk karışımlı kumaştan üretilmiş ince triko tişört. Dik yaka ve uzun kollu. Fitil şeritli.",
+ "composition_tr": "%93 pamuk, %7 kasmir",
+ "care_tr": "BEYAZLATICI KULLANILMAZ, 110ºC DERECEDE ÜTÜLEME, MERDANELI TEMIZLEME YAPILAMAZ, TETRAKLOROETİLEN KURU TEMİZLEME",
+ "attributes": {},
+ "how": "Plain HTTP gives a JS shell. In headless Chrome (Playwright, tr-TR) opened https://www.massimodutti.com/tr/ (storeId 34009471, catalogId 30359503 from /itxrest/2/catalog/store/34009471), then same-origin fetch from inside the page of the shop's own API: category tree /itxrest/2/catalog/store/34009471/30359503/category?languageId=-43&typeCatalog=1&appId=1 (women Tisortler id 2163898); /itxrest/3/catalog/store/34009471/30359503/category/2163898/product?showProducts=false&priceFilter=true&appId=1&languageId=-43 (ids); /itxrest/3/catalog/store/34009471/30359503/productsArray?categoryId=2163898&productIds=<ids>&appId=1&languageId=-43 -> colours, sizes[] (price in kurus 320000 = 3200 TL, visibilityValue SHOW/SOLD_OUT/COMING_SOON), detail.composition/care/xmedia. Product page (same URL) confirmed title, 3.200 TL, Ref. 6269/106, colour and description text.",
+ "problems": "Colour name as on page is 'Melanj Gri' (JSON: MELANJ GRİ), a melange grey. Stock per size from API visibilityValue (all 5 SHOW); no numeric stock; I did not open the Kumas/Bakim accordion, composition/care are from the API (care text is uppercase Turkish as in API). Only a few requests made to the site."
+}

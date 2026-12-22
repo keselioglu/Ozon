@@ -1,0 +1,67 @@
+{
+ "brand": "Lacoste",
+ "url": "https://www.lacoste.com.tr/urun/kadin-beyaz-tshirt-tf7215-004/",
+ "gender": "women",
+ "title_tr": "Kadın Relaxed Fit Bisiklet Yaka Beyaz T-Shirt",
+ "article": "TF7215.001",
+ "color_tr": "Beyaz",
+ "price_try": 3990.0,
+ "list_price_try": 3990.0,
+ "sizes": [
+  {
+   "label": "32",
+   "in_stock": false
+  },
+  {
+   "label": "34",
+   "in_stock": true
+  },
+  {
+   "label": "36",
+   "in_stock": true
+  },
+  {
+   "label": "38",
+   "in_stock": true
+  },
+  {
+   "label": "40",
+   "in_stock": true
+  },
+  {
+   "label": "42",
+   "in_stock": true
+  },
+  {
+   "label": "44",
+   "in_stock": false
+  },
+  {
+   "label": "46",
+   "in_stock": false
+  }
+ ],
+ "images": [
+  "https://261239-lacostetr.akinoncloudcdn.com/products/2026/10/27/267038/f49e0449-039f-4488-8635-04d572ba54a3.jpg",
+  "https://261239-lacostetr.akinoncloudcdn.com/products/2026/10/27/267038/775f50f5-757c-4fe5-ac9e-fb47b4bf86d8.jpg",
+  "https://261239-lacostetr.akinoncloudcdn.com/products/2026/10/27/267038/47400fb0-a782-4333-98df-8f8061beacc9.jpg",
+  "https://261239-lacostetr.akinoncloudcdn.com/products/2026/04/28/265134/471e2cdd-6a36-4bde-b778-da265063fe65.jpg",
+  "https://261239-lacostetr.akinoncloudcdn.com/products/2026/10/27/265136/c333595d-bb1f-4e7d-b6c2-ab024191043d.jpg",
+  "https://261239-lacostetr.akinoncloudcdn.com/products/2026/04/28/265133/01a50bff-13a1-4162-9e54-3bed5f5596de.jpg",
+  "https://261239-lacostetr.akinoncloudcdn.com/products/2026/10/27/267038/5938638a-cb92-47e7-a314-6871b9f2a3dc.jpg"
+ ],
+ "description_tr": "Rahat kesimi ve modern tasarımıyla dikkat çeken kısa kollu bisiklet yaka t-shirt, gün boyu konfor ve şıklık sunuyor. Yumuşak dokusuyla hareket özgürlüğü sağlarken, göğüste yer alan işlemeli timsah logosu tasarıma zarif ve ikonik bir detay katıyor. Hem günlük kullanım hem de sportif kombinler için ideal bir seçenek oluşturuyor. Zamansız stiliyle gardırobunuzun vazgeçilmez parçalarından biri haline geliyor. Relaxed fit; Bisiklet yaka; Kısa kollu; Göğüste işlemeli timsah logosu; %100 Pamuk; Model Boy: 179 cm, Beden: 36",
+ "composition_tr": "%100 Pamuk",
+ "care_tr": "30° 'de yıkanır; Ağartıcı kullanılmaz; Kurutma makinesinde kurutulmaz; Düşük sıcaklıkta ütülenir; Kuru temizleme yapılabilir",
+ "attributes": {
+  "Kalıp": "Relaxed Fit",
+  "Yaka": "Bisiklet Yaka",
+  "Kol Boyu": "Kısa Kollu",
+  "Desen": "Düz",
+  "Menşei": "Türkiye",
+  "Cinsiyet": "Kadın",
+  "Sezon": "26AW"
+ },
+ "how": "GET product page (requests, Chrome UA, ~5 MB). Site is Akinon Next.js: concatenate self.__next_f.push([1,\"...\"]) chunks (json-decode each), then in the stream: '\"product\":{\"pk\":132317...' has name, price/retail_price, productimage_set (image URLs), attributes (integration_erp_icerik composition, integration_wash/iron/... care, integration_kalem_icerik description, integration_model_renk article). Sizes+stock: '\"variants\":[' -> attribute_key integration_beden options {in_stock, label:'T34'}. JSON-LD on page gives name/price/material too. Category: /tshirt-koleksiyonu/ lists /urun/... links.",
+ "problems": "Lacoste TR women's sizes are numeric (32-46); the internal option labels are 'T32'..'T46', I report them without the T (filterable_size attribute shows plain numbers). No letter-size product found (men's T-shirt sizes 2-8). Article code: base TF7215 + colour 001 (integration_model_renk 'TF7215.001'; URL slug says tf7215-004, where 004 is the colour tone code); SKU 5257164 is for the T40 variant. Sizes 32, 44, 46 sold out. Image URLs not resized variants (akinoncloudcdn originals)."
+}

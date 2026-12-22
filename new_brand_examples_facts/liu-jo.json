@@ -1,0 +1,50 @@
+{
+ "brand": "Liu Jo",
+ "url": "https://liujo.tr/products/kesik-halka-detayli-tisort?variant=67746023506284",
+ "gender": "women",
+ "title_tr": "Kesik Halka Detaylı Tişört",
+ "article": "TA6098JS005-76009",
+ "color_tr": "Yeşil",
+ "price_try": 1859.4,
+ "list_price_try": 3099.0,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": true
+  },
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  },
+  {
+   "label": "XL",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://cdn.shopify.com/s/files/1/1008/2369/5724/files/TA6098JS005-76009-1.jpg?v=1795508265",
+  "https://cdn.shopify.com/s/files/1/1008/2369/5724/files/TA6098JS005-76009-2.jpg?v=1795508265",
+  "https://cdn.shopify.com/s/files/1/1008/2369/5724/files/TA6098JS005-76009-3.jpg?v=1795508265",
+  "https://cdn.shopify.com/s/files/1/1008/2369/5724/files/TA6098JS005-76009-4.jpg?v=1795508265",
+  "https://cdn.shopify.com/s/files/1/1008/2369/5724/files/TA6098JS005-76009-5.jpg?v=1795508264"
+ ],
+ "description_tr": "Pamuk ve bambu jarse T-shirt. Cut-out detaylı bisiklet yaka. Kısa kol. Regular fit",
+ "composition_tr": "Pamuk ve bambu jarse (no percentages on page)",
+ "care_tr": "",
+ "attributes": {
+  "Kalıp": "Regular fit",
+  "Yaka": "Bisiklet yaka",
+  "Kol": "Kısa kol",
+  "Ürün tipi": "T-SHIRT"
+ },
+ "how": "Turkish shop is https://liujo.tr (also https://www.liujo.tr), Shopify, operated by RND Yazilim ve E-Ticaret A.S. (liujo.com country selector -> 'Türkiye' -> https://www.liujo.tr). Collection JSON: https://liujo.tr/collections/kadin-ust-giyim-ve-tisort/products.json?limit=30 ; product JSON fields: title, body_html, variants[] (option1=Renk, option2=Beden, available, sku TA6098JS005-<colour code>-<size>, price, compare_at_price), images[] (colour images named by colour code 76009 = Yeşil). Product page plain GET also 200.",
+ "problems": "Only boolean availability per size (no quantity). Composition has no percentages and no care text on page/JSON (not found). Site also shows a campaign banner '2 ürüne %30, 3 ve üzeri %40 indirim' not included in price_try. Price shown 1859.40 with compare_at 3099.00 (40% off). Colour code to name mapping (76009=Yeşil) from variant->image association."
+}

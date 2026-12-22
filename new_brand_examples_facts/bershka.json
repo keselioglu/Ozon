@@ -1,0 +1,47 @@
+{
+ "brand": "Bershka",
+ "url": "https://www.bershka.com/tr/uzun-kollu-dantel-korse-ti%C5%9F%C3%B6rt-c0p234341902.html?colorId=800",
+ "gender": "women",
+ "title_tr": "Uzun kollu dantel korse tişört",
+ "article": "3533/710/800",
+ "color_tr": "Siyah",
+ "price_try": 1390.0,
+ "list_price_try": 1390.0,
+ "sizes": [
+  {
+   "label": "XS",
+   "in_stock": true
+  },
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://static.bershka.net/assets/public/4bbc/733f/5e494ffdac88/27b868131a31/03533710800-s/03533710800-s.jpg?ts=1788877371031",
+  "https://static.bershka.net/assets/public/6e03/ab55/880049a3af0e/7692dba58c0a/03533710800-b/03533710800-b.jpg?ts=1796814284907",
+  "https://static.bershka.net/assets/public/f0e2/93d0/fdbb468da11d/128029d2a67c/03533710800-a4o/03533710800-a4o.jpg?ts=1796814284614",
+  "https://static.bershka.net/assets/public/000d/ad41/93e648f39c7d/930743ffad9e/03533710800-a1t/03533710800-a1t.jpg?ts=1796639764932",
+  "https://static.bershka.net/assets/public/63ab/3c92/73964370b6b7/0e36967d2620/03533710800-a2d/03533710800-a2d.jpg?ts=1796639761562",
+  "https://static.bershka.net/assets/public/e652/d4d8/50f746d2a67f/87276f6c3c41/03533710800-a3o/03533710800-a3o.jpg?ts=1796639765157",
+  "https://static.bershka.net/assets/public/dbcf/55cf/0fe7416c9d57/f12edbec0c56/03533710800-p/03533710800-p.jpg?ts=1796639763283",
+  "https://static.bershka.net/assets/public/18d6/a149/0527498da2dd/c238ccddcc07/03533710800-a5o/03533710800-a5o.jpg?ts=1796639764084",
+  "https://static.bershka.net/assets/public/b06d/b3f0/499d421eaa86/4a0e2960e39e/03533710800-a7o/03533710800-a7o.jpg?ts=1796908847805"
+ ],
+ "description_tr": "",
+ "composition_tr": "%87 poliamit, %13 elastan; %95 polyester, %5 elastan",
+ "care_tr": "30ºC DE ELDE YIKAMA, BEYAZLATICI KULLANILMAZ, 110ºC DERECEDE ÜTÜLEME, KURU TEMİZLEME YAPILAMAZ, MERDANELI TEMIZLEME YAPILAMAZ",
+ "attributes": {
+  "Ürün etiketleri": "Dar, Coquette, Korse, Dantel, Festival, Uzun kollu, romantic"
+ },
+ "how": "Page loaded in headless Chrome via Playwright (UA Chrome/124, tr-TR; plain HTTP returns JS shell). Category page https://www.bershka.com/tr/kad%C4%B1n/highlight/yeni/ti%C5%9F%C3%B6rtler-ve-%C3%BCstler-c1010874645.html triggers XHR https://www.bershka.com/itxrest/3/catalog/store/44109521/40259537/productsArray?categoryId=1010874645&productIds=<ids> (storeId 44109521, catalogId 40259537); response gives per colour sizes[] (price in kurus, stock flag visibilityValue SHOW/SOLD_OUT), detail.composition/care, detail.xmedia image urls (static.bershka.net). Article taken from product page text 'REF.. 3533/710/800'. Size availability also checked in rendered page DOM (4 size buttons XS-L, none disabled). My own direct calls to itxrest category endpoints got 403/404, so I only read responses the page itself loaded.",
+ "problems": "Page description is empty (none on the page). Stock per size from API sizes[].visibilityValue (all four SHOW) and all 4 size buttons enabled in the page; no numeric stock. Colour is Siyah (JSON name), page shows SIYAH. Images in this JSON are the plain static.bershka.net delivery URLs (no size parameter). Direct calls I made to itxrest category endpoints got 404/403 (Akamai-style 'Service Unavailable' page) so I stopped calling the API myself and only used responses the page loaded itself."
+}

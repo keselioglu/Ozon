@@ -1,0 +1,40 @@
+{
+ "brand": "The North Face",
+ "url": "https://www.thenorthface.com.tr/unisex-60th-anniversary-2-relaxed-tisort-nf0a8h6ajk31",
+ "gender": "men",
+ "title_tr": "Unisex 60th Anniversary 2 Relaxed Tişört",
+ "article": "NF0A8H6AJK31",
+ "color_tr": "TNF Black",
+ "color_simple_tr": "siyah",
+ "price_try": 2399.0,
+ "list_price_try": 2399.0,
+ "sizes": [
+  {
+   "label": "S",
+   "in_stock": true
+  },
+  {
+   "label": "M",
+   "in_stock": true
+  },
+  {
+   "label": "L",
+   "in_stock": true
+  }
+ ],
+ "images": [
+  "https://cdn-tnf.sm.mncdn.com/content/images/thumbs/6a904265501183e7bb833beb_unisex-60th-anniversary-2-relaxed-tirt.jpeg",
+  "https://cdn-tnf.sm.mncdn.com/content/images/thumbs/6a904265501183e7bb833be0_unisex-60th-anniversary-2-relaxed-tirt.jpeg",
+  "https://cdn-tnf.sm.mncdn.com/content/images/thumbs/6a904265501183e7bb833bea_unisex-60th-anniversary-2-relaxed-tirt.jpeg",
+  "https://cdn-tnf.sm.mncdn.com/content/images/thumbs/6a904265501183e7bb833bdc_unisex-60th-anniversary-2-relaxed-tirt.jpeg",
+  "https://cdn-tnf.sm.mncdn.com/content/images/thumbs/6a904265501183e7bb833bee_unisex-60th-anniversary-2-relaxed-tirt.jpeg"
+ ],
+ "description_tr": "Onlarca yıllık keşif ve yeniliği yansıtan göz alıcı baskılara sahip bu kısa kollu tişört, 60 yıllık keşif serüvenini kutluyor. Yumuşak ve konforlu pamuk kumaşıyla, keşfetmekten hiç vazgeçmeyenlerin mutlaka sahip olması gereken bir ürün,",
+ "composition_tr": "%100 Pamuk",
+ "care_tr": "",
+ "attributes": {
+  "Ürün Menşei": "BANGLADEŞ"
+ },
+ "how": "Product page plain GET (same page found via https://www.thenorthface.com.tr/kadin/ust-giyim/t-shirt-ve-gomlek): embedded JSON Name, ShortDescription (Menşei + Kompozisyon), ProductPrice.PriceValue 2399.0 / OldPriceValue 0, ProductAttributeCombinations[].StockQuantity (Sku NF0A8H6AJK31) linked by attribute id to size options S/M/L (S=1, M=3, L=2); colour from 'Renk:' text on page ('TNF Black'); images from `fullimg: '...'` entries in the page script.",
+ "problems": "Product is UNISEX (title 'Unisex'); gender set to men as a guess for the listing, it was found in the women's category. The page JSON also mentions SKU NF0A8H6A0UZ1 (another colour merged into the page); images are the first 5 of the page gallery (og:image is the first), but the gallery lists 17 unique images and I could not fully separate colours, so check the images are the black one. Stock is low (1-3 per size). No care text and no fit rows on page."
+}
