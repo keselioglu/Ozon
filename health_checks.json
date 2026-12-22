@@ -237,6 +237,28 @@
    "task": "OzonSales_NewProductsStock"
   },
   {
+   "id": "job-oysho",
+   "name": "Oysho nightly job ran",
+   "why": "Owner 2026-12-22: Oysho is the third brand; the 00:30 job reads the Oysho shop, keeps the OYSH- offers' stock right and adds new Oysho products (panties and slippers urgent). Without it Oysho offers keep stale stock and nothing new is added.",
+   "kind": "scheduled_task",
+   "task": "OzonSales_Oysho"
+  },
+  {
+   "id": "log-oysho",
+   "name": "Oysho nightly job finished cleanly",
+   "why": "No Done line means the Oysho catalogue read, stock or upload failed: Oysho stock not updated and no new Oysho offers that night.",
+   "kind": "log",
+   "glob": "oysho_{date}.log",
+   "must_match": [
+    "Finished with exit code 0\\s*$",
+    "^Done\\. Oysho \\d{4}-\\d{2}-\\d{2}:"
+   ],
+   "must_not_match": [
+    "Traceback \\(most recent call last\\)"
+   ],
+   "task": "OzonSales_Oysho"
+  },
+  {
    "id": "log-fix-errors",
    "name": "Product error fixer finished cleanly",
    "why": "No crash in the fixer, and its Done line carries the count of offers with Ozon errors that the Daily tasks card shows.",

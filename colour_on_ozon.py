@@ -52,6 +52,8 @@ RULE_TEXT = ("On Ozon is decided per colour (owner 2026-12-22): a product page c
 BRAND_RULES = {
     "M&S": "T-code + the page's colour (ms_verdict)",
     "H&M": "the 10-digit article, which is one colour (product_rules.live_hm_tokens, hm_inventory)",
+    "Oysho": "the 10-digit article (display reference + colour id), one colour; an old hand-added offer with only "
+             "the display reference counts the whole style as on Ozon (oysho_catalog.is_on_ozon)",
 }
 
 # reasons (the list entry's `ozon_colour`); ON = counts as on Ozon

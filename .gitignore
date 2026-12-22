@@ -164,3 +164,11 @@ ms_colour_names.json
 ms_colour_names.json.tmp
 new_brand_examples_translations.json
 new_brand_examples_photos/
+
+# Oysho nightly job (oysho_daily.py, owner 2026-12-22); oysho_rules.json stays tracked
+oysho_catalog.json
+oysho_translations.json
+oysho_submitted.json
+oysho_photos/
+oysho.lock
+oysho_*.log

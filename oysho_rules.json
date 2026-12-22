@@ -1,0 +1,12 @@
+{
+ "_doc": "Oysho nightly job (oysho_daily.py). daily_offers = new Oysho offers a night. priorities: Oysho/<label> -> urgent | medium | never; a label not listed is medium. Owner 2026-12-22: panties, pajamas, slippers urgent, bras never, others medium.",
+ "daily_offers": 500,
+ "priorities": {
+  "Oysho/Underwear": "urgent",
+  "Oysho/Underwear Set": "urgent",
+  "Oysho/Pajama": "urgent",
+  "Oysho/Slippers": "urgent",
+  "Oysho/Flip-flops": "urgent",
+  "Oysho/Bra": "never"
+ }
+}

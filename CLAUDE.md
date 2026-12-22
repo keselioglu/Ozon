@@ -33,6 +33,7 @@ start-when-available, no parallel instance):
 | every 30 min, 24 h (00:20, 00:50, ...) | `OzonSales_ProductDetails` | `hidden_launch.pyw` -> `run_product_details.bat` | `product_details_reader.py` (task #438, epic #435 phase 3): the product pages of products NOT on Ozon yet are read slowly into `product_db.sqlite` (sizes + stock, colours, price, photos, description facts, composition, care, attributes), urgent categories first, "never" categories skipped. M&S up to 300 pages / 12 min a run, not 00:05-07:00; H&M one group of at most 15 pages a run, 20-30 s apart, not 00:05-05:00, a 403 ends the group. No Ozon call, nothing on screen. Registered automatically by the H&M rolling job's launcher (`run_hm_rolling_stock.bat` -> `ensure_scheduled_tasks.py` -> `install_product_details_task.py` when the task is missing; no owner action). Log `product_details_YYYY-MM-DD.log`, last line `Done. Product details YYYY-MM-DD HH:MM: M&S read a (failed b), H&M read c (failed d, blocked yes/no); still waiting: M&S x, H&M y.` (see "Product details reader") |
 | 00:10, at most until 08:00 (was 03:00 until 2026-12-16) | `OzonSales_DailyNewProducts` | `hidden_launch.pyw` -> `run_new_products.bat` | `run_new_products.py --product-list` (task #441: ready products come from `product_db.sqlite`, only their price / stock is refreshed, the site read is the fallback; owner 2026-12-16, see "New products: 00:10 start, slow H&M read, H&M limit"): product list, H&M product pages slowly until 04:30, then M&S (which also makes up what H&M did not deliver), upload after 03:00. Before: new M&S + H&M offers from the two all-products pages (M&S tum-urunler, H&M women view-all), urgent categories first (2026-12-14). Each new product's description is 300-480 characters, written from the full source page facts (M&S: description paragraph, detail bullets, composition, care; H&M: description, composition, care, colour, product attributes; task #398, see "New products' descriptions"). Log ends with `Done. New products <date>: ...` (task #370) |
 | 08:30 | `OzonSales_NewProductsStock` | `hidden_launch.pyw` -> `run_new_products_stock.bat [dryrun\|apply]` | `push_new_products_stock.py` (owner 2026-12-18): stock for the day's new M&S offers still at 0 on Ozon. The new products job pushes stock 30 s after the import, while Ozon is still moderating; 500-1,100 rows a day failed "Product is not moderated" (12-18: 664 of 958 new M&S offers at 0 until 01:00). Takes today's M&S ids from `new_items_submitted.json` (UTC date must be today), keeps those created (sku) with 0 in every warehouse, reads their M&S pages with `refresh_live_stock.build_stock_updates_for_url` (same identity rules), caps 0/1/2, routes, pushes with `refresh_live_stock.push_stock_updates`. Never writes `stock_update_history.jsonl` / `ms_stock_last_run.json` (the Overview reads those); one line per run in `new_products_stock_history.jsonl`. H&M new offers are left to the rolling job. Log `new_products_stock_YYYY-MM-DD.log` ends `Done. New products stock <date>: ...`. Installer `install_new_products_stock_task.py` (`--go-live` = apply). Checks `job-new-products-stock`, `log-new-products-stock` |
+| 00:30, at most 7 h | `OzonSales_Oysho` | `hidden_launch.pyw` -> `run_oysho.bat [dryrun\|apply]` | `oysho_daily.py` (owner 2026-12-22, the third brand): Oysho Turkey catalogue through the shop's own API (headless Chrome, ~8 min), stock 2/0 for the `OYSH-` offers, new Oysho products (panties / panty sets / pajamas / slippers / flip-flops urgent, bras never, others medium; `oysho_rules.json` 500 offers a night) uploaded after 03:05. Log `oysho_YYYY-MM-DD.log` ends `Done. Oysho <date>: ...` (see "Oysho: the third brand") |
 | 05:00 | `OzonSales_DailyPriceUpdate` | `run_price_update.bat` | `refresh_prices.py`, `find_missing_costs.py`, `daily_price_update.py --apply` (ladder + Elastic Boosting price, owner 2026-12-15; rule of 2026-12-17), `price_verify.py` (every offer read back from Ozon), `archive_pending.py`, `price_management.py` |
 | 06:30 | `OzonSales_DailyFixProductErrors` | `run_fix_product_errors.bat` | `fix_product_errors.py --apply`: fix or archive offers not for sale because of Ozon card errors; first rule: an error offer created more than 3 months (90 days) ago is archived whatever the code, except taken-off-sale offers and ones we fixed < 2 days ago (see below). Log ends with `Done. N with Ozon errors (...)` |
 | 07:30 | `OzonSales_DailyContent` | `run_content.bat` | `improve_content.py --only annotation --limit-offers 100 --max-minutes 100`, then (task #397) `improve_content_hm.py --only annotation --limit-offers 50 --max-minutes 50` (150 offers a day in all, inside the task's PT3H limit; both parts always run, same log): content development, goal rating >= 80 for every product. Phase 1 (owner 2026-12-01): descriptions only, 300-480 characters, where Ozon's 100-500 condition is unmet or (task #396) the live text is under 300 characters and the source page has real facts, written from them (fabric mix, fit, length, sleeve, care, colour); the same push sets Состав / Уход to the source label where they differ. M&S facts: the M&S page; H&M facts: `hm_product_facts.json` from the H&M stock job's product-page reads (the 02:00 job until task #401's go-live, then `hm_rolling_stock.py`; the H&M part never opens H&M). Each part's log ends with `Descriptions (M&S): ...` / `Descriptions (H&M): candidates N offer(s), rewritten M offer(s), ...` then its `Done.` line (see Content rating); the Yandex media host Ozon downloads from is live since 2026-12-19 (MEDIA_S3_* in .env, `media_storage.py`, see "Size charts in Russian"), so photo/video uploads to Ozon are solved; this job still pushes descriptions only (`--only annotation`) until the owner turns photos/video on. A part whose brand's batch lowered the rating yesterday pushes nothing (`STOP:`, exit 2); the .bat exits with the first non-zero code of the two and writes one `Finished with exit code N` line |
@@ -2509,6 +2510,57 @@ BER, MAN, MASS, OYSH, PULL; new: VS, BOSS, DIESEL, RL, LAC, TNF, COL, UA, LIU).
   (only "Levi's"). Hugo Boss' Turkish site is a catalogue without prices (it sends buyers to Trendyol); Diesel has
   no Turkish shop; ralphlauren (Akamai) and shop.mango.com product pages answer 403 to automated reading and
   were left alone. Liu Jo's Turkish shop is liujo.tr (Shopify).
+
+## Oysho: the third brand (`oysho_daily.py`, owner 2026-12-22)
+
+Owner 2026-12-22: "we continue with Oysho. Create tasks to start Oysho as our new brand. daily product add, stock
+update, price management, campaigns all same ... make the system start loading new products tonight. Panties,
+pajamas, slippers are urgent categories others are medium bras are never."
+- **Task** `OzonSales_Oysho`, daily 00:30, PT7H, hidden (pythonw `hidden_launch.pyw` -> `run_oysho.bat [dryrun|apply]`),
+  `python install_oysho_task.py [--go-live | --dry-run]`. Log `oysho_YYYY-MM-DD.log`, last line `Done. Oysho <date>:
+  catalogue N colour(s) (complete yes|no); stock L live offer(s), C changed; new: created K offer(s), not imported M`.
+  Checks `job-oysho`, `log-oysho`. History `oysho_history.jsonl` (one line a run: catalogue, stock, new).
+- **Shop read** (`oysho_site.py`): Oysho (Inditex) answers a plain request with a JavaScript shell, so a headless
+  system Chrome (Playwright, `executable_path` = installed Chrome, its own throwaway context, never the H&M Chrome)
+  opens the home page and calls the shop's JSON API (`itxrest`, store 64009621) with a same-origin fetch: the category
+  tree, each "view all" category's product ids, `productsArray` in batches of 30. One request every 2-3.5 s, about 140
+  requests, ~8 min; a 403 / 429 raises `OyshoBlocked` at once (no retry, the run stops reading). Size in stock =
+  `visibilityValue` SHOW (`isBuyable` is true for sold-out sizes too). Prices in kuruş. 2026-12-22: 2,831 products,
+  2,441 colours, no block. The catalogue is saved to `oysho_catalog.json`.
+- **Mapping** (`oysho_catalog.py`, pure): one Ozon page per Oysho colour; offer_id `OYSH-<10-digit article>-<size>`
+  (article = display reference "7593/896" + colour id "800"), 8292 `OYSH-<display reference digits>`. Category from
+  the shop's family first: Külot Paketi = panty set (970617577), Parmak Arası Terlik = flip-flops (91277, shoes
+  15621048), a "terlik" in Ayakkabı = house slippers (96766), Sutyen = Bra (never), bikini parts / Mayo = Swimwear;
+  bags, hair accessories, hats, boots, sport shoes, other shoes, scarves, gloves, glasses, towels, cosmetics are not
+  added (`SKIP_FAMILIES`); everything else through `hm_catalog.classify` on the Turkish name. Sizes: letters / trouser
+  numbers by the H&M table, socks universal; shoes: the EU number is the Russian size (4298, `SHOE_SIZE_IDS`, as the old
+  hand-added Oysho slippers did) and a pair size "36/37" gives two offers. Shoe items carry only the shoe types'
+  attributes (`SHOE_ATTR_IDS`). Colours: Oysho's upper-case Turkish names (Turkish I/İ folded) through `OYSHO_COLORS`,
+  then hm_catalog's table, then the base colour word; 30 of 2,441 unmapped -> skipped. Price TRY x 0.083, the price
+  limits of `new_product_rules.json`.
+- **On Ozon** (`colour_on_ozon.BRAND_RULES["Oysho"]`): a colour is on Ozon when its 10-digit article is in an offer
+  (live or archived); the old hand-added offers (`OYSH-2013/598/990-XL`, `OYS-1048/180-VIZON-V3`) carry the display
+  reference with slashes: 10 digits = that article, 7 digits = the whole style counts as on Ozon (colour unknown).
+- **Stock**: created, not archived `OYSH-<article>-` offers: 2 when Oysho shows the size, 0 when not; an article
+  missing from the shop -> 0 only after a complete catalogue read, and none zeroed when that would be over 30% of the
+  live offers. `update_stocks.push_stock_updates_for` (0/1/2, $60 routing). Cost rows `oysho_price_history.jsonl`
+  `{date, at, offer_id, cost_try, brand "Oysho"}`.
+- **New products**: priorities and the daily number in `oysho_rules.json` (tracked): `daily_offers` 500,
+  `Oysho/Underwear`, `Underwear Set`, `Pajama`, `Slippers`, `Flip-flops` urgent, `Oysho/Bra` never, any other label
+  medium. Urgent labels take turns first, then medium ones, until the day's number of offers is built (nothing built
+  after 06:00). Russian texts by Haiku (`auto_translate.generate_translation`, the brand words swapped as in
+  `new_brand_examples.system_prompt`, the category from Oysho's family; cached per article in
+  `oysho_translations.json`); photos (up to 8) copied to our media host, because Ozon's downloader is refused by
+  static.oysho.net. Then it waits for the Ozon day (03:05 local), reads the daily_create quota (whole products that
+  don't fit are dropped), uploads, waits for the import and the prices, pushes stock 2, and 15 min later pushes again
+  what Ozon still shows at 0 ("not moderated"). The Oysho upload comes before the 06:30 M&S / H&M upload, so their job
+  trims to what is left of the quota (`trim_to_quota`): Oysho's 500 come out of the day's 2,000.
+- 2026-12-22 dry run: 1,715 colours addable (urgent: panty sets 77, panties 23, flip-flops 20, house slippers 4;
+  Oysho Turkey sells **no pyjamas**), 127 already on Ozon, 66 bras left out (never).
+- **Not done yet** (Dev Manager tasks): the 05:00 price job's ladder / Elastic Boosting for Oysho (its `brand_of`
+  only knows M&S and H&M, so Oysho offers keep the upload price), the app (New Product Adding rows / priorities,
+  Daily tasks card, Overview, Price Management), `oysho_daily.py` in Dev Manager's merge guard.
+- Tests: `tests/test_oysho.py`.
 
 ## Task status (`task_status.py`)
 
