@@ -1453,7 +1453,8 @@ before / set 8292 is in gitignored `review_merge_log.jsonl` (undo: re-import `be
 
 Owner: "i want this size chart as jpeg for every category for ms and hm seperately. after we will add these to live
 ozon products as product photo. so make it russian. first put them in UI w translations next to photo and i will give
-go to add to products". **Built and shown only: nothing has been sent to Ozon.** Adding them waits for the owner's go.
+go to add to products". **Live since 2026-12-22** (owner's go, see "Russian sizes"): the first page carries its chart;
+the rest goes out page by page with `size_chart_push.py --apply --limit N`, and new listings get theirs at upload.
 - **Run**: `python size_guides.py [--brand M&S|H&M] [--no-hm-read] [--force-hm]` (manual, no scheduled task). It
   reads Ozon (read-only: `/v3/product/list` ids, then `/v4/product/info/attributes` by product_id; with only a
   visibility filter that call answered 404), groups every live offer by brand (`daily_plan.brand_for_offer_id`),
@@ -1570,7 +1571,11 @@ go to add to products". **Built and shown only: nothing has been sent to Ozon.**
     line), so **no listing carries a chart now**. Plan of 2026-12-19 17:52 (live data): 27,035 listings to edit
     on 5,165 pages (12,356 with a size change on 3,493 pages; 14,679 chart only); waiting: colours on 102 pages
     with old-style offer ids (383 size changes) and on 24 pages the rules hold (110 size changes, 337 charts); no
-    chart: 752 old-style ids, 350 children's sizes, 7 with 15 photos. The rollout waits for the owner's go.
+    chart: 752 old-style ids, 350 children's sizes, 7 with 15 photos.
+  - **First live page 2026-12-22 15:04-15:06** (owner's go): M&S T50008453T bright green mini skirt, Ozon page
+    model 7046849360 (sku 6697368616), 9 listings: 9 charts (`ms_women_skirt`, Ozon copy multimedia-1-b/22659168323),
+    4 Russian sizes (UK 16-22: 50/52/54/56 -> 52/54/56/58) and 7 SEO fields (rulebook v3, `--extra-attrs`) in one
+    edit each; all 9 verified, still for sale, no Ozon error, price unchanged.
   - **No adult chart on a children's product** (`kids_size`, skip reason `SKIP_KIDS`): a listing whose own size
     is an age in months or years (maker size "18-24 Ay", "7-8 Yaş", or the offer id's last part) gets no chart;
     the size rules leave it alone too (its size is not readable). 2026-12-19: 350 such live listings, M&S baby
@@ -1585,8 +1590,9 @@ go to add to products". **Built and shown only: nothing has been sent to Ozon.**
 Owner 2026-12-19, after the review page and list (`size_guides/ru_size_proposal.html` / `.xlsx`: Ozon's own size
 chart plus four other Russian tables per gender): "we will do all these changes but we will edit other things with
 the product same day to stay under edit limit. Record your suggestions and update size charts locally and be ready
-and inform all files to make changes live in Ozon". **Recorded, charts rebuilt, go-live path ready; nothing has
-been changed on Ozon.** The live listings change only on the owner's go.
+and inform all files to make changes live in Ozon". **Live since 2026-12-22** (owner: "Turn the switch on now"):
+`NEW_PRODUCTS_LIVE = True` (commit 969fc24), first page done (see "The size edit"); the other live listings follow
+page by page (step 3 below). tests/conftest.py runs every test with the switch off.
 
 - **Why**: one table set every Russian size (attribute 4295): letters XS 42, S 44, M 46, L 48 ..., M&S UK + 34, H&M
   EUR + 6, men too. It lists the big sizes too small: H&M XL (bust 107-119 cm) was 50, Ozon's own chart says 56;
@@ -1635,7 +1641,11 @@ been changed on Ozon.** The live listings change only on the owner's go.
   Undo of a size: the same edit with the log's `ru_before`.
 - **Other edits in the same product edit**: `size_chart_push.push_row` builds ONE import item per listing from the
   live record (`images`, `attr_overrides`); another approved change (a name, a description, an attribute) rides
-  along by adding it there, so a listing still costs one daily_update.
+  along by adding it there, so a listing still costs one daily_update. Since 2026-12-22: `--extra-attrs FILE` (JSON
+  `{offer_id: {attr_id: [values]}}`, needs `--offer-id`): those attributes go in the same import, are verified on
+  the re-read (`has_attr_values`) and logged with `extra_before` (the undo) / `extra_after`; identity and size
+  attributes and the rulebook's review-only 10096 / 4655 are refused (`EXTRA_FORBIDDEN`). The name (4180) is not
+  an attribute override and can't ride along this way.
 - **Waiting / known limits**: listings with old-style offer ids (MARKS-, MARK-, MAR-, SML-, HM1-, 1-: 383 size
   changes, 752 charts) are outside `content_media`'s checked edit; the 24 pages the rules hold; children's
   products filed as adult (350 listings with a size in months / years: no chart, no size change; M&S men's
@@ -1693,6 +1703,13 @@ possible", Haiku only for wording; no Ozon writes and no paid benchmark until th
   checks that a detail exists, not where: offer 11 got "вырезы на спинке" (back cut-outs) from a neckline cut-out
   and passed; spelling is not checked. Re-check a run for free with `--cap 0.0001` (a cache miss is then refused,
   never paid).
+- **Rulebook v3** (owner 2026-12-22, `Downloads\Ozon_SEO_Claude_Kit_v3.zip`: `Ozon_SEO_Rulebook_v3.md`, `policy_v3.json`,
+  `reference/catalog.json` 210 type paths, `reference/paragraphs.json`; the 20 offers and the query CSV are the v2
+  files unchanged). Differences that the pipeline does not follow yet: 4180 is preview-only while Ozon's naming
+  mode is generated or unknown (the pipeline proposes titles; its title check wants the type first, v3's examples
+  start with the audience); new fields 4495 / 4389 / 4300 / 11254 / 21837 and the specialist rules (never
+  "Повседневный" by default, plus size only from Russian 52). First live page by v3, by hand + `validate.check_4191`,
+  through the size edit: M&S T50008453T bright green skirt 2026-12-22 (see "The size edit").
 - Tests: `tests/test_seo_pipeline.py` (synthetic, always run), `tests/test_seo_pipeline_kit.py` (real kit files,
   skipped without `seo_kit/`).
 
