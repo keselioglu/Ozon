@@ -2708,6 +2708,21 @@ equal to `daily_price_update` / `elastic_campaign` and checks the bat header. So
   either is above 0; all warnings. No examples panel and no Ozon read: the
   card only reads the history file.
 
+- `OzonSales_Oysho` (task #460, the nightly 00:30 Oysho run, `oysho_daily.py`): key `oysho`, from the
+  last valid line of `oysho_history.jsonl` (the 64 KB tail, the whole file only when the tail has no valid
+  line; `task_status._oysho_metrics`): `date` (the line's `date`, else the local date of `finished_at` /
+  `at`), `finished_at`, `apply`, `error`, `catalogue_colours` / `catalogue_products` / `catalogue_complete` /
+  `catalogue_error` (hist `catalogue`), `stock_live` / `stock_decided` / `stock_changed` / `stock_pushed` /
+  `stock_note` (`run_stock`'s live / decided / changed / pushed / note), `new_candidates` / `new_sent` /
+  `new_created` (`imported`) / `new_not_imported` / `new_stock_pushed` (hist `new`). A part the run did not
+  reach stays None (a dash, never 0). No file or no valid line: no entry and no error. Not in
+  `TASK_METRIC_APPLIES`: the card "Oysho (nightly)" is built by the pure `planner_ui.oysho_metrics(entry,
+  today)` with six metrics: Catalogue colours, Stock: live offers, Stock changed, New offers created, Not
+  imported (warning above 0), Candidates; note parts joined with " · ": "counts from <date> (latest run not
+  recorded)", "error: ..." (critical), "catalogue read incomplete (...)", the stock note, "dry run (nothing
+  pushed to Ozon)". Title bar in `BRAND_COLORS["Oysho"]` (`TASK_BRANDS`). No new health check: `job-oysho` /
+  `log-oysho` cover the job.
+
 A metric that doesn't apply to a task, or one that has no value (e.g. an
 older record), shows `—`. MandsOzon* tasks and unmapped tasks get all `—`.
 If a record isn't from today, the card keeps its counts and adds a warning

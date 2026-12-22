@@ -607,3 +607,75 @@ def test_hm_rolling_metrics_only_skipped_runs_and_dry_runs(tmp_path):
         json.dumps(_rolling_line("2026-12-15", "2026-12-15T00:05:00", apply=False)) + "\n", encoding="utf-8")
     r = ts.load_task_metrics(tmp_path, today="2026-12-15")[0]["hm_rolling"]
     assert r["apply"] is False and r["sku_stock_checked"] == 40
+
+
+# --- task #460: the nightly Oysho run (oysho_history.jsonl) ----------------------------------------------
+
+OYSHO_OK = {"date": "2026-12-22", "at": "2026-12-22T00:30:01", "apply": True,
+            "catalogue": {"products": 410, "colours": 812, "complete": True, "error": None},
+            "stock": {"live": 71, "decided": 70, "changed": 9, "pushed": True, "note": None,
+                      "in": 60, "sold_out": 5, "size_gone": 2, "gone": 3, "unknown": 0},
+            "new": {"candidates": 640, "available": {"Oysho/Bra": 40}, "skips": {}, "built_products": {},
+                    "quota_left": 1800, "sent": 120, "imported": 112, "not_imported": 8, "stock_pushed": 112,
+                    "stock_zero_after": 3},
+            "finished_at": "2026-12-22T04:10:00"}
+
+
+def test_oysho_task_key():
+    assert ts.TASK_METRIC_KEYS["OzonSales_Oysho"] == "oysho"
+    assert ts.metric_key_for_task(r"\OzonSales_Oysho") == "oysho"
+    assert ts.metric_key_for_task("ozonsales_oysho") == "oysho"
+
+
+def test_oysho_metrics_from_history(tmp_path):
+    older = dict(OYSHO_OK, date="2026-12-21", stock=dict(OYSHO_OK["stock"], changed=99))
+    _jsonl(tmp_path / "oysho_history.jsonl", older, OYSHO_OK)
+    m, errors = ts.load_task_metrics(tmp_path, today="2026-12-22")
+    assert errors == [] and set(m) == {"oysho"}
+    o = m["oysho"]
+    assert o["source"] == "oysho_history.jsonl"
+    assert o["date"] == "2026-12-22" and o["finished_at"] == "2026-12-22T04:10:00" and o["apply"] is True
+    assert (o["catalogue_colours"], o["catalogue_products"], o["catalogue_complete"]) == (812, 410, True)
+    assert (o["stock_live"], o["stock_decided"], o["stock_changed"], o["stock_pushed"]) == (71, 70, 9, True)
+    assert (o["new_created"], o["new_not_imported"], o["new_sent"], o["new_candidates"]) == (112, 8, 120, 640)
+    assert o["error"] is None and o["stock_note"] is None
+
+
+def test_oysho_collect_status(tmp_path):
+    _jsonl(tmp_path / "oysho_history.jsonl", OYSHO_OK)
+    st = ts.collect_status(now=datetime(2026, 12, 22, 9, 0), repo_dir=tmp_path, run_schtasks=False)
+    assert st["task_metrics"]["oysho"]["stock_changed"] == 9
+    assert st["task_metrics"]["oysho"]["new_created"] == 112
+
+
+def test_oysho_missing_file_no_entry_no_error(tmp_path):
+    m, errors = ts.load_task_metrics(tmp_path)
+    assert "oysho" not in m and errors == []
+
+
+def test_oysho_corrupt_and_error_lines(tmp_path):
+    p = tmp_path / "oysho_history.jsonl"
+    _jsonl(p, OYSHO_OK, raw_tail='{"date": "2026-12-23", "at"')
+    m, errors = ts.load_task_metrics(tmp_path)
+    assert errors == [] and m["oysho"]["stock_changed"] == 9   # the last valid line
+    err = {"date": "2026-12-23", "at": "2026-12-23T00:30:00", "apply": True,
+           "catalogue": {"products": 0, "colours": 0, "complete": False, "error": "403 from the shop"},
+           "error": "RuntimeError: no Oysho product read (403 from the shop)",
+           "finished_at": "2026-12-23T00:41:00"}
+    _jsonl(p, OYSHO_OK, err)
+    o = ts.load_task_metrics(tmp_path)[0]["oysho"]
+    assert o["error"].startswith("RuntimeError") and o["catalogue_complete"] is False
+    assert o["catalogue_error"] == "403 from the shop"
+    assert o["stock_live"] is None and o["new_created"] is None   # not run: unknown, never 0
+    p.write_text("garbage\n[1]\n", encoding="utf-8")
+    m, errors = ts.load_task_metrics(tmp_path)
+    assert "oysho" not in m and errors == []
+
+
+def test_oysho_metrics_garbage_never_raises():
+    assert ts._oysho_metrics(None) is None
+    assert ts._oysho_metrics([1, "x"]) is None
+    o = ts._oysho_metrics([{"at": "2026-12-20T00:30:00", "apply": "yes", "catalogue": [1], "stock": "x",
+                            "new": {"imported": "lots", "not_imported": True}}])
+    assert o["date"] == "2026-12-20" and o["apply"] is None
+    assert o["new_created"] is None and o["new_not_imported"] is None and o["stock_live"] is None

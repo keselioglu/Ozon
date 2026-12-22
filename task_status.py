@@ -36,6 +36,15 @@ Gathers three things:
                        (with_errors = every '<action>:<codes>' count whose codes
                        aren't 'stuck_no_error'; reported = the 'report:*'
                        counts); archived_old stays None.
+        'oysho'     <- oysho_history.jsonl (oysho_daily.py, the nightly 00:30
+                       Oysho run, task #460): the last valid line: date (the
+                       line's 'date', else the local date of finished_at / at),
+                       finished_at, apply, error, catalogue_colours /
+                       catalogue_products / catalogue_complete /
+                       catalogue_error, stock_live / stock_decided /
+                       stock_changed / stock_pushed / stock_note, and
+                       new_candidates / new_sent / new_created (imported) /
+                       new_not_imported / new_stock_pushed.
       Every entry carries all of TASK_METRIC_FIELDS (None = not applicable or
       unknown, e.g. old records without the newer keys -- never 0).
       TASK_METRIC_KEYS maps a scheduled task's short name (case-insensitive)
@@ -74,6 +83,7 @@ PRICE_REFRESH_HISTORY_NAME = "price_refresh_history.jsonl"
 PRICE_UPDATE_HISTORY_NAME = "price_update_history.jsonl"
 FIX_ERRORS_HISTORY_NAME = "product_error_fixes_history.jsonl"
 HM_ROLLING_HISTORY_NAME = "hm_rolling_stock_history.jsonl"
+OYSHO_HISTORY_NAME = "oysho_history.jsonl"   # oysho_daily.py, task #460
 HM_ROLLING_TAIL_BYTES = 2 * 1024 * 1024   # ~48 lines a day: today's are in the tail
 
 # The six standard per-task metrics, in display order. Always present on every
@@ -87,6 +97,7 @@ TASK_METRIC_KEYS = {
     "OzonSales_DailyPriceUpdate": "price",
     "OzonSales_DailyFixProductErrors": "fix_errors",
     "OzonSales_HMRollingStock": "hm_rolling",
+    "OzonSales_Oysho": "oysho",   # task #460
 }
 # Only the tail of a history file is read first; the whole file only if the
 # tail holds no valid line.
@@ -676,6 +687,76 @@ def _fix_errors_metrics(rec):
     return m
 
 
+def _local_date_of(value):
+    """ISO time (naive = local, or aware) -> local 'YYYY-MM-DD'; else None. Never raises."""
+    try:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        t = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if t.tzinfo is not None and t.utcoffset() is not None:
+            t = t.astimezone()
+        return t.strftime("%Y-%m-%d")
+    except Exception:
+        return None
+
+
+OYSHO_FIELDS = ("date", "finished_at", "apply", "error", "catalogue_colours", "catalogue_products",
+                "catalogue_complete", "catalogue_error", "stock_live", "stock_decided", "stock_changed",
+                "stock_pushed", "stock_note", "new_candidates", "new_sent", "new_created", "new_not_imported",
+                "new_stock_pushed")
+
+
+def _oysho_metrics(records, today=None):
+    """oysho_history.jsonl records (oldest first) -> the 'oysho' entry from the LAST dict line (task #460):
+    oysho_daily.main()'s hist {date, at, apply, catalogue {products, colours, complete, error}, stock
+    (run_stock: live, decided, changed, pushed, note, ...), new {candidates, sent, imported, not_imported,
+    stock_pushed, ...}, error, finished_at}. A part the run skipped (--no-stock / --no-new, or an error
+    before it) stays None. `today` is not used for the counts (the last run is shown, the card warns when
+    it is not today's). None when there is no line. Never raises."""
+    try:
+        rec = next((r for r in reversed(list(records or [])) if isinstance(r, dict)), None)
+        if rec is None:
+            return None
+        m = _blank_metrics()
+        m.update(source=OYSHO_HISTORY_NAME, **{k: None for k in OYSHO_FIELDS})
+        fin = rec.get("finished_at") if isinstance(rec.get("finished_at"), str) else None
+        at = rec.get("at") if isinstance(rec.get("at"), str) else None
+        date = rec.get("date")
+        date = (date.strip()[:10] if isinstance(date, str) and date.strip()
+                else _local_date_of(fin) or _local_date_of(at))
+        apply = rec.get("apply")
+        err = rec.get("error")
+        m.update(date=date, finished_at=fin or at, apply=apply if isinstance(apply, bool) else None,
+                 error=str(err)[:300] if err else None)
+        cat = rec.get("catalogue") if isinstance(rec.get("catalogue"), dict) else {}
+        if cat:
+            m["catalogue_colours"] = _num(cat.get("colours"))
+            m["catalogue_products"] = _num(cat.get("products"))
+            comp = cat.get("complete")
+            m["catalogue_complete"] = comp if isinstance(comp, bool) else None
+            m["catalogue_error"] = str(cat["error"])[:200] if cat.get("error") else None
+        st = rec.get("stock") if isinstance(rec.get("stock"), dict) else None
+        if st is not None:
+            m["stock_live"] = _num(st.get("live"))
+            m["stock_decided"] = _num(st.get("decided"))
+            m["stock_changed"] = _num(st.get("changed"))
+            pushed = st.get("pushed")
+            m["stock_pushed"] = pushed if isinstance(pushed, bool) else None
+            m["stock_note"] = str(st["note"])[:200] if st.get("note") else None
+            m["sku_stock_checked"] = m["stock_live"]
+            m["sku_stock_updated"] = m["stock_changed"]
+        nw = rec.get("new") if isinstance(rec.get("new"), dict) else None
+        if nw is not None:
+            m["new_candidates"] = _num(nw.get("candidates"))
+            m["new_sent"] = _num(nw.get("sent"))
+            m["new_created"] = _num(nw.get("imported"))
+            m["new_not_imported"] = _num(nw.get("not_imported"))
+            m["new_stock_pushed"] = _num(nw.get("stock_pushed"))
+        return m
+    except Exception:
+        return None
+
+
 def metric_key_for_task(name):
     """Scheduled task name (short or full path) -> TASK_METRIC_KEYS value, or
     None. Case-insensitive."""
@@ -748,7 +829,7 @@ def hm_stock_age(register, now=None, for_sale=None):
 
 
 def load_task_metrics(repo_dir=None, today=None):
-    """-> (metrics, errors). metrics = {'ms_stock'|'hm_stock'|'price'|'fix_errors'|'hm_rolling':
+    """-> (metrics, errors). metrics = {'ms_stock'|'hm_stock'|'price'|'fix_errors'|'hm_rolling'|'oysho':
     entry}; a key is absent when its history file(s) don't exist ('hm_rolling': no line for
     `today`, local YYYY-MM-DD, default now). Only reads files; never raises."""
     base = Path(repo_dir) if repo_dir else REPO_DIR
@@ -762,6 +843,18 @@ def load_task_metrics(repo_dir=None, today=None):
             metrics["hm_rolling"] = rolling
     except Exception as e:  # pragma: no cover - defensive
         errors.append(f"hm_rolling metrics failed: {type(e).__name__}: {e}")
+    try:   # task #460: the nightly Oysho run, its last line
+        recs, err = _read_tail_records(base / OYSHO_HISTORY_NAME, HISTORY_TAIL_BYTES)
+        if err:
+            errors.append(err)
+        oysho = _oysho_metrics(recs)
+        if oysho is None and recs == [] and (base / OYSHO_HISTORY_NAME).exists():
+            recs, err = _read_tail_records(base / OYSHO_HISTORY_NAME, 1 << 40)   # tail had no valid line
+            oysho = _oysho_metrics(recs)
+        if oysho is not None:
+            metrics["oysho"] = oysho
+    except Exception as e:  # pragma: no cover - defensive
+        errors.append(f"oysho metrics failed: {type(e).__name__}: {e}")
     try:   # owner 2026-12-16: how old the H&M stock is, on the 'H&M stock (every 30 min)' card
         reg_path = base / PRODUCT_REGISTER_NAME
         if reg_path.exists():

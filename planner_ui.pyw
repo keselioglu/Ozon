@@ -804,6 +804,7 @@ TASK_DISPLAY_NAMES = {
     "OzonSales_HMRollingStock": "H&M stock (every 30 min)",   # task #401
     "OzonSales_ProductDetails": "Product details (every 30 min)",   # task #438
     "OzonSales_WeeklyProductCheck": "Weekly product check",   # task #442
+    "OzonSales_Oysho": "Oysho (nightly)",   # task #460
 }
 _TASK_DISPLAY_FOLDED = {k.casefold(): v for k, v in TASK_DISPLAY_NAMES.items()}
 
@@ -1041,6 +1042,59 @@ def fix_errors_metrics(entry, today):
         return metrics, None, None
     except Exception:
         return [(label, DASH, "muted") for label, _ in FIX_ERRORS_METRICS], None, None
+
+
+# 'Oysho (nightly)' card (task #460): label -> task_status 'oysho' field, fixed order.
+OYSHO_METRICS = (
+    ("Catalogue colours", "catalogue_colours"),
+    ("Stock: live offers", "stock_live"),
+    ("Stock changed", "stock_changed"),
+    ("New offers created", "new_created"),
+    ("Not imported", "new_not_imported"),
+    ("Candidates", "new_candidates"),
+)
+OYSHO_DRY_RUN_NOTE = "dry run (nothing pushed to Ozon)"
+OYSHO_INCOMPLETE_NOTE = "catalogue read incomplete"
+
+
+def oysho_metrics(entry, today):
+    """task_status 'oysho' entry -> ([(label, value, level)] x6, note, note_level) for the 'Oysho (nightly)'
+    card. 'Not imported' above 0 is a warning. Note parts, joined with ' · ': counts not from `today`
+    (warning), the run's error (critical), 'catalogue read incomplete' (+ its error, warning), the stock
+    note, a dry run (warning). No entry -> six dashes and no note. Pure, never raises."""
+    try:
+        e = _as_dict(entry)
+        metrics = []
+        for label, field in OYSHO_METRICS:
+            text = fmt_num(e.get(field))
+            level = "muted" if text == DASH else "good"
+            if field == "new_not_imported" and _is_count(e.get(field)) and e.get(field) > 0:
+                level = "warning"
+            metrics.append((label, text, level))
+        if not e:
+            return metrics, None, None
+        parts, level = [], None
+        today = _text(today)[:10]
+        when = _metric_date("oysho", e)
+        if when and today and when != today:
+            parts.append(f"counts from {when} (latest run not recorded)")
+            level = "warning"
+        if e.get("error"):
+            parts.append(f"error: {_text(e['error'])[:200]}")
+            level = "critical"
+        if e.get("catalogue_complete") is False:
+            err = _text(e.get("catalogue_error"))
+            parts.append(OYSHO_INCOMPLETE_NOTE + (f" ({err[:120]})" if err else ""))
+            level = level or "warning"
+        if e.get("stock_note"):
+            parts.append(_text(e["stock_note"])[:200])
+            level = level or "warning"
+        if e.get("apply") is False:
+            parts.append(OYSHO_DRY_RUN_NOTE)
+            level = level or "warning"
+        return metrics, (" · ".join(parts) or None), level
+    except Exception:
+        return [(label, DASH, "muted") for label, _ in OYSHO_METRICS], None, None
 
 
 def hm_rolling_note(entry):
@@ -1300,6 +1354,8 @@ def build_task_sections(status, now=None):
             elif key == "fix_errors":  # not in TASK_METRIC_APPLIES: its own six metrics
                 metrics, note, note_level = fix_errors_metrics(
                     _as_dict(all_metrics.get("fix_errors")), today)
+            elif key == "oysho":   # task #460: not in TASK_METRIC_APPLIES, its own six metrics
+                metrics, note, note_level = oysho_metrics(_as_dict(all_metrics.get("oysho")), today)
             elif key == "hm_rolling" and entry:   # task #401: today's runs summed
                 note, note_level = hm_rolling_note(entry)
             if key == "hm_rolling":   # owner 2026-12-16: what the stock-age counts cover
@@ -1826,7 +1882,7 @@ def brand_tags(tree):
 
 # the Daily tasks card whose title bar shows a brand colour (the stock cards); others: ACCENT
 TASK_BRANDS = {"OzonSales_DailyStockUpdate": "M&S", "OzonSales_DailyHMStockUpdate": "H&M",
-               "OzonSales_HMRollingStock": "H&M"}
+               "OzonSales_HMRollingStock": "H&M", "OzonSales_Oysho": "Oysho"}
 
 
 def task_title_bar(task_name):

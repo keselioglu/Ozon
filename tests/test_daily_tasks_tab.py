@@ -1183,3 +1183,51 @@ def test_t428_stock_cards_render_side_by_side_in_real_tk():
         tab._cancel_timer()
     finally:
         root.destroy()
+
+
+# --- task #460: the 'Oysho (nightly)' card ----------------------------------------------------------------
+
+OYSHO_ENTRY = {"date": "2026-11-24", "finished_at": "2026-11-24T04:10:00", "apply": True, "error": None,
+               "catalogue_colours": 812, "catalogue_complete": True, "catalogue_error": None,
+               "stock_live": 71, "stock_changed": 9, "stock_note": None,
+               "new_candidates": 640, "new_created": 112, "new_not_imported": 8}
+
+
+def _oysho_status(entry):
+    st = _status()
+    st["tasks"] = [_task("OzonSales_Oysho", last_run="11/24/2026 12:30:00 AM", next_run="11/25/2026 12:30:00 AM")]
+    st["task_metrics"] = {"oysho": entry} if entry is not None else {}
+    return st
+
+
+def test_oysho_card_six_metrics():
+    secs = ui.build_task_sections(_oysho_status(OYSHO_ENTRY), NOW)
+    assert len(secs) == 1 and secs[0]["title"] == "Oysho (nightly)"
+    assert secs[0]["metrics"] == [("Catalogue colours", "812", "good"), ("Stock: live offers", "71", "good"),
+                                  ("Stock changed", "9", "good"), ("New offers created", "112", "good"),
+                                  ("Not imported", "8", "warning"), ("Candidates", "640", "good")]
+    assert secs[0]["note"] is None and secs[0]["examples"] == []
+    assert ui.task_title_bar("OzonSales_Oysho") == ui.BRAND_COLORS["Oysho"]
+
+
+def test_oysho_card_missing_history_dashes():
+    secs = ui.build_task_sections(_oysho_status(None), NOW)
+    assert secs[0]["title"] == "Oysho (nightly)"
+    assert [v for _, v, _ in secs[0]["metrics"]] == [ui.DASH] * 6 and secs[0]["note"] is None
+
+
+def test_oysho_card_notes():
+    _, note, level = ui.oysho_metrics(dict(OYSHO_ENTRY, date="2026-11-23"), "2026-11-24")
+    assert note == "counts from 2026-11-23 (latest run not recorded)" and level == "warning"
+    _, note, level = ui.oysho_metrics(dict(OYSHO_ENTRY, apply=False), "2026-11-24")
+    assert note == ui.OYSHO_DRY_RUN_NOTE and level == "warning"
+    _, note, level = ui.oysho_metrics(dict(OYSHO_ENTRY, catalogue_complete=False, catalogue_error="2 not read"),
+                                      "2026-11-24")
+    assert note == "catalogue read incomplete (2 not read)" and level == "warning"
+    metrics, note, level = ui.oysho_metrics(dict(OYSHO_ENTRY, error="RuntimeError: boom", stock_live=None,
+                                                 new_created=None), "2026-11-24")
+    assert note == "error: RuntimeError: boom" and level == "critical"
+    assert metrics[1][1] == ui.DASH and metrics[3][1] == ui.DASH
+    for bad in (None, "x", [1], {"stock_live": "lots"}):
+        m, _, _ = ui.oysho_metrics(bad, "2026-11-24")
+        assert len(m) == 6
