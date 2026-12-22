@@ -82,11 +82,11 @@ def test_build_places_each_offer_by_the_plan():
     assert (rows["campaign_at_limit"]["M&S"], rows["campaign_above_limit"]["M&S"]) == (1, 1)
     assert rows["campaign_below_limit"]["H&M"] == 1 and rows["campaign_at_limit"]["Other"] == 1
     assert rows["limit"] == {"key": "limit", "label": rows["limit"]["label"], "level": 0,
-                             "M&S": 2, "H&M": 1, "Other": 1}
+                             "M&S": 2, "H&M": 1, "Oysho": 0, "Other": 1}
     assert doc["campaign_no_limit"] == 1 and doc["in_other_campaign"] == 5
     assert doc["in_campaign"] == 7                               # 5 others + Elastic-only 3 and 4
     assert doc["on_ladder"] == 10 and doc["plan_date"] == "2026-12-17"
-    assert doc["live"] == {"M&S": 7, "H&M": 5, "Other": 2}
+    assert doc["live"] == {"M&S": 7, "H&M": 5, "Oysho": 0, "Other": 2}
     assert "campaign_above_2_7x" not in doc
 
 
@@ -158,7 +158,10 @@ def test_save_load_and_print(tmp_path, capsys, monkeypatch):
 def test_tab_helpers():
     import planner_ui as ui
     assert "Price Management" in ui.tab_names()
-    assert ui.price_mgmt_cells({"label": "x", "M&S": 6407, "H&M": 0, "Other": None}) == ["x", "6,407", "0", "-"]
+    assert ui.price_mgmt_cells({"label": "x", "M&S": 6407, "H&M": 0, "Oysho": 12, "Other": None}) == [
+        "x", "6,407", "0", "12", "-"]
+    # task #462: a row from before Oysho (no Oysho key) shows "-" in the Oysho column
+    assert ui.price_mgmt_cells({"label": "x", "M&S": 6407, "H&M": 0, "Other": None}) == ["x", "6,407", "0", "-", "-"]
     assert ui.price_mgmt_cells({"label": "x", "level": 1, "M&S": 1, "H&M": None})[0] == "      x"
     assert ui.price_mgmt_row_tag({"key": "ladder", "level": 0}) == "group"
     assert ui.price_mgmt_row_tag({"key": "stage_0", "level": 1, "M&S": 5}) == ""
@@ -200,7 +203,7 @@ def test_tab_needs_refresh_on_an_old_layout_and_summary():
     assert ui.price_mgmt_needs_refresh(old, now=now) is True
     for r in old["rows"]:                                         # an old file still draws
         ui.price_mgmt_cells(r), ui.price_mgmt_row_tag(r)
-    assert ui.price_mgmt_summary(old).startswith("Live offers: M&S 1 · H&M 0 · Other 0")
+    assert ui.price_mgmt_summary(old).startswith("Live offers: M&S 1 · H&M 0 · Oysho 0 · Other 0")
     assert ui.price_mgmt_plan_note(old) == ("", False)
     text = ui.price_mgmt_summary(doc)
     assert ("priced by the ladder 4 · on an Elastic Boosting price 6 · not priced 2 · in another campaign 5 · "
@@ -303,12 +306,12 @@ def _summary_inputs():
 def test_elastic_counts_in_and_out_with_one_reason_each():
     live, camp, plan, stock = _summary_inputs()
     c = pm.elastic_counts(live, camp, plan, stock)
-    assert c["el_in"] == {"M&S": 4, "H&M": 0, "Other": 0}
+    assert c["el_in"] == {"M&S": 4, "H&M": 0, "Oysho": 0, "Other": 0}
     assert (c["el_in_step_24"]["M&S"], c["el_in_floor"]["M&S"], c["el_in_own"]["M&S"], c["el_in_kept"]["M&S"]) \
         == (1, 1, 1, 1)                                   # MS-D: Ozon refused today's push, kept its price
     assert (c["el_boost_55"]["M&S"], c["el_boost_25_54"]["M&S"], c["el_boost_under_25"]["M&S"]) == (2, 1, 1)
     assert c["el_boost"] == c["el_in"]
-    assert c["el_out"] == {"M&S": 0, "H&M": 6, "Other": 1}
+    assert c["el_out"] == {"M&S": 0, "H&M": 6, "Oysho": 0, "Other": 1}
     h = {k: c[k]["H&M"] for k in ("el_out_not_priced", "el_out_floor", "el_out_above", "el_out_in_range",
                                   "el_out_no_stock", "el_out_not_offered")}
     assert h == {"el_out_not_priced": 1, "el_out_floor": 1, "el_out_above": 1, "el_out_in_range": 1,
@@ -344,8 +347,9 @@ def test_campaign_rows_and_other_campaigns():
     keys = [r["key"] for r in rows]
     assert keys[:len(pm.CAMPAIGN_ROWS)] == [k for k, _, _ in pm.CAMPAIGN_ROWS]
     assert rows[-2] == {"key": "c7_in", "label": "Новогодний бустинг: in the campaign", "level": 0,
-                        "M&S": 1, "H&M": 1, "Other": 0}
-    assert rows[-1] == {"key": "c7_offered", "label": "offered, not in", "level": 1, "M&S": 1, "H&M": 1, "Other": 0}
+                        "M&S": 1, "H&M": 1, "Oysho": 0, "Other": 0}
+    assert rows[-1] == {"key": "c7_offered", "label": "offered, not in", "level": 1, "M&S": 1, "H&M": 1,
+                        "Oysho": 0, "Other": 0}
     assert [r["key"] for r in pm.campaign_rows(None, others, live)] == ["c7_in", "c7_offered"]
 
 
@@ -379,8 +383,8 @@ def test_campaign_text_and_tab_helpers():
     assert "Elastic Boosting: in the campaign" in text and "    at 2.4x cost (first 7 unsold days)" in text
     assert "3 in it under Ozon's price review" in text
     row = {"key": "el_in_deep", "label": "at the deep price (55% boost)", "level": 1, "M&S": 6469, "H&M": 0,
-           "Other": 0}
-    assert ui.price_mgmt_campaign_cells(row) == ["      at the deep price (55% boost)", "6,469", "0", "0"]
+           "Oysho": 3, "Other": 0}
+    assert ui.price_mgmt_campaign_cells(row) == ["      at the deep price (55% boost)", "6,469", "0", "3", "0"]
     assert ui.price_mgmt_campaign_cells({"label": "G", "level": 0, "M&S": 1})[0] == "G"
     assert ui.price_mgmt_campaign_note(doc, today="2026-12-16") == (
         "Elastic Boosting 1977747 · priced by today's price job (2026-12-16) · "
@@ -432,7 +436,7 @@ def test_not_in_campaign_rows_add_up_to_el_out():
     for b in pm.BRANDS:
         assert rows[0][b] == by["el_out"][b] == sum(r[b] for r in rows[1:7])
     assert rows[-1] == {"key": "c7_offered", "label": "Новогодний бустинг: offered, not in", "level": 0,
-                        "M&S": 1, "H&M": 1, "Other": 0}
+                        "M&S": 1, "H&M": 1, "Oysho": 0, "Other": 0}
     assert len(rows) == 8
 
 
@@ -451,7 +455,7 @@ def test_elastic_summary_rows_fold_into_their_totals():
         assert r["boost"][b] == " / ".join(f"{by[k][b]:,}" for k in pm.EL_BOOST_PARTS)
         assert r["el_out"][b] == by["el_out"][b]
     assert ui.other_campaign_in_rows(doc) == [{"key": "c7_in", "label": "Новогодний бустинг: in the campaign",
-                                               "level": 0, "M&S": 1, "H&M": 1, "Other": 0}]
+                                               "level": 0, "M&S": 1, "H&M": 1, "Oysho": 0, "Other": 0}]
     for row in rows:
         ui.price_mgmt_campaign_cells(row)
     line = ui.price_mgmt_line(doc, today="2026-12-16")

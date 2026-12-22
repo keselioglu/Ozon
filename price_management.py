@@ -2,8 +2,9 @@
 Price Management data for the Ozon Sales app's "Price Management" tab (owner 2026-12-15; redesigned for the
 price rule of 2026-12-17, task #423).
 
-First table, "Prices today": how today's 05:00 price job priced each live offer, per brand (M&S, H&M, Other).
-Group rows (level 0) hold the sum of their parts (level 1):
+First table, "Prices today": how today's 05:00 price job priced each live offer, per brand (M&S, H&M, Oysho,
+Other; Oysho since task #462, priced exactly like H&M). Group rows (level 0) hold the sum of their parts (level 1);
+the Oysho column is filled like the H&M one (left out of this sketch):
 
     Price                                                     M&S    H&M    Other
     Ladder price (not on Elastic Boosting)                    ...    ...    -
@@ -30,7 +31,7 @@ ladder entry's, else 0). Without a plan the ladder entry decides: on_elastic tru
 stage, else the ladder rows; no ladder entry -> not priced. Days are calendar days in stock without an order
 (daily_price_update.STEP_DAYS_BY_STAGE 7 / 5 / 5, on Elastic Boosting ELASTIC_STEP_DAYS_BY_STAGE 7 / 7 / 5;
 multiples daily_price_update.LADDER x FIRST_MULTIPLIER and elastic_campaign.ELASTIC_STEPS / ELASTIC_FLOOR).
-"Other" (no M&S / H&M offer_id prefix) is never priced by the job: "-" in those three groups.
+"Other" (no M&S / H&M / Oysho offer_id prefix) is never priced by the job: "-" in those three groups.
 
 The limit rows count every brand, but only campaigns OTHER than Elastic Boosting (the rule: other campaigns
 sit at the limit). An offer in several of them counts once, by its LOWEST action_price. "Limit" = the offer's
@@ -78,7 +79,7 @@ if sys.platform == "win32" and sys.stdout is not None:
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_FILE = os.path.join(HERE, "price_management.json")
 LADDER_FILE = os.path.join(HERE, "price_ladder_state.json")
-BRANDS = ("M&S", "H&M", "Other")
+BRANDS = ("M&S", "H&M", "Oysho", "Other")     # Oysho: task #462
 LIMIT_TOLERANCE_USD = 0.01
 FLOOR_RATIO = 0.48      # min_price = cost / 0.48 (daily_price_update.FLOOR_RATIO)
 MAX_AGE_HOURS = 26      # the app refreshes on open past this; the health check fails past it
@@ -110,11 +111,11 @@ ROW_GROUPS = {
     "elastic": ("el_step_24", "el_step_23", "el_step_22", "el_deep", "el_floor", "el_own"),
     "limit": ("campaign_at_limit", "campaign_above_limit", "campaign_below_limit"),
 }
-PRICED_GROUPS = ("ladder", "elastic", "not_priced")     # M&S / H&M only: every live offer in exactly one
+PRICED_GROUPS = ("ladder", "elastic", "not_priced")     # LADDER_BRANDS only: every live offer in exactly one
 LADDER_STAGE_ROWS = ("stage_0", "stage_1", "stage_2", "stage_3")
 ELASTIC_STEP_ROWS = ("el_step_24", "el_step_23", "el_step_22")   # ladder stage 0, 1, 2+
 ELASTIC_KIND_ROW = {"deep": "el_deep", "floor": "el_floor", "own": "el_own"}
-LADDER_BRANDS = ("M&S", "H&M")
+LADDER_BRANDS = ("M&S", "H&M", "Oysho")
 PLAN_FILE = os.path.join(HERE, "price_plan.json")    # daily_price_update.PLAN_FILE: what the price job pushed
 
 # Elastic Boosting summary rows (owner 2026-12-16): key, label, level (0 = group with its total, 1 = part of it)
@@ -132,7 +133,7 @@ CAMPAIGN_ROWS = (
     ("el_boost_25_54", "25-54%", 1),
     ("el_boost_under_25", "under 25%", 1),
     ("el_out", "Elastic Boosting: not in the campaign", 0),
-    ("el_out_not_priced", "not priced by the price job (H&M cost missing or old, never created, ...)", 1),
+    ("el_out_not_priced", "not priced by the price job (H&M / Oysho cost missing or old, never created, ...)", 1),
     ("el_out_floor", "kept at 2.2x, above Ozon's range (Ozon's prices under 2.2x cost)", 1),
     ("el_out_above", "price above Ozon's range (Ozon moved it; next price run fixes)", 1),
     ("el_out_in_range", "price in Ozon's range, not entered yet", 1),
@@ -146,6 +147,7 @@ OUT_FLOOR_KINDS = ("floor", "none")      # "none": the 2026-12-15 rule's "no cam
 # same rule as daily_plan.brand_for_offer_id / daily_price_update.brand_of (kept local: no heavy imports)
 MS_FAMILY_PREFIXES = ("MS-", "MAR-", "MARK-", "SML-", "MARKS-")
 HM_RE = re.compile(r"^(?:\d+-)?HM\d*-")
+OYSHO_RE = re.compile(r"^OYSH?-")     # daily_price_update.OYSHO_RE (task #462)
 
 
 def brand_of(offer_id):
@@ -154,6 +156,8 @@ def brand_of(offer_id):
         return "M&S"
     if HM_RE.match(oid):
         return "H&M"
+    if OYSHO_RE.match(oid):
+        return "Oysho"
     return "Other"
 
 
@@ -194,7 +198,7 @@ def _stage(*sources):
 
 
 def price_row(plan_offers, pl, entry):
-    """The "Prices today" row of one M&S / H&M offer. Pure.
+    """The "Prices today" row of one M&S / H&M / Oysho offer. Pure.
     plan_offers: price_plan.json's offers (None = no plan); pl: the offer's plan row (None = not in the plan);
     entry: its price_ladder_state.json entry (or None)."""
     entry = entry if isinstance(entry, dict) else None
@@ -407,7 +411,7 @@ def _other_campaigns(rows):
 def not_in_campaign_rows(doc):
     """The tab's first table, 'Products not in campaigns': the Elastic Boosting 'not in' total (bold) and its
     reasons, then one '<title>: offered, not in' row per other active campaign. Rows {key, label, level, M&S,
-    H&M, Other}; [] on an old / empty / broken doc (the tab then says 'click Refresh'). Pure, never raises."""
+    H&M, Oysho, Other}; [] on an old / empty / broken doc (the tab then says 'click Refresh'). Pure, never raises."""
     try:
         rows = _campaign_rows(doc)
         by = {r.get("key"): r for r in rows}

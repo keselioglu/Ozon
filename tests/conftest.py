@@ -279,6 +279,23 @@ def _no_real_hm_cost_times(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_oysho_costs(monkeypatch):
+    """Task #462: daily_price_update reads margin_pricing.load_oysho_costs() / todays_oysho_cost_offer_ids()
+    (oysho_price_history.jsonl); a test must never read the live folder's file. Every test gets {} / set()
+    unless it sets its own; the real functions stay as margin_pricing._real_load_oysho_costs /
+    _real_todays_oysho_cost_offer_ids."""
+    try:
+        import margin_pricing
+    except Exception:
+        return
+    if not hasattr(margin_pricing, "_real_load_oysho_costs"):
+        margin_pricing._real_load_oysho_costs = margin_pricing.load_oysho_costs
+        margin_pricing._real_todays_oysho_cost_offer_ids = margin_pricing.todays_oysho_cost_offer_ids
+    monkeypatch.setattr(margin_pricing, "load_oysho_costs", lambda *a, **k: {})
+    monkeypatch.setattr(margin_pricing, "todays_oysho_cost_offer_ids", lambda *a, **k: set())
+
+
+@pytest.fixture(autouse=True)
 def _fresh_price_refetch_counter(monkeypatch):
     """Task #345: refresh_prices keeps its own per-run re-fetch counter; every test starts at 0."""
     try:

@@ -1860,6 +1860,8 @@ What the Ozon checks cover:
   (types named; the offers are in `price_verify_<date>.json`); the offers the job doesn't price are a note with
   their reasons, and so are `campaign_pending_new` (task #418: new products the follow-up handled whose range
   Ozon moved again; one still missing the next day is a problem). See "Elastic Boosting campaign price" under "Daily price job".
+  Task #462: today's `price_update_history.jsonl` line (`--price-history`) with Oysho in `skipped_brands` is a
+  problem (the reason named); Oysho neither pushed nor skipped (no live Oysho offer, `--exclude-oysho`) is a note.
 - `price-management` (owner 2026-12-15, task #423, tab layout task #430, not pre_merge: live data): `health_price_management_check.py`
   (read-only, no Ozon call; `--file PATH`) fails when `price_management.json` is missing / unreadable, older than
   26 h, misses a row of `price_management.ROWS` (an older layout), a group row (ladder price, Elastic Boosting
@@ -2318,7 +2320,7 @@ tkinter window with seven tabs (the seventh, **Size Charts**, is described in "S
 - **Price Management** (owner 2026-12-15, `PriceManagementTab`, last tab; redesigned for the rule of 2026-12-17,
   task #423; layout of task #430, owner 2026-12-18). **What the tab shows now** (task #430): no "Price rule" box
   and no "Prices today" table any more (`PRICE_RULE_NOTE` stays on the Daily tasks price card). First table
-  **Products not in campaigns** (Reason | M&S | H&M | Other; `price_management.not_in_campaign_rows(doc)`, also
+  **Products not in campaigns** (Reason | M&S | H&M | Oysho | Other; Oysho since task #462; `price_management.not_in_campaign_rows(doc)`, also
   `planner_ui.not_in_campaign_rows`): a bold "Not in Elastic Boosting (total)" row (`el_out`) with its six reasons
   (`EL_OUT_PARTS`), then one bold "<title>: offered, not in" row per other active campaign. Then a short **Elastic
   Boosting** table (`elastic_summary_rows(doc)`, 6 rows): In the campaign (`el_in`), at 2.4x / 2.3x / 2.2x step
@@ -3134,6 +3136,29 @@ M no older than 84 h." and "Products with an H&M cost no older than 84 h: X% (ne
 old costs in the plan. M&S is unchanged ("captured today"). tests/conftest.py stubs
 `margin_pricing.hm_cost_times` (the real one stays as `_real_hm_cost_times`), so tests never read the
 live file. Health check `hm-rolling-stock` part (c) guards it.
+
+**Oysho priced like H&M** (task #462, owner "all same"). `daily_price_update.BRANDS` = ("M&S", "H&M", "Oysho"):
+`brand_of()` gives "Oysho" for `OYSH-` / `OYS-` offer ids (`OYSHO_RE` `^OYSH?-`, checked after M&S and H&M), cost
+(TRY) from `oysho_price_history.jsonl` (`margin_pricing.load_oysho_costs()`: rows `{date, at, offer_id, cost_try,
+brand "Oysho"}` written by `oysho_daily.py` at 00:30 with `--apply`, `cost_try` else `price`, the latest row wins;
+`todays_oysho_cost_offer_ids()`; both never raise, conftest stubs them to {} / set(), the real ones stay as
+`margin_pricing._real_*`). Freshness is the M&S rule: a row dated today, `MIN_FRESH_SHARE` 0.80 of the live Oysho
+offers with a cost; below it Oysho goes to `skipped_brands` ("only X% of Oysho costs captured today", or "...
+oysho_daily.py (00:30) has not captured Oysho costs yet" without a file) and the other brands still run; the exit
+code is unchanged (3 only when M&S is skipped). Everything else is H&M's: the ladder (4x, 7 / 5 / 5, on Elastic
+7 / 7 / 5), the Elastic Boosting rule, campaign entry and follow-up, price_plan.json and price_verify.py (both
+brand-agnostic). New Oysho ladder entries always start a fresh clock (`brand` "Oysho", no backdated start, no
+created_at read: almost every Oysho offer is new). Old hand-added Oysho offers (`OYSH-2013-...`, `OYS-...`) have no
+cost row: "no Oysho cost" in not_priced, never pushed. Pushed by default; `--exclude-oysho` plans and prints Oysho
+("== Oysho ==" with the first `--show` rows) but doesn't push it (not_priced "Oysho not pushed (--exclude-oysho)").
+Log line "N offer_id(s) with a known Oysho cost; M captured today.". History (additive): `by_brand["Oysho"]` (same
+shape as H&M's without `cost_max_age_hours` / `ladder_start`) and top-level `oysho_pushed`; `skipped_not_created`
+gets an "Oysho" key only when an Oysho offer is live; top-level `fresh_share` stays M&S's. The first Oysho apply
+moves Oysho prices from about 1x cost to 4x (and many offers to the regular warehouse under the $60 rule). While
+`OzonSales_Oysho` runs in dry-run mode no cost rows are written, so Oysho is skipped every day and `price-verify`
+reports it. Price Management: `price_management.BRANDS` / `LADDER_BRANDS` and the app's `PRICE_MGMT_BRANDS` have an
+Oysho column; an older `price_management.json` without an Oysho live count is refreshed on open. Tests:
+`tests/test_daily_price_update_oysho.py`.
 
 **Elastic Boosting campaign price** (owner 2026-12-15, `elastic_campaign.py`). Ozon's unified price logic
 (October 2026): one price per product; the v1 `/v1/actions/products/activate` answers 400 "blocked due to

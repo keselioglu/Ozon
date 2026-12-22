@@ -223,7 +223,7 @@ def test_price_job_pushes_the_elastic_price(env, monkeypatch):
                                         "product_id": 11, "stage": 0, "campaign": True}
     assert (plan["offers"]["HM1-2-M"]["kind"], plan["offers"]["HM1-2-M"]["campaign"]) == ("floor", None)
     assert plan["offers"]["1-HM-3-L"]["kind"] == "not_eligible" and plan["offers"]["1-HM-3-L"]["campaign"] is None
-    assert plan["not_priced"] == {"XX-9": "not an M&S or H&M offer"}
+    assert plan["not_priced"] == {"XX-9": "not an M&S, H&M or Oysho offer"}
     rec = json.loads((tmp_path / dpu.HISTORY_FILE).read_text(encoding="utf-8").splitlines()[-1])
     assert rec["elastic_campaign"] == 1977747
     ms, hm = rec["by_brand"]["M&S"]["elastic"], rec["by_brand"]["H&M"]["elastic"]

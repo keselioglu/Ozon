@@ -6,13 +6,13 @@ Reads price_management.json (written by price_management.py: the 05:00 run_price
 push, and the tab's Refresh). No Ozon call, no writes. Fails when the file is missing or unreadable, its
 built_at is older than 26 h, a row of price_management.ROWS is missing, a group row (ladder price, Elastic
 Boosting price, other campaigns' limit) isn't the sum of its parts for a brand, ladder + Elastic + not priced
-isn't the live offers of M&S / H&M, the ladder and Elastic groups price no offer at all, or the tab's own
+isn't the live offers of M&S / H&M / Oysho (price_management.LADDER_BRANDS; Oysho since task #462), the ladder and Elastic groups price no offer at all, or the tab's own
 helpers (planner_ui.price_mgmt_cells / price_mgmt_row_tag / price_mgmt_asof / price_mgmt_needs_refresh /
 price_mgmt_summary / price_mgmt_plan_note / price_mgmt_campaign_cells / price_mgmt_campaign_note, and since task
 #430 not_in_campaign_rows / elastic_summary_rows / other_campaign_in_rows / price_mgmt_line) raise.
 Campaign summary (owner 2026-12-16): fails when the file has no campaign_rows, or, with an Elastic Boosting
 summary, a CAMPAIGN_ROWS row is missing, a group's parts don't add up to it, the boost group differs from "in",
-or in + not in differs from the live offers of a brand. No Elastic Boosting campaign on Ozon is a note. Prints
+or in + not in differs from the live offers of a brand (every brand of price_management.BRANDS, Oysho too). No Elastic Boosting campaign on Ozon is a note. Prints
 the tables, then `Price management OK` or `Price management: N problem(s)`; exit 1 on a problem.
   python health_price_management_check.py [--file PATH]
 """

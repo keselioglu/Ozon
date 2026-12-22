@@ -5760,7 +5760,7 @@ def ru_size_rule_note():
 
 # --- Price Management (owner 2026-12-15) ------------------------------------------
 
-PRICE_MGMT_BRANDS = ("M&S", "H&M", "Other")
+PRICE_MGMT_BRANDS = ("M&S", "H&M", "Oysho", "Other")    # Oysho: task #462 (priced like H&M)
 PRICE_MGMT_STALE_HOURS = 26
 # The price rule on the Daily tasks "Price update" card (owner 2026-12-17: "put new logic in the daily tasks and
 # everywhere"); daily_price_update.py / elastic_campaign.py hold the numbers (tests keep the text in step).
@@ -5769,7 +5769,7 @@ MS_COLOUR_RULE_NOTE = ("Colour check (2026-12-22): each listing is read on its o
                        "only in another colour counts as 0; a page whose colour data can't be read pushes nothing.")
 
 PRICE_RULE_NOTE = (
-    "Price rule (2026-12-17): first price 4x cost; unsold in stock 7 days -> 3x, 5 more -> 2.7x, 5 more -> 2.5x "
+    "Price rule (2026-12-17, M&S, H&M and Oysho): first price 4x cost; unsold in stock 7 days -> 3x, 5 more -> 2.7x, 5 more -> 2.5x "
     "(stays).\n"
     "On Elastic Boosting: 2.4x cost, 2.3x after 7 unsold days, 2.2x after 7 more; Ozon's 55% price when lower, "
     "never under 2.2x.\n"
@@ -5786,8 +5786,8 @@ PRICE_MGMT_INDENT = "      "
 
 
 def price_mgmt_cells(row):
-    """Display cells for one saved row: label (parts indented), then M&S / H&M / Other ('-' = not priced by the
-    price job). Pure."""
+    """Display cells for one saved row: label (parts indented), then M&S / H&M / Oysho / Other ('-' = not priced
+    by the price job, or a brand an older price_management.json doesn't have). Pure."""
     label = str(row.get("label") or row.get("key") or "")
     out = [(PRICE_MGMT_INDENT + label) if row.get("level") else label]
     for b in PRICE_MGMT_BRANDS:
@@ -5811,9 +5811,12 @@ def price_mgmt_row_tag(row):
 
 def price_mgmt_needs_refresh(doc, now=None):
     """True when the saved table should be read again from Ozon: missing, older than 26 h, or not in today's
-    row layout (an older price_management.json). Pure, never raises."""
+    row layout (an older price_management.json, or one from before Oysho: no "Oysho" in its live counts, task
+    #462). Pure, never raises."""
     try:
         if not isinstance(doc, dict) or price_mgmt_asof(doc, now)[1]:
+            return True
+        if "Oysho" not in (doc.get("live") or {}):
             return True
         import price_management
         keys = [r.get("key") for r in doc.get("rows") or [] if isinstance(r, dict)]
@@ -5830,8 +5833,9 @@ def price_mgmt_summary(doc):
 
         def n(key):
             r = by.get(key) or {}
-            return sum(r.get(b) for b in ("M&S", "H&M") if isinstance(r.get(b), int))
+            return sum(r.get(b) for b in price_management.LADDER_BRANDS if isinstance(r.get(b), int))
 
+        import price_management
         parts = ["Live offers: " + " · ".join(f"{b} {int(live.get(b) or 0):,}" for b in PRICE_MGMT_BRANDS)]
         if "ladder" in by:
             parts += [f"priced by the ladder {n('ladder'):,}", f"on an Elastic Boosting price {n('elastic'):,}",
@@ -5869,7 +5873,7 @@ PRICE_MGMT_CAMPAIGN_FOOTNOTE = (
 
 
 def price_mgmt_campaign_cells(row):
-    """Display cells for one campaign summary row: label (parts indented), then M&S / H&M / Other. Pure."""
+    """Display cells for one campaign summary row: label (parts indented), then M&S / H&M / Oysho / Other. Pure."""
     label = str(row.get("label") or row.get("key") or "")
     out = [("      " + label) if row.get("level") else label]
     for b in PRICE_MGMT_BRANDS:

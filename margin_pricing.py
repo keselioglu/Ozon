@@ -36,6 +36,9 @@ HM_PRICE_HISTORY_FILE = "hm_price_history.jsonl"
 # H&M offer_ids (HM-, HM1-, 1-HM- ...); same pattern as daily_plan / refresh_hm_stock, kept here so
 # light callers (daily_price_update.py) don't have to import playwright via refresh_hm_stock.
 HM_RE = re.compile(r"^(HM\d?-|\d-HM-)")
+# Oysho TR cost per live Oysho offer, appended by oysho_daily.py (00:30, with --apply): rows
+# {date, at, offer_id, cost_try, brand "Oysho"} (task #462: the 05:00 price job prices Oysho like H&M)
+OYSHO_PRICE_HISTORY_FILE = "oysho_price_history.jsonl"
 
 
 def fetch_usd_try_rate():
@@ -157,6 +160,59 @@ def todays_hm_cost_offer_ids(path=HM_PRICE_HISTORY_FILE, today=None):
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue
     except FileNotFoundError:
+        pass
+    return ids
+
+
+def _oysho_cost(entry):
+    """The TRY cost of one oysho_price_history.jsonl row: cost_try, else price. Raises on a bad value."""
+    v = entry.get("cost_try")
+    if v is None:
+        v = entry["price"]
+    return float(v)
+
+
+def load_oysho_costs(path=OYSHO_PRICE_HISTORY_FILE):
+    """offer_id -> (cost_try, url) from oysho_price_history.jsonl (task #462); the latest row per offer_id wins.
+    Missing file -> {}; a bad line is skipped; never raises."""
+    costs = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    oid = entry["offer_id"]
+                    cost = _oysho_cost(entry)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                if isinstance(oid, str) and oid and cost > 0:
+                    costs[oid] = (cost, entry.get("url"))
+    except (OSError, UnicodeDecodeError):
+        pass
+    return costs
+
+
+def todays_oysho_cost_offer_ids(path=OYSHO_PRICE_HISTORY_FILE, today=None):
+    """offer_ids with an Oysho cost row dated today (local date; task #462, the M&S freshness rule).
+    Missing file -> set(); a bad line is skipped; never raises."""
+    today = str(today or date.today().isoformat())
+    ids = set()
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    if entry.get("date") == today and isinstance(entry["offer_id"], str):
+                        ids.add(entry["offer_id"])
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+    except (OSError, UnicodeDecodeError):
         pass
     return ids
 

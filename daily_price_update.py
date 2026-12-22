@@ -1,5 +1,5 @@
 """
-Daily Ozon price update for M&S- and H&M-sourced products (Ozon Sales) — markdown ladder.
+Daily Ozon price update for M&S-, H&M- and Oysho-sourced products (Ozon Sales) — markdown ladder.
 
 PRICE POLICY (business instruction, 2026-11-23; steps and Elastic prices owner 2026-12-17; worked example
 cost 100):
@@ -60,9 +60,22 @@ campaign is "not_taken" (row key campaign_not_taken): a note in price_verify.py 
 BRANDS (from the offer_id): M&S = MS_FAMILY_PREFIXES, cost (TRY) from
 price_history.jsonl (refresh_prices.py). H&M = HM-, HM1-, 1-HM- ... (HM_RE),
 cost (TRY) from hm_price_history.jsonl (written by the 02:00 refresh_hm_stock.py
-run). Both are converted with the live USD/TRY rate. Each brand is handled on
+run). Oysho (task #462, owner "all same") = OYSH- / OYS- (OYSHO_RE), cost (TRY)
+from oysho_price_history.jsonl (cost_try, written by oysho_daily.py at 00:30 with
+--apply). All are converted with the live USD/TRY rate. Each brand is handled on
 its own: freshness is checked per brand, and a stale brand is skipped (logged,
-recorded in history.skipped_brands) while the other brand still runs.
+recorded in history.skipped_brands) while the other brands still run.
+
+OYSHO (task #462): priced exactly like H&M (the same ladder, Elastic Boosting rule,
+campaign entry and follow-up), with two differences: freshness is the M&S rule (a
+cost row dated today, >= MIN_FRESH_SHARE of the live Oysho offers with a cost), and
+new Oysho ladder entries always start a fresh clock (no backdated start, no
+created_at read: almost every Oysho offer is new). Old hand-added Oysho offers
+(OYSH-2013..., OYS-...) have no cost row: "no Oysho cost" in not_priced, never
+pushed. Pushed by default; --exclude-oysho plans and prints Oysho but doesn't push it.
+An Oysho skip never changes the exit code. History (additive): by_brand["Oysho"]
+(same shape as the other brands) and top-level oysho_pushed; skipped_not_created
+gets an "Oysho" key only when an Oysho offer was live.
 
 ONE-TIME START (2026-11-23): on the very first run (empty ladder file) every
 live M&S product gets 4x AND a clock backdated 14 days, because they have been
@@ -97,7 +110,8 @@ SAFETY — runs unattended at 05:00, so it refuses to push when inputs look wron
   * USD/TRY moved > RATE_MAX_MOVE vs the last successful run -> abort (exit 2).
   * Per brand: fewer than MIN_FRESH_SHARE of that brand's live products with a
     cost have a fresh cost (or no cost at all) -> that brand is skipped.
-    M&S skipped -> exit 3 (H&M may still have been pushed); H&M alone -> exit 0.
+    M&S skipped -> exit 3 (H&M / Oysho may still have been pushed); H&M or Oysho
+    alone -> exit 0. Oysho: a cost captured today (like M&S).
     M&S: a cost captured today. H&M (task #401: the H&M stock job reads every
     product at least once every 72 h, around the clock, no longer all at 02:00):
     a cost no older than hm_cost_max_age_hours() = the H&M stock cycle + 12 h
@@ -114,12 +128,13 @@ Appends one JSON line per applied run to price_update_history.jsonl (read by
 the Ozon Sales app's Daily tasks tab via task_status.py, and by an external
 dashboard: only add keys, never rename or remove them). Top-level counters are
 totals over the pushed brands (fresh_share is the M&S share); by_brand,
-skipped_brands and hm_pushed give the per-brand detail.
+skipped_brands, hm_pushed and oysho_pushed give the per-brand detail.
 """
 import argparse
 import json
 import math
 import os
+import re
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -129,7 +144,8 @@ if sys.platform == "win32":
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 import elastic_campaign as ec  # owner 2026-12-15: Elastic Boosting campaign price rule
-import margin_pricing  # load_hm_costs / todays_hm_cost_offer_ids / hm_cost_times via the module (tests patch them)
+import margin_pricing  # load_hm_costs / todays_hm_cost_offer_ids / hm_cost_times / load_oysho_costs /
+                       # todays_oysho_cost_offer_ids via the module (tests patch them)
 import product_register  # the H&M stock cycle (task #401): an H&M cost may be cycle + 12 h old
 import price_push_lock  # task #432: no content price read just before this push
 from margin_pricing import HM_RE, fetch_usd_try_rate, get_real_stock, load_ms_prices, PRICE_HISTORY_FILE
@@ -158,8 +174,9 @@ PLAN_FILE = "price_plan.json"           # owner 2026-12-15: what was pushed per 
 CANCELLED_STATUSES = {"cancelled"}
 EPS = 0.01
 
-BRANDS = ("M&S", "H&M")
-COST_LABEL = {"M&S": "M&S price", "H&M": "H&M cost"}
+BRANDS = ("M&S", "H&M", "Oysho")      # task #462: Oysho priced like H&M
+COST_LABEL = {"M&S": "M&S price", "H&M": "H&M cost", "Oysho": "Oysho cost"}
+OYSHO_RE = re.compile(r"^OYSH?-")      # OYSH-<10-digit article>-<size>, old hand-added OYSH- / OYS- offers
 LADDER_COUNTERS = ("new_at_4x", "drop_to_3x", "drop_to_2_7x", "drop_to_2_43x", "drop_to_2_5x", "sold_clock_reset",
                    "waiting", "held_at_campaign_limit", "skipped_non_usd", "skipped_no_cost",
                    "skipped_old_cost",    # task #401: an H&M cost older than hm_cost_max_age_hours()
@@ -573,11 +590,13 @@ def fetch_created_dates(offer_ids):
 
 
 def brand_of(offer_id):
-    """'M&S', 'H&M' or None (not priced here) from the offer_id prefix."""
+    """'M&S', 'H&M', 'Oysho' or None (not priced here) from the offer_id prefix."""
     if offer_id.startswith(MS_FAMILY_PREFIXES):
         return "M&S"
     if HM_RE.match(offer_id):
         return "H&M"
+    if OYSHO_RE.match(offer_id):
+        return "Oysho"
     return None
 
 
@@ -876,8 +895,11 @@ def main():
     hm_flags.add_argument("--include-hm", action="store_true",
                           help="default since 2026-12-02 (owner approval, task #234); "
                                "kept so older command lines still work")
+    ap.add_argument("--exclude-oysho", action="store_true",
+                    help="with --apply, plan and print Oysho but don't push it "
+                         "(off switch; Oysho is pushed by default, task #462)")
     ap.add_argument("--show", type=int, default=8, metavar="N",
-                    help="list the first N planned H&M rows (H&M cost, planned price, min_price); default 8")
+                    help="list the first N planned H&M / Oysho rows (cost, planned price, min_price); default 8")
     args = ap.parse_args()
     today = date.today().isoformat()
     print(f"=== Daily price update — {'APPLY' if args.apply else 'DRY RUN'} — {datetime.now():%Y-%m-%d %H:%M} ===\n")
@@ -890,8 +912,10 @@ def main():
         return 2
 
     # Loaders are called with no arguments (tests patch them as zero-arg lambdas).
-    costs = {"M&S": load_ms_prices(), "H&M": margin_pricing.load_hm_costs()}
-    fresh = {"M&S": todays_price_offer_ids(), "H&M": margin_pricing.todays_hm_cost_offer_ids()}
+    costs = {"M&S": load_ms_prices(), "H&M": margin_pricing.load_hm_costs(),
+             "Oysho": margin_pricing.load_oysho_costs()}
+    fresh = {"M&S": todays_price_offer_ids(), "H&M": margin_pricing.todays_hm_cost_offer_ids(),
+             "Oysho": margin_pricing.todays_oysho_cost_offer_ids()}   # task #462: Oysho = the M&S rule
     # Task #401: H&M stock (and cost) is read around the clock, each product at least once every 72 h, so an
     # H&M cost counts when it is no older than the cycle + 12 h (84 h), per offer; older ones are left out.
     hm_max_age = hm_cost_max_age_hours()
@@ -901,18 +925,22 @@ def main():
     print(f"{len(costs['M&S']):,} offer_id(s) with a known M&S price; {len(fresh['M&S']):,} captured today.")
     print(f"{len(costs['H&M']):,} offer_id(s) with a known H&M cost; "
           f"{sum(1 for o in costs['H&M'] if o in fresh['H&M']):,} no older than {hm_max_age:g} h.")
+    print(f"{len(costs['Oysho']):,} offer_id(s) with a known Oysho cost; "
+          f"{sum(1 for o in costs['Oysho'] if o in fresh['Oysho']):,} captured today.")
 
     print("Fetching current Ozon prices...")
     # Owner rule 2026-11-30: price only offers that are live AND created on Ozon (sku != 0).
     not_created = fetch_not_created_offer_ids()
     live = {b: [] for b in BRANDS}
-    skipped_not_created = {b: 0 for b in BRANDS}
+    # "Oysho" only once an Oysho offer is live (task #462: the history line stays as before without Oysho)
+    skipped_not_created = {b: 0 for b in BRANDS if b != "Oysho"}
     not_priced = {}   # offer_id -> why this job doesn't price it (price_plan.json; owner: no forgotten product)
     for i in fetch_all_prices():
         b = brand_of(i.get("offer_id", ""))
         if not b:
-            not_priced[i.get("offer_id")] = "not an M&S or H&M offer"
+            not_priced[i.get("offer_id")] = "not an M&S, H&M or Oysho offer"
             continue
+        skipped_not_created.setdefault(b, 0)
         if i.get("offer_id") in not_created:
             skipped_not_created[b] += 1
             not_priced[i.get("offer_id")] = "never created on Ozon (sku 0)"
@@ -920,6 +948,8 @@ def main():
         live[b].append(i)
     print(f"{len(live['M&S']):,} live M&S-family product(s).")
     print(f"{len(live['H&M']):,} live H&M product(s).")
+    if live["Oysho"]:
+        print(f"{len(live['Oysho']):,} live Oysho product(s).")
     if any(skipped_not_created.values()):
         print("Skipped, never created on Ozon (sku 0): "
               + ", ".join(f"{b} {n:,}" for b, n in skipped_not_created.items() if n))
@@ -942,6 +972,9 @@ def main():
             if b == "H&M" and not costs[b]:
                 reason += (f" ({margin_pricing.HM_PRICE_HISTORY_FILE} missing or empty: the 02:00 "
                            "refresh_hm_stock.py run has not captured H&M costs yet)")
+            if b == "Oysho" and not costs[b]:
+                reason += (f" ({margin_pricing.OYSHO_PRICE_HISTORY_FILE} missing or empty: oysho_daily.py "
+                           "(00:30) has not captured Oysho costs yet)")
         elif fresh_share[b] < MIN_FRESH_SHARE and not args.skip_freshness_check:
             if b == "H&M":
                 reason = (f"only {fresh_share[b]:.0%} of H&M costs no older than {hm_max_age:g} h "
@@ -992,7 +1025,7 @@ def main():
             print("No Elastic Boosting campaign active: ladder prices only.")
 
     plan = {b: plan_brand(b, live[b], costs[b], rate, ladder, seeding, stock, sales, today,
-                          show=args.show if b == "H&M" else 0,
+                          show=args.show if b in ("H&M", "Oysho") else 0,
                           created=created if b == "H&M" else None,
                           old_cost=hm_old if b == "H&M" else None, elastic=elastic) for b in active}
     if "H&M" in plan:
@@ -1002,12 +1035,16 @@ def main():
             print(f"\n== {b} ==\nSKIPPED: {skipped_brands[b]} — {b} prices not changed")
         elif live[b]:
             print(f"\n== {b} ==")
-            print_plan(b, plan[b], show_rows=(b == "H&M"))
+            print_plan(b, plan[b], show_rows=(b in ("H&M", "Oysho")))
 
     # H&M is pushed by default since the owner's approval (2026-12-02, task #234).
-    push_brands = [b for b in active if live[b] and (b != "H&M" or not args.exclude_hm)]
+    # Oysho too (task #462, owner "all same"); --exclude-hm / --exclude-oysho are the off switches.
+    excluded = {"H&M": args.exclude_hm, "Oysho": args.exclude_oysho}
+    push_brands = [b for b in active if live[b] and not excluded.get(b)]
     if "H&M" in active and live["H&M"] and args.exclude_hm:
         print("\nH&M planned but not pushed (--exclude-hm)")
+    if "Oysho" in active and live["Oysho"] and args.exclude_oysho:
+        print("\nOysho planned but not pushed (--exclude-oysho)")
 
     exit_code = 3 if "M&S" in skipped_brands else 0
     if not args.apply:
@@ -1026,6 +1063,7 @@ def main():
         for b in BRANDS:
             if b not in push_brands:
                 why = (f"{b} skipped today: {skipped_brands[b]}" if b in skipped_brands
+                       else f"{b} not pushed (--exclude-oysho)" if b == "Oysho"
                        else f"{b} not pushed (--exclude-hm)")
                 for i in live[b]:
                     not_priced[i["offer_id"]] = why
@@ -1120,6 +1158,7 @@ def main():
            "skipped_no_ms_price": skipped_no_ms_price, "skipped_non_usd": total("skipped_non_usd"),
            "price_changed_ok": price_changed_ok, "limit_changed_ok": limit_changed_ok,
            "by_brand": by_brand, "skipped_brands": skipped_brands, "hm_pushed": "H&M" in by_brand,
+           "oysho_pushed": "Oysho" in by_brand,                     # additive (task #462)
            "skipped_not_created": skipped_not_created,
            "elastic_campaign": camp["id"] if camp else None,
            "elastic_followup": followup_totals(followup)}          # additive (task #414)

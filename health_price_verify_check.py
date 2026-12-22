@@ -14,6 +14,10 @@ missing in the next day's check is a campaign_missing problem there.
 Task #447: products Ozon did not take into the campaign (the follow-up re-entered them at their price, Ozon
 answered "no changes" while they were out; `campaign_not_taken`, not counted in `problems`) are a note the first
 day; one still out in the next day's check is a campaign_missing problem there.
+Task #462 (Oysho priced like H&M): also reads today's newest line of price_update_history.jsonl (--price-history
+PATH): Oysho in its skipped_brands is a PROBLEM (the reason is named, e.g. "only 40% of Oysho costs captured
+today" or "oysho_daily.py (00:30) has not captured Oysho costs yet"); Oysho neither pushed nor skipped (no live
+Oysho offer, or --exclude-oysho) is a note. No price_update line for today adds nothing here.
 """
 import argparse
 import json
@@ -24,6 +28,7 @@ if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 HISTORY = "price_verify_history.jsonl"
+PRICE_HISTORY = "price_update_history.jsonl"     # daily_price_update.HISTORY_FILE
 TYPES = ("price", "old_price", "min_price", "campaign_missing", "campaign_rejected", "forgotten")
 
 
@@ -43,8 +48,27 @@ def newest(path, day):
     return rec
 
 
-def check(rec, day):
-    """-> (lines, notes, problems). Pure."""
+def oysho_check(price_rec):
+    """(notes, problems) about Oysho from today's price_update_history.jsonl line (task #462). Pure."""
+    if not isinstance(price_rec, dict):
+        return [], []
+    skipped = price_rec.get("skipped_brands") if isinstance(price_rec.get("skipped_brands"), dict) else {}
+    if "Oysho" in skipped:
+        return [], [f"Oysho prices not pushed today: {skipped['Oysho']} (price_update_history.jsonl)"]
+    by_brand = price_rec.get("by_brand") if isinstance(price_rec.get("by_brand"), dict) else {}
+    if "Oysho" not in by_brand:
+        return ["Oysho: no Oysho offer priced today (no live Oysho offer, or --exclude-oysho)"], []
+    return [], []
+
+
+def check(rec, day, price_rec=None):
+    """-> (lines, notes, problems). Pure. price_rec: today's price_update_history.jsonl line (task #462: Oysho)."""
+    o_notes, o_problems = oysho_check(price_rec)
+    lines, notes, problems = _check(rec, day)
+    return lines, notes + o_notes, problems + o_problems
+
+
+def _check(rec, day):
     if rec is None:
         return [], [], [f"no price check for {day} in {HISTORY} (the 05:00 price job's price_verify.py step "
                         f"did not run or could not read Ozon - see price_update_daily_{day}.log)"]
@@ -72,9 +96,11 @@ def check(rec, day):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     ap.add_argument("--history", default=HISTORY)
+    ap.add_argument("--price-history", default=PRICE_HISTORY)
     ap.add_argument("--date", default=date.today().isoformat())
     args = ap.parse_args(argv)
-    lines, notes, problems = check(newest(args.history, args.date), args.date)
+    lines, notes, problems = check(newest(args.history, args.date), args.date,
+                                   newest(args.price_history, args.date))
     for x in lines + notes:
         print(x)
     for p in problems:
