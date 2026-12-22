@@ -54,6 +54,7 @@ def _ago(**kw):
 CATALOG = {"built": "2026-11-24T04:10:00",
            "brands": {"M&S": {"live": 7, "for_sale": 5, "url_ok": 6},
                       "H&M": {"live": 2, "for_sale": 1},
+                      "Oysho": {"live": 0, "for_sale": 0},
                       "Other": {"live": 1, "for_sale": 0}},
            "total": {"live": 10, "for_sale": 6}}
 
@@ -161,7 +162,7 @@ def test_up_to_date_counts():
     assert other["stock_up_to_date"] == 0
     assert total["stock_up_to_date"] == 5 and total["price_up_to_date"] == 7
     assert s["notes"]["price_up_to_date"] == {"H&M": "prices not pushed in the last 24h",
-                                              "Other": "no price run"}
+                                              "Oysho": "no price run", "Other": "no price run"}
     assert s["up_to_date"]["runs"]["price_ms"] == {"finished_at": _ago(hours=3), "ok": 100}
     assert s["up_to_date"]["runs"]["price_hm"] is None
     assert s["up_to_date"]["hours"] == snap_mod.UP_TO_DATE_HOURS == 24
@@ -339,11 +340,11 @@ def test_warehouses_price_stats():
     w = _build()["warehouses"]
     assert set(w) == {"Small items", "Regular", "Other 123", "Unassigned"}
     small = w["Small items"]
-    assert small["skus"] == 2 and small["by_brand"] == {"M&S": 1, "H&M": 1, "Other": 0}
+    assert small["skus"] == 2 and small["by_brand"] == {"M&S": 1, "H&M": 1, "Oysho": 0, "Other": 0}
     assert small["price_count"] == 2
     assert small["avg_price"] == 15.25 and small["min_price"] == 10.5
     assert small["max_price"] == 20.0
-    assert w["Regular"] == {"skus": 1, "by_brand": {"M&S": 1, "H&M": 0, "Other": 0},
+    assert w["Regular"] == {"skus": 1, "by_brand": {"M&S": 1, "H&M": 0, "Oysho": 0, "Other": 0},
                             "price_count": 1, "avg_price": 75.5, "min_price": 75.5, "max_price": 75.5}
     assert w["Other 123"]["price_count"] == 0 and w["Other 123"]["avg_price"] is None
     un = w["Unassigned"]
@@ -517,6 +518,8 @@ def _write_inputs(tmp_path, **override):
         p = tmp_path / name
         _write(p, data)
         args += [flag, str(p)]
+    # never the real repo's oysho_history.jsonl (task #461); missing = no Oysho run yet
+    args += ["--oysho-history", str(override.get("oysho_path", tmp_path / "oysho_history.jsonl"))]
     return args
 
 
@@ -597,7 +600,11 @@ def test_main_all_inputs_missing(tmp_path):
     out = tmp_path / "snap.json"
     assert snap_mod.main(["--out", str(out)] + args) == 0
     d = json.loads(out.read_text(encoding="utf-8"))
-    assert all(v["status"] == "missing" for v in d["sources"].values())
+    assert all(v["status"] == "missing" for k, v in d["sources"].items() if k != "oysho_history")
+    # no Oysho run recorded yet is not a broken source (task #461): stock 0, note "no stock run"
+    assert d["sources"]["oysho_history"]["status"] == "ok"
+    assert d["brands"]["Oysho"]["stock_up_to_date"] == 0
+    assert d["notes"]["stock_up_to_date"]["Oysho"] == snap_mod.NO_STOCK_RUN
     assert d["total"]["offers"] is None and d["warehouses"] is None and d["campaigns"] is None
     assert d["lowest_margin"] is None
 
@@ -811,3 +818,82 @@ def test_hm_stock_up_to_date_counts_only_decisions_from_the_last_72h():
     assert s["up_to_date"]["runs"]["stock_hm"]["fresh"] is True    # the file itself is fresh
     # a file without "at" (the 02:00 job) keeps the old rule: every decision of a fresh file counts
     assert _build()["brands"]["H&M"]["stock_up_to_date"] == 1
+
+
+# --- Oysho (task #461) -----------------------------------------------------------
+
+OY_LIVE = LIVE + ["OYSH-1234567800-M", "OYSH-1234567800-L", "OYS-55501-S"]
+OY_CATALOG = {"built": "2026-11-24T04:10:00",
+              "brands": {"M&S": {"live": 7, "for_sale": 5}, "H&M": {"live": 2, "for_sale": 1},
+                         "Oysho": {"live": 3, "for_sale": 2}, "Other": {"live": 1, "for_sale": 0}},
+              "total": {"live": 13, "for_sale": 8}}
+
+
+def test_oysho_offers_counted_as_their_own_brand():
+    s = _build(cs=OY_CATALOG, live=_live_doc(OY_LIVE))
+    oy, other = s["brands"]["Oysho"], s["brands"]["Other"]
+    assert oy["offers"] == 3 and oy["for_sale"] == 2 and oy["live_ids_count"] == 3
+    assert other["live_ids_count"] == 1          # ZZ-1 only: the OYSH- / OYS- ids are not Other
+    assert s["total"]["offers"] == 13 and s["total"]["live_ids_count"] == len(OY_LIVE)
+    assert sum(s["brands"][b]["live_ids_count"] for b in snap_mod.BRANDS) == len(OY_LIVE)
+    assert s["offers_by_warehouse"]["by_brand"]["Oysho"] == {"Unassigned": 3}
+    assert oy["price_up_to_date"] == 0 and s["notes"]["price_up_to_date"]["Oysho"] == snap_mod.NO_PRICE_RUN
+    assert oy["stock_up_to_date"] == 0 and s["notes"]["stock_up_to_date"]["Oysho"] == snap_mod.NO_STOCK_RUN
+    for f in ("stock_up_to_date", "price_up_to_date"):
+        assert s["total"][f] == sum(s["brands"][b][f] for b in snap_mod.BRANDS)
+
+
+def test_oysho_stock_from_history_within_72h_capped_at_live():
+    hist = [{"apply": True, "finished_at": _ago(hours=80), "stock": {"decided": 1, "pushed": True}},
+            {"apply": True, "finished_at": _ago(hours=8), "stock": {"decided": 2, "pushed": True},
+             "new": {"stock_pushed": 5}},
+            {"apply": False, "finished_at": _ago(hours=1), "stock": {"decided": 9, "pushed": False}},
+            {"apply": True, "finished_at": _ago(hours=1), "error": "boom"}]
+    s = _build(cs=OY_CATALOG, live=_live_doc(OY_LIVE), oysho_history=hist)
+    assert s["brands"]["Oysho"]["stock_up_to_date"] == 3     # 2 + 5 pushed, capped at 3 live
+    assert "Oysho" not in s["notes"]["stock_up_to_date"]
+    assert s["up_to_date"]["runs"]["stock_oysho"] == {"finished_at": _ago(hours=8), "ok": 7}
+    old = _build(cs=OY_CATALOG, live=_live_doc(OY_LIVE), oysho_history=hist[:1])
+    assert old["brands"]["Oysho"]["stock_up_to_date"] == 0
+    assert old["notes"]["stock_up_to_date"]["Oysho"] == snap_mod.NO_STOCK_RUN
+
+
+def test_oysho_price_from_price_history_by_brand():
+    # task #462 prices Oysho: by_brand["Oysho"]["pushed_ok"] of the newest run within 24h, capped at live
+    rec = {"finished_at": _ago(hours=2), "pushed_ok": 9, "oysho_pushed": True,
+           "by_brand": {"M&S": {"pushed_ok": 4}, "Oysho": {"pushed_ok": 5}}}
+    s = _build(cs=OY_CATALOG, live=_live_doc(OY_LIVE), price_history=[rec])
+    assert s["brands"]["Oysho"]["price_up_to_date"] == 3
+    assert "Oysho" not in s["notes"]["price_up_to_date"]
+    assert s["up_to_date"]["runs"]["price_oysho"] == {"finished_at": _ago(hours=2), "ok": 5}
+    off = dict(rec, oysho_pushed=False)
+    s = _build(cs=OY_CATALOG, live=_live_doc(OY_LIVE), price_history=[off])
+    assert s["brands"]["Oysho"]["price_up_to_date"] == 0
+    assert s["notes"]["price_up_to_date"]["Oysho"] == snap_mod.NO_PRICE_RUN
+
+
+def test_old_catalog_status_without_oysho_still_sums():
+    cs = {"brands": {"M&S": {"live": 3, "for_sale": 1}, "H&M": {"live": 2, "for_sale": 2},
+                     "Other": {"live": 0, "for_sale": 0}}}
+    s = _build(cs=cs)
+    assert s["brands"]["Oysho"]["offers"] is None
+    assert s["total"]["offers"] == 5 and s["total"]["for_sale"] == 3
+
+
+def test_brand_for_offer_id_unchanged_for_oysho():
+    import daily_plan
+    assert daily_plan.brand_for_offer_id("OYSH-1234567800-M") == "Other"
+    assert daily_plan.brand_for_offer_id("OYS-55501-S") == "Other"
+    assert daily_plan.overview_brand("OYSH-1234567800-M") == "Oysho"
+    assert daily_plan.overview_brand("OYS-55501-S") == "Oysho"
+    assert daily_plan.overview_brand("MS-T60002343-NAVY-38") == "M&S"
+    assert daily_plan.overview_brand("HM-0821677001") == "H&M"
+    assert daily_plan.overview_brand("ZZ-1") == "Other" and daily_plan.overview_brand(None) == "Other"
+
+
+def test_catalog_status_brand_counts_oysho():
+    import catalog_status
+    assert catalog_status.brand("OYSH-1234567800-M") == "Oysho"
+    assert catalog_status.brand("OYS-55501-S") == "Oysho"
+    assert catalog_status.brand("MS-T60002343-NAVY-38") == "M&S"
+    assert catalog_status.brand("ZZ-1") == "Other"

@@ -34,6 +34,7 @@ if sys.platform == "win32":
 from ozon_client import call
 from margin_pricing import get_real_stock
 from warehouse_routing import MS_FAMILY_PREFIXES, fetch_final_prices
+from daily_plan import OYSHO_PREFIXES
 
 OUT = Path(__file__).with_name("catalog_status.json")
 LIVE_IDS_OUT = Path(__file__).with_name("catalog_live_offer_ids.json")
@@ -44,10 +45,13 @@ URL_DAYS = 3
 
 
 def brand(oid):
+    """'M&S', 'H&M', 'Oysho' (task #461: OYSH- / OYS-, daily_plan.OYSHO_PREFIXES) or 'Other'."""
     if oid.startswith(MS_FAMILY_PREFIXES):
         return "M&S"
     if HM_RE.match(oid):
         return "H&M"
+    if oid.upper().startswith(OYSHO_PREFIXES):
+        return "Oysho"
     return "Other"
 
 
@@ -170,7 +174,7 @@ def main():
         print(f"WARNING: live price fetch failed, {LIVE_PRICES_OUT.name} not updated: {e}")
         prices = None
     url_ok = working_url_offer_ids()
-    b = {k: {"live": 0, "url_ok": 0, "for_sale": 0, "price_fresh": 0, "stock_fresh": 0} for k in ("M&S", "H&M", "Other")}
+    b = {k: {"live": 0, "url_ok": 0, "for_sale": 0, "price_fresh": 0, "stock_fresh": 0} for k in ("M&S", "H&M", "Oysho", "Other")}
     for o in ids:
         x = b[brand(o)]
         x["live"] += 1

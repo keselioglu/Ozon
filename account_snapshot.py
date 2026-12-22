@@ -32,7 +32,7 @@ Output, account_snapshot.json (gitignored, written atomically):
    "sources": {catalog_status, live_offer_ids, warehouse_assignments,
                live_prices, overview_metrics, stock_history, price_history,
                hm_last_run: {path, status, mtime, ...}},
-   "brands": {"M&S"|"H&M"|"Other": {offers, for_sale, live_ids_count,
+   "brands": {"M&S"|"H&M"|"Oysho"|"Other": {offers, for_sale, live_ids_count,
               stock_up_to_date, price_up_to_date}},
    "total": {same keys},
    "up_to_date": {"hours": 24, "runs": {stock_ms, price_ms, stock_hm, price_hm}},
@@ -87,6 +87,11 @@ stock uses STOCK_UP_TO_DATE_HOURS (72) instead (owner 2026-12-18):
              by_brand["H&M"] and lines with hm_pushed false have no H&M
              count; none in the window -> 0 with a note
              ("prices not pushed in the last 24h").
+  Oysho (task #461, OYSH- / OYS- offers, daily_plan.overview_brand): price
+             = the H&M rule over by_brand["Oysho"] (priced since task #462),
+             none in 24h -> 0 with the note "no price run"; stock = the newest oysho_history.jsonl line that
+             finished within 72h and pushed stock (oysho_stock_pushed) ->
+             min(count, Oysho live), else 0 with the note "no stock run".
   Other price and Other stock: 0, because there is no such run (see
   "notes"). Total = sum of the brands. A missing/corrupt source gives null
   (unknown); a readable source with no run inside the window gives 0. The
@@ -119,7 +124,7 @@ from datetime import datetime, timedelta
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from daily_plan import brand_for_offer_id
+from daily_plan import overview_brand
 from warehouse_routing import REGULAR_WAREHOUSE_ID, SMALL_WAREHOUSE_ID
 
 OUT_FILE = "account_snapshot.json"
@@ -131,8 +136,10 @@ OVERVIEW_METRICS_FILE = "overview_metrics.json"
 STOCK_HISTORY_FILE = "stock_update_history.jsonl"
 PRICE_HISTORY_FILE = "price_update_history.jsonl"
 HM_LAST_RUN_FILE = "hm_stock_last_run.json"
+OYSHO_HISTORY_FILE = "oysho_history.jsonl"
 VERSION = 2
-BRANDS = ("M&S", "H&M", "Other")
+# Oysho (task #461): OYSH- / OYS- offers, daily_plan.overview_brand (the Overview only).
+BRANDS = ("M&S", "H&M", "Oysho", "Other")
 UP_TO_DATE_HOURS = 24
 # Stock uses a 72h window: the H&M rolling job checks every product once per 72h cycle,
 # so 24h only ever showed about a third of H&M (owner 2026-12-18).
@@ -288,9 +295,32 @@ def price_pushed_ok(record, brand):
     if isinstance(by_brand, dict):
         if brand == "H&M" and record.get("hm_pushed") is False:
             return None
+        if brand == "Oysho" and record.get("oysho_pushed") is False:   # task #462 key
+            return None
         entry = by_brand.get(brand)
         return entry.get("pushed_ok") if isinstance(entry, dict) else None
     return record.get("pushed_ok") if brand == "M&S" else None
+
+
+def oysho_stock_pushed(record):
+    """Stock rows one oysho_history.jsonl line pushed to Ozon, or None (task #461).
+
+    The Oysho job (oysho_daily.py) writes {date, at, finished_at, apply, stock: {live, decided,
+    pushed, ...}, new: {stock_pushed, ...}, error?}. Counted: the live offers' decided rows when
+    stock.pushed is true, plus the new offers' stock_pushed. A dry run, an error or a line with
+    nothing pushed -> None (not a stock run)."""
+    if not isinstance(record, dict) or record.get("apply") is not True or record.get("error"):
+        return None
+    st, nw = record.get("stock"), record.get("new")
+    n = 0
+    seen = False
+    if isinstance(st, dict) and st.get("pushed") is True and _is_count(st.get("decided")):
+        n += st["decided"]
+        seen = True
+    if isinstance(nw, dict) and _is_count(nw.get("stock_pushed")) and nw["stock_pushed"] > 0:
+        n += nw["stock_pushed"]
+        seen = True
+    return n if seen else None
 
 
 def warehouse_label(wid):
@@ -378,7 +408,7 @@ def offers_source_is_live(catalog_status, live_ids, ids):
 
 def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
                    prices=None, overview_metrics=None, stock_history=None,
-                   price_history=None, hm_last_run=None):
+                   price_history=None, hm_last_run=None, oysho_history=None):
     """Pure merge of the already-loaded inputs; never raises on bad inputs.
     None means "not available" (missing/corrupt). stock_history and
     price_history are lists of dict lines (see load_jsonl_tail)."""
@@ -395,6 +425,7 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
     hm = hm_last_run if isinstance(hm_last_run, dict) else None
     stock_hist = stock_history if isinstance(stock_history, list) else None
     price_hist = price_history if isinstance(price_history, list) else None
+    oysho_hist = oysho_history if isinstance(oysho_history, list) else None
 
     out_sources = {
         "catalog_status": _src(sources, "catalog_status", built=_str_or_none(catalog_status, "built")),
@@ -409,6 +440,8 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
         "price_history": _src(sources, "price_history",
                               lines=len(price_hist) if price_hist is not None else None),
         "hm_last_run": _src(sources, "hm_last_run", date=_str_or_none(hm, "date")),
+        "oysho_history": _src(sources, "oysho_history",
+                              lines=len(oysho_hist) if oysho_hist is not None else None),
     }
 
     brands = {}
@@ -424,7 +457,9 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
         for key, src_key in (("offers", "live"), ("for_sale", "for_sale")):
             v = _count_field(cs_total, src_key)
             if v is None and not isinstance(cs_total, dict):
-                v = _sum_or_none([brands[b][key] for b in BRANDS]) if cs_brands else None
+                # an older catalog_status.json has no Oysho entry (task #461): leave it out of the sum
+                v = (_sum_or_none([brands[b][key] for b in BRANDS if b != "Oysho" or b in cs_brands])
+                     if cs_brands else None)
             total[key] = v
 
     # --- live ids: per-brand counts, warehouses -----------------------------------
@@ -434,7 +469,7 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
         wh_counts = {b: Counter() for b in BRANDS}
         wh_prices = {}
         for oid in ids:
-            b = brand_for_offer_id(oid)
+            b = overview_brand(oid)
             b = b if b in live_by_brand else "Other"
             live_by_brand[b].append(oid)
             label = warehouse_label(asg.get(oid))
@@ -478,7 +513,8 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
     if ms_live is None:
         ms_live = brands["M&S"]["live_ids_count"]
 
-    runs = {"stock_ms": None, "price_ms": None, "stock_hm": None, "price_hm": None}
+    runs = {"stock_ms": None, "price_ms": None, "stock_hm": None, "price_hm": None, "stock_oysho": None,
+            "price_oysho": None}
     for key, hist, ok_key, field in (("stock_ms", stock_hist, "products_pushed_ok", "stock_up_to_date"),
                                      ("price_ms", price_hist, lambda r: price_pushed_ok(r, "M&S"),
                                       "price_up_to_date")):
@@ -542,6 +578,30 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
     hm_offers = brands["H&M"]["offers"]
     if _is_count(brands["H&M"]["stock_up_to_date"]) and _is_count(hm_offers):
         brands["H&M"]["stock_up_to_date"] = min(brands["H&M"]["stock_up_to_date"], hm_offers)
+
+    # Oysho (task #461): price = the H&M rule over by_brand["Oysho"] (the price job prices Oysho since
+    # task #462); none in the window -> 0 with the note "no price run".
+    # Stock = the newest oysho_history.jsonl line within 72h that pushed stock, capped at Oysho live.
+    oy_live = brands["Oysho"]["offers"]
+    if oy_live is None:
+        oy_live = brands["Oysho"]["live_ids_count"]
+    oy_price = (newest_run_in_window(price_hist, lambda r: price_pushed_ok(r, "Oysho"), now)
+                if price_hist is not None else None)
+    runs["price_oysho"] = oy_price
+    if oy_price is None:
+        brands["Oysho"]["price_up_to_date"] = 0
+        notes["price_up_to_date"]["Oysho"] = NO_PRICE_RUN
+    else:
+        brands["Oysho"]["price_up_to_date"] = (min(oy_price["ok"], oy_live) if _is_count(oy_live)
+                                               else oy_price["ok"])
+    oy_run = (newest_run_in_window(oysho_hist, oysho_stock_pushed, now, STOCK_UP_TO_DATE_HOURS)
+              if oysho_hist is not None else None)
+    runs["stock_oysho"] = oy_run
+    if oy_run is None:
+        brands["Oysho"]["stock_up_to_date"] = 0
+        notes["stock_up_to_date"]["Oysho"] = NO_STOCK_RUN
+    else:
+        brands["Oysho"]["stock_up_to_date"] = min(oy_run["ok"], oy_live) if _is_count(oy_live) else oy_run["ok"]
 
     # No price run exists for Other, and no stock run for Other: 0, not a guess.
     brands["Other"]["stock_up_to_date"] = 0
@@ -672,6 +732,7 @@ def main(argv=None):
     ap.add_argument("--stock-history", default=STOCK_HISTORY_FILE)
     ap.add_argument("--price-history", default=PRICE_HISTORY_FILE)
     ap.add_argument("--hm-last-run", default=HM_LAST_RUN_FILE)
+    ap.add_argument("--oysho-history", default=OYSHO_HISTORY_FILE)
     args = ap.parse_args(argv)
 
     json_paths = {"catalog_status": _resolve(args.catalog_status),
@@ -681,7 +742,8 @@ def main(argv=None):
                   "overview_metrics": _resolve(args.overview_metrics),
                   "hm_last_run": _resolve(args.hm_last_run)}
     jsonl_paths = {"stock_history": _resolve(args.stock_history),
-                   "price_history": _resolve(args.price_history)}
+                   "price_history": _resolve(args.price_history),
+                   "oysho_history": _resolve(args.oysho_history)}
     loaded, sources = {}, {}
     for key, p in json_paths.items():
         data, status = load_json_safe(p)
@@ -691,6 +753,9 @@ def main(argv=None):
         sources[key] = {"path": p, "status": status, "mtime": file_timestamp(p)}
     for key, p in jsonl_paths.items():
         loaded[key], status = load_jsonl_tail(p)
+        if key == "oysho_history" and status == "missing":
+            # no Oysho run recorded yet: not a broken source, just no stock run (task #461)
+            loaded[key], status = [], "ok"
         sources[key] = {"path": p, "status": status, "mtime": file_timestamp(p)}
 
     try:
@@ -700,7 +765,8 @@ def main(argv=None):
                               overview_metrics=loaded["overview_metrics"],
                               stock_history=loaded["stock_history"],
                               price_history=loaded["price_history"],
-                              hm_last_run=loaded["hm_last_run"])
+                              hm_last_run=loaded["hm_last_run"],
+                              oysho_history=loaded["oysho_history"])
         print(format_summary(snap))
         if not args.print_only:
             out = _resolve(args.out)

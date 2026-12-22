@@ -100,6 +100,22 @@ def brand_for_offer_id(oid):
     return "Other"
 
 
+# Oysho offers (task #461): OYSH-<article>-<size> from oysho_daily.py, OYS- the older hand-added ones.
+# Only the Overview counts Oysho as its own brand (overview_brand); brand_for_offer_id keeps 'Other',
+# so the price, stock, price-management and new-products jobs treat them as before.
+OYSHO_PREFIXES = ("OYSH-", "OYS-")
+OVERVIEW_BRANDS = ("M&S", "H&M", "Oysho", "Other")
+
+
+def overview_brand(oid):
+    """'M&S', 'H&M', 'Oysho' or 'Other': brand_for_offer_id plus Oysho (task #461; the
+    Overview's catalog_status / account_snapshot only)."""
+    b = brand_for_offer_id(oid)
+    if b == "Other" and (oid or "").upper().startswith(OYSHO_PREFIXES):
+        return "Oysho"
+    return b
+
+
 def category_label_for_type(type_id):
     return CATEGORY_LABELS.get(type_id)
 

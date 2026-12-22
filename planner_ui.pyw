@@ -1588,7 +1588,9 @@ def level_color(level):
 # --- Overview data shaping (pure; no Tk, never raises) ----------------------------
 
 ACCOUNT_SNAPSHOT_FILE = "account_snapshot.json"
-OVERVIEW_BRANDS = ("M&S", "H&M", "Other")
+# Oysho (task #461): OYSH- / OYS- offers, counted by account_snapshot (daily_plan.overview_brand).
+# An older snapshot without an Oysho entry shows '—'.
+OVERVIEW_BRANDS = ("M&S", "H&M", "Oysho", "Other")
 # Must match catalog_status.FRESH_HOURS (a test checks it). Not imported:
 # catalog_status pulls in ozon_client at import and reconfigures stdout.
 SNAPSHOT_STALE_HOURS = 26
@@ -1653,7 +1655,8 @@ def load_snapshot(path):
 SNAPSHOT_INPUT_FILES = ("price_update_history.jsonl", "stock_update_history.jsonl",
                         "hm_stock_last_run.json", "catalog_live_offer_ids.json",
                         "catalog_status.json", "catalog_live_prices.json",
-                        "overview_metrics.json", "warehouse_assignments.json")
+                        "overview_metrics.json", "warehouse_assignments.json",
+                        "oysho_history.jsonl")
 SNAPSHOT_MAX_AGE_HOURS = 1
 OVERVIEW_AUTO_FIRST_MS = 100
 OVERVIEW_AUTO_EVERY_MS = 15 * 60_000
@@ -2162,7 +2165,9 @@ def sales_card(snap, now=None):
         if _is_number(unknown) and unknown > 0:
             wh_text += f" (unknown {fmt_pct0(unknown)})"
         bp = _dict(s.get("brand_pct"))
-        brand_text = " · ".join(f"{b} {fmt_pct0(bp.get(b))}" for b in OVERVIEW_BRANDS)
+        # the sales split comes from daily_report (M&S / H&M / Other); Oysho only when it has a value
+        brand_text = " · ".join(f"{b} {fmt_pct0(bp.get(b))}" for b in OVERVIEW_BRANDS
+                                if b != "Oysho" or b in bp)
         top = s.get("top_category")
         top_text = "—"
         if isinstance(top, dict) and isinstance(top.get("label"), str) and top["label"]:
@@ -3013,7 +3018,7 @@ class OverviewTab(_WidgetHelpers):
 
     def _render_brands(self, column, at_row):
         f = self._section(column, "Brands", at_row, 0)
-        tree = self._tree(f, BRAND_TABLE_COLUMNS, 4)
+        tree = self._tree(f, BRAND_TABLE_COLUMNS, len(OVERVIEW_BRANDS) + 1)
         brand_tags(tree)
         for row in brand_rows(self.snap):
             tree.insert("", "end", values=[row["brand"], fmt_num(row["skus"]), row["for_sale_text"]],

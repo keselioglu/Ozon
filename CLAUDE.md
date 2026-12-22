@@ -2067,7 +2067,7 @@ policy can still restart.
     (`add_mode != "MANUAL"`) rather than through step 9. See note below.
 15. **Account snapshot** (`account_snapshot.py`, 600s timeout) — read-only,
     offline: rebuilds `account_snapshot.json` (`"version": 2`, the Ozon
-    Sales app's Overview data). Keys: `brands` / `total` (per brand `offers`,
+    Sales app's Overview data). Keys: `brands` (M&S, H&M, Oysho, Other) / `total` (per brand `offers`,
     `for_sale`, `live_ids_count`, `stock_up_to_date`, `price_up_to_date`),
     `up_to_date` (`hours: 24`, `runs`), `notes`, `warehouses` (per label
     `skus`, `by_brand`, `price_count`, `avg_price` / `min_price` /
@@ -2119,7 +2119,21 @@ policy can still restart.
     "offers from live list (catalog_status older)". `for_sale` always comes
     from `catalog_status.json`. Equal/older/unparseable stamps or a missing
     catalog_status keep the old behaviour. Other price and Other stock are 0 (no such run
-    exists, note "no price run" / "no stock run"). No run in the window →
+    exists, note "no price run" / "no stock run"). **Oysho** (task #461): offer ids starting
+    `OYSH-` / `OYS-` (`daily_plan.OYSHO_PREFIXES`) are their own brand on the Overview only:
+    `daily_plan.overview_brand(oid)`, used by `catalog_status.brand()` (catalog_status.json
+    `brands` adds "Oysho") and `account_snapshot`'s live-id / warehouse counts.
+    `daily_plan.brand_for_offer_id` still returns "Other" for them, so the price, stock,
+    price-management and new-products jobs are unchanged. Oysho price up to date = the H&M
+    rule over `price_update_history.jsonl`'s `by_brand["Oysho"]["pushed_ok"]` (the price job
+    prices Oysho since task #462; `oysho_pushed` false = no count), newest run within 24h,
+    capped at Oysho live, else 0 with "no price run" (`up_to_date.runs.price_oysho`); Oysho stock = the newest
+    `oysho_history.jsonl` line (`oysho_daily.py --apply`, no error) that finished within 72h
+    and pushed stock (`stock.decided` when `stock.pushed`, plus `new.stock_pushed`;
+    `oysho_stock_pushed()`), capped at Oysho live, else 0 with "no stock run"; `up_to_date.runs`
+    adds `stock_oysho`, `sources` adds `oysho_history` (a missing file is "ok": no run yet). An
+    older catalog_status.json without "Oysho" gives Oysho offers null and the total sum leaves
+    it out. Totals stay the sum of the brands. No run in the window →
     0; a missing/corrupt source → null.
     These are approximate (run summaries, not per-SKU stamps). It never
     fails the run: a failure or timeout is an attention line, and the Daily
@@ -2191,7 +2205,9 @@ tkinter window with seven tabs (the seventh, **Size Charts**, is described in "S
   Refresh button and automatically on open when the data is older than 26h.
   KPI cards
   (Total SKUs, For sale, Stock up to date (72h) / Price up to date (24h), each split
-  M&S / H&M / Other with its % of total SKUs), Brands (SKUs / for sale), Warehouses (live SKUs, avg/min/max
+  M&S / H&M / Oysho / Other with its % of total SKUs; `OVERVIEW_BRANDS`, Oysho since task #461 in its
+  `BRAND_COLORS` pink, an older snapshot without Oysho shows "—"), Brands (SKUs / for sale, one row per
+  brand plus Total), Warehouses (live SKUs, avg/min/max
   live price in USD), a "Sales last 48 hours" card and an "AI spend
   (Anthropic API)" card (task #427; the Campaigns card was removed from the tab,
   `campaign_card()` stays for the disabled `overview` check). The sales card

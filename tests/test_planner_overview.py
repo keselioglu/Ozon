@@ -29,6 +29,7 @@ ui = _load_app()
 CATALOG = {"built": "2026-11-24T14:20:19", "fresh_hours": 26,
            "brands": {"M&S": {"live": 12838, "for_sale": 6243},
                       "H&M": {"live": 1273, "for_sale": 310},
+                      "Oysho": {"live": 0, "for_sale": 0},
                       "Other": {"live": 0, "for_sale": 0}},
            "total": {"live": 14111, "for_sale": 6553}}
 
@@ -106,12 +107,12 @@ def test_kpi_cards_values_split_and_share():
     cards = {c["key"]: c for c in ui.kpi_cards(_snapshot())}
     total = cards["offers"]
     assert total["value"] == "14,111"
-    assert total["split"] == [("M&S", "12,838"), ("H&M", "1,273"), ("Other", "0")]
-    assert total["sub"] == "M&S 12,838 · H&M 1,273 · Other 0"
+    assert total["split"] == [("M&S", "12,838"), ("H&M", "1,273"), ("Oysho", "0"), ("Other", "0")]
+    assert total["sub"] == "M&S 12,838 · H&M 1,273 · Oysho 0 · Other 0"
     assert total["share"] == "100.0%" and total["share_text"] == "100.0% of total SKUs"
     assert cards["for_sale"]["value"] == "6,553" and cards["for_sale"]["share"] == "46.4%"
     stock = cards["stock_up_to_date"]
-    assert stock["split"][0] == ("M&S", "12,000") and stock["split"][2] == ("Other", "0")
+    assert stock["split"][0] == ("M&S", "12,000") and stock["split"][3] == ("Other", "0")
     price = cards["price_up_to_date"]
     assert price["value"] == "6,419" and price["split"][1] == ("H&M", "0")
     assert price["share"] == "45.5%"
@@ -123,11 +124,37 @@ def test_kpi_cards_nulls_show_dash_not_zero():
     cards = ui.kpi_cards(NULL_SNAP)
     assert cards[0]["value"] == "5" and cards[0]["share"] == "100.0%"
     assert cards[1]["value"] == "—" and cards[1]["share"] == "—"
-    assert cards[1]["split"] == [("M&S", "—"), ("H&M", "—"), ("Other", "—")]
-    assert cards[0]["split"][2] == ("Other", "0")
+    assert cards[1]["split"] == [("M&S", "—"), ("H&M", "—"), ("Oysho", "—"), ("Other", "—")]
+    assert cards[0]["split"][3] == ("Other", "0")
     for bad in (None, [], "x", {"total": [1], "brands": 3}):
         cards = ui.kpi_cards(bad)
         assert len(cards) == 4 and all(c["value"] == "—" and c["share"] == "—" for c in cards)
+
+
+def test_oysho_row_and_split_from_snapshot():
+    """Task #461: OYSH- / OYS- offers are their own Overview brand (Brands table + KPI split)."""
+    snap = {"brands": {"M&S": {"offers": 10, "for_sale": 5}, "H&M": {"offers": 4, "for_sale": 2},
+                       "Oysho": {"offers": 6, "for_sale": 3, "stock_up_to_date": 6, "price_up_to_date": 0},
+                       "Other": {"offers": 1, "for_sale": 0}},
+            "total": {"offers": 21, "for_sale": 10},
+            "notes": {"price_up_to_date": {"Oysho": "no price run", "Other": "no price run"}}}
+    rows = {r["brand"]: r for r in ui.brand_rows(snap)}
+    assert rows["Oysho"] == {"brand": "Oysho", "skus": 6, "for_sale": 3, "for_sale_text": "3 (50%)"}
+    cards = {c["key"]: c for c in ui.kpi_cards(snap)}
+    assert ("Oysho", "6") in cards["offers"]["split"] and ("Oysho", "3") in cards["for_sale"]["split"]
+    assert "Oysho: no price run" in cards["price_up_to_date"]["note"]
+    assert ui.brand_tag("Oysho") == ("brand_Oysho",)
+
+
+def test_old_snapshot_without_oysho_shows_dash():
+    old = {"brands": {"M&S": {"offers": 10, "for_sale": 5}, "H&M": {"offers": 4, "for_sale": 2},
+                      "Other": {"offers": 1, "for_sale": 0}},
+           "total": {"offers": 15, "for_sale": 7}}
+    rows = {r["brand"]: r for r in ui.brand_rows(old)}
+    assert rows["Oysho"] == {"brand": "Oysho", "skus": None, "for_sale": None, "for_sale_text": "—"}
+    cards = {c["key"]: c for c in ui.kpi_cards(old)}
+    assert ("Oysho", "—") in cards["offers"]["split"]
+    assert cards["offers"]["value"] == "15"
 
 
 def test_share_pct_and_formatters():
@@ -146,14 +173,14 @@ def test_share_pct_and_formatters():
 
 def test_brand_rows_only_brand_skus_for_sale():
     rows = ui.brand_rows(_snapshot())
-    assert [r["brand"] for r in rows] == ["M&S", "H&M", "Other", "Total"]
+    assert [r["brand"] for r in rows] == ["M&S", "H&M", "Oysho", "Other", "Total"]
     assert all(set(r) == {"brand", "skus", "for_sale", "for_sale_text"} for r in rows)
     assert rows[0] == {"brand": "M&S", "skus": 12838, "for_sale": 6243, "for_sale_text": "6,243 (49%)"}
     assert rows[-1] == {"brand": "Total", "skus": 14111, "for_sale": 6553, "for_sale_text": "6,553 (46%)"}
     assert ui.brand_rows(NULL_SNAP)[1] == {"brand": "H&M", "skus": None, "for_sale": None,
                                            "for_sale_text": "—"}
     assert [k for k, _, _ in ui.BRAND_TABLE_COLUMNS] == ["brand", "skus", "for_sale"]
-    assert len(ui.brand_rows(None)) == 4
+    assert len(ui.brand_rows(None)) == 5
 
 
 # --- warehouses -----------------------------------------------------------------
@@ -714,7 +741,8 @@ def test_snapshot_input_files_match_account_snapshot():
     expected = {account_snapshot.CATALOG_STATUS_FILE, account_snapshot.WAREHOUSE_FILE,
                 account_snapshot.LIVE_IDS_FILE, account_snapshot.LIVE_PRICES_FILE,
                 account_snapshot.OVERVIEW_METRICS_FILE, account_snapshot.STOCK_HISTORY_FILE,
-                account_snapshot.PRICE_HISTORY_FILE, account_snapshot.HM_LAST_RUN_FILE}
+                account_snapshot.PRICE_HISTORY_FILE, account_snapshot.HM_LAST_RUN_FILE,
+                account_snapshot.OYSHO_HISTORY_FILE}
     assert set(ui.SNAPSHOT_INPUT_FILES) == expected
 
 
