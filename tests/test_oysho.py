@@ -1,6 +1,17 @@
 """Oysho mapping and stock decisions (oysho_catalog, oysho_daily), offline."""
+import pytest
+
+import hm_catalog as hc
 import oysho_catalog as oc
 import oysho_daily as od
+
+
+@pytest.fixture(autouse=True)
+def size_dict(monkeypatch):
+    """No Ozon call: the RU size dictionary is stubbed (hm_catalog.ru_size reads it)."""
+    sizes = {str(n): 1000 + n for n in range(32, 66, 2)}
+    sizes["universal"] = 35646
+    monkeypatch.setattr(hc, "_load_size_dict", lambda: sizes)
 
 
 def rec(**kw):
