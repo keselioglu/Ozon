@@ -2127,7 +2127,7 @@ policy can still restart.
     price-management and new-products jobs are unchanged. Oysho price up to date = the H&M
     rule over `price_update_history.jsonl`'s `by_brand["Oysho"]["pushed_ok"]` (the price job
     prices Oysho since task #462; `oysho_pushed` false = no count), newest run within 24h,
-    capped at Oysho live, else 0 with "no price run" (`up_to_date.runs.price_oysho`); Oysho stock = the newest
+    capped at Oysho live, else 0 with "prices not pushed in the last 24h" (task #463; `up_to_date.runs.price_oysho`); Oysho stock = the newest
     `oysho_history.jsonl` line (`oysho_daily.py --apply`, no error) that finished within 72h
     and pushed stock (`stock.decided` when `stock.pushed`, plus `new.stock_pushed`;
     `oysho_stock_pushed()`), capped at Oysho live, else 0 with "no stock run"; `up_to_date.runs`
@@ -2598,9 +2598,10 @@ pajamas, slippers are urgent categories others are medium bras are never."
   the shop at 00:30. `python oysho_rules.py` prints the rows; check `oysho-rules` (`python oysho_rules.py --check`:
   fails on an unreadable file or an invalid level / daily_offers, or rows / plan raising or empty while the
   catalogue exists; a missing catalogue is a note).
-- **Not done yet** (Dev Manager tasks): the 05:00 price job's ladder / Elastic Boosting for Oysho (its `brand_of`
-  only knows M&S and H&M, so Oysho offers keep the upload price), the app's Daily tasks card, Overview and Price
-  Management for Oysho, `oysho_daily.py` in Dev Manager's merge guard.
+- **Done since**: the 05:00 price job and Price Management (task #462), the Daily tasks card (task #460), the
+  Overview (tasks #461 / #463: Oysho is its own brand in the KPI splits, the Brands table and the warehouses'
+  `by_brand`; `daily_plan.brand_for_offer_id` still says "Other" on purpose, so the sales card's "Brand sale %"
+  stays M&S / H&M / Other). **Not done yet**: `oysho_daily.py` in Dev Manager's merge guard.
 - Tests: `tests/test_oysho.py`, `tests/test_oysho_rules.py` (and the Oysho tests in `tests/test_planner_ui.py`).
 
 ## Task status (`task_status.py`)

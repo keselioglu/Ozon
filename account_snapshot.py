@@ -89,7 +89,7 @@ stock uses STOCK_UP_TO_DATE_HOURS (72) instead (owner 2026-12-18):
              ("prices not pushed in the last 24h").
   Oysho (task #461, OYSH- / OYS- offers, daily_plan.overview_brand): price
              = the H&M rule over by_brand["Oysho"] (priced since task #462),
-             none in 24h -> 0 with the note "no price run"; stock = the newest oysho_history.jsonl line that
+             none in 24h -> 0 with the note "prices not pushed in the last 24h" (task #463); stock = the newest oysho_history.jsonl line that
              finished within 72h and pushed stock (oysho_stock_pushed) ->
              min(count, Oysho live), else 0 with the note "no stock run".
   Other price and Other stock: 0, because there is no such run (see
@@ -580,7 +580,7 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
         brands["H&M"]["stock_up_to_date"] = min(brands["H&M"]["stock_up_to_date"], hm_offers)
 
     # Oysho (task #461): price = the H&M rule over by_brand["Oysho"] (the price job prices Oysho since
-    # task #462); none in the window -> 0 with the note "no price run".
+    # task #462); none in the window -> 0 with the note "prices not pushed in the last 24h" (task #463).
     # Stock = the newest oysho_history.jsonl line within 72h that pushed stock, capped at Oysho live.
     oy_live = brands["Oysho"]["offers"]
     if oy_live is None:
@@ -590,7 +590,8 @@ def build_snapshot(catalog_status, live_ids, assignments, sources, now=None, *,
     runs["price_oysho"] = oy_price
     if oy_price is None:
         brands["Oysho"]["price_up_to_date"] = 0
-        notes["price_up_to_date"]["Oysho"] = NO_PRICE_RUN
+        # task #463: the price job prices Oysho since task #462, so say what H&M says
+        notes["price_up_to_date"]["Oysho"] = HM_PRICE_NOT_PUSHED
     else:
         brands["Oysho"]["price_up_to_date"] = (min(oy_price["ok"], oy_live) if _is_count(oy_live)
                                                else oy_price["ok"])

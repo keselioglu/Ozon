@@ -162,7 +162,8 @@ def test_up_to_date_counts():
     assert other["stock_up_to_date"] == 0
     assert total["stock_up_to_date"] == 5 and total["price_up_to_date"] == 7
     assert s["notes"]["price_up_to_date"] == {"H&M": "prices not pushed in the last 24h",
-                                              "Oysho": "no price run", "Other": "no price run"}
+                                              "Oysho": "prices not pushed in the last 24h",
+                                              "Other": "no price run"}
     assert s["up_to_date"]["runs"]["price_ms"] == {"finished_at": _ago(hours=3), "ok": 100}
     assert s["up_to_date"]["runs"]["price_hm"] is None
     assert s["up_to_date"]["hours"] == snap_mod.UP_TO_DATE_HOURS == 24
@@ -837,7 +838,7 @@ def test_oysho_offers_counted_as_their_own_brand():
     assert s["total"]["offers"] == 13 and s["total"]["live_ids_count"] == len(OY_LIVE)
     assert sum(s["brands"][b]["live_ids_count"] for b in snap_mod.BRANDS) == len(OY_LIVE)
     assert s["offers_by_warehouse"]["by_brand"]["Oysho"] == {"Unassigned": 3}
-    assert oy["price_up_to_date"] == 0 and s["notes"]["price_up_to_date"]["Oysho"] == snap_mod.NO_PRICE_RUN
+    assert oy["price_up_to_date"] == 0 and s["notes"]["price_up_to_date"]["Oysho"] == snap_mod.HM_PRICE_NOT_PUSHED
     assert oy["stock_up_to_date"] == 0 and s["notes"]["stock_up_to_date"]["Oysho"] == snap_mod.NO_STOCK_RUN
     for f in ("stock_up_to_date", "price_up_to_date"):
         assert s["total"][f] == sum(s["brands"][b][f] for b in snap_mod.BRANDS)
@@ -869,7 +870,7 @@ def test_oysho_price_from_price_history_by_brand():
     off = dict(rec, oysho_pushed=False)
     s = _build(cs=OY_CATALOG, live=_live_doc(OY_LIVE), price_history=[off])
     assert s["brands"]["Oysho"]["price_up_to_date"] == 0
-    assert s["notes"]["price_up_to_date"]["Oysho"] == snap_mod.NO_PRICE_RUN
+    assert s["notes"]["price_up_to_date"]["Oysho"] == snap_mod.HM_PRICE_NOT_PUSHED
 
 
 def test_old_catalog_status_without_oysho_still_sums():
