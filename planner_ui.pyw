@@ -1310,6 +1310,9 @@ def build_task_sections(status, now=None):
                 if when and today and when != today:
                     note = f"counts from {when} (latest run not recorded)"
                     note_level = "warning"
+            if key == "ms_stock":   # owner 2026-12-22: the colour check rule on the M&S stock card
+                note = f"{note}\n{MS_COLOUR_RULE_NOTE}" if note else MS_COLOUR_RULE_NOTE
+                note_level = note_level or "muted"
             if key == "price":   # owner 2026-12-17: "put new logic in the daily tasks"
                 note = f"{note}\n{PRICE_RULE_NOTE}" if note else PRICE_RULE_NOTE
                 note_level = note_level or "muted"
@@ -5627,6 +5630,10 @@ PRICE_MGMT_BRANDS = ("M&S", "H&M", "Other")
 PRICE_MGMT_STALE_HOURS = 26
 # The price rule on the Daily tasks "Price update" card (owner 2026-12-17: "put new logic in the daily tasks and
 # everywhere"); daily_price_update.py / elastic_campaign.py hold the numbers (tests keep the text in step).
+# The M&S colour check on the Daily tasks "MS stock update" card (owner 2026-12-22, refresh_live_stock.COLOUR_CHECK).
+MS_COLOUR_RULE_NOTE = ("Colour check (2026-12-22): each listing is read on its own colour's M&S page; a size M&S shows "
+                       "only in another colour counts as 0; a page whose colour data can't be read pushes nothing.")
+
 PRICE_RULE_NOTE = (
     "Price rule (2026-12-17): first price 4x cost; unsold in stock 7 days -> 3x, 5 more -> 2.7x, 5 more -> 2.5x "
     "(stays).\n"

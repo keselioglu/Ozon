@@ -1,7 +1,7 @@
 """M&S stock colour check (owner 2026-12-22): orders came in for colours sold out on the site because the 01:00 job
 matched offers by T-code and size only. A size shown in another colour counts 0, an offer of another colour moves
 to its colour's page, an unreadable data view pushes nothing, and products.csv maps each colour to its own page.
-All behind refresh_live_stock.COLOUR_CHECK (off until the owner's go)."""
+All behind refresh_live_stock.COLOUR_CHECK (on since the owner's go, 2026-12-22)."""
 import json
 
 import pandas as pd
@@ -37,8 +37,11 @@ def colour_on(monkeypatch):
         d.clear()
 
 
-def test_switch_is_off_by_default():
-    assert rls.COLOUR_CHECK is False
+def test_switch_is_on():
+    # owner 2026-12-22: "push it for daily task" (conftest turns it off for the other tests, so read the source)
+    import re
+    src = open(rls.__file__, encoding="utf-8").read()
+    assert re.search(r"^COLOUR_CHECK = True\b", src, re.M)
 
 
 def test_colour_key_and_token():

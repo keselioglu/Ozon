@@ -366,6 +366,13 @@
    "timeout_s": 60
   },
   {
+   "id": "ms-stock-colour",
+   "name": "M&S stock: colour check applied",
+   "why": "Owner 2026-12-22: Ozon sold M&S colours that were sold out, because a colour page shows a missing size with another colour's stock. Fails when the 01:00 run did not apply the colour check, or could not read the colour data for over 300 offers (they keep a stale stock).",
+   "run": "python health_ms_colour_check.py",
+   "timeout_s": 60
+  },
+  {
    "id": "stock-levels",
    "name": "Stock on Ozon is only 0, 1 or 2",
    "why": "Owner rule 2026-12-14 (task #394): every product shows at most 2 in stock (urgency); 2 or more at M&S/H&M -> 2, 1 -> 1, sold out -> 0. Fails when the latest M&S or H&M stock run pushed more than 2.",

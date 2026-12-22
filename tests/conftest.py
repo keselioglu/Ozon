@@ -7,6 +7,14 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _ms_colour_check_off(monkeypatch):
+    """The M&S colour check (owner 2026-12-22) reads each page's ?format=json view: tests of the older stock
+    behaviour run with it off; tests/test_stock_colour_check.py turns it on itself."""
+    import refresh_live_stock
+    monkeypatch.setattr(refresh_live_stock, "COLOUR_CHECK", False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_windows(monkeypatch):
     """Task #422: an H&M Chrome in window "hidden" hides its windows through hidden_chrome (Win32 EnumWindows /
     ShowWindow); no test may enumerate or hide a real window on this PC. get_api() gives None (no-op); tests

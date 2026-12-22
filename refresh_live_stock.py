@@ -461,10 +461,11 @@ def _remember_size(offer_id, label):
 # in another colour counts as 0 for this page's offers; an offer whose colour token is another colour of the
 # product moves to that colour's page (main() reads it there); a page whose data view can't be read pushes
 # nothing for its offers (left as they are on Ozon, never zeroed: the 12-02 incident zeroed 1,800 offers).
-# THE SWITCH: False = the nightly 01:00 run and the 08:30 new-products stock job work exactly as before (no
-# colour check, the old one-page-per-T-code map). The owner turns it on after the --compare run (owner 2026-12-22:
-# "build both and run the comparison"); `python refresh_live_stock.py --compare` uses it for that run only.
-COLOUR_CHECK = False
+# THE SWITCH: ON since 2026-12-22 (owner, after the --compare run: 515 offers to 0 whose size exists only in
+# another colour, 425 read on their own colour's page; "push it for daily task"). It applies to the nightly 01:00
+# run and the 08:30 new-products stock job. False = exactly the old behaviour (no colour check, the old
+# one-page-per-T-code map): the quick undo.
+COLOUR_CHECK = True
 COLOUR_JSON_TIMEOUT_S = 20
 COLOUR_SKIPPED = {}            # offer_id -> why nothing was pushed (colour unknown / page data view unreadable)
 COLOUR_ZEROED = {}             # offer_id -> {"size", "shown_colour", "shown_stock"}: a size shown in another colour
@@ -1071,6 +1072,9 @@ def main(compare=False):
             "sizes_gone_set_to_zero": len(set(all_unmatched)),
             "wrong_url_set_to_zero": len(set(all_wrong_url)),
             "unverifiable_left_unchanged": len(unverifiable_ids),
+            # owner 2026-12-22: the colour check's counts (additive; health check ms-stock-colour)
+            "colour_check": {"on": bool(COLOUR_CHECK), "zeroed": len(COLOUR_ZEROED), "moved": len(COLOUR_MOVED),
+                             "not_pushed": len(COLOUR_SKIPPED)},
             **push,
             **urgency,
         }

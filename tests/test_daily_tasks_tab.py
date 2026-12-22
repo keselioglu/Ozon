@@ -588,8 +588,10 @@ def test_sections_metrics_in_fixed_order():
             assert not any("price" in m[0].lower() for m in s["metrics"])
         assert set(s) >= {"title", "task_name", "next_run", "last_run", "result", "level",
                           "metrics", "note"}
-        # the price card carries the price rule (owner 2026-12-17), the others no note
-        assert s["note"] == (ui.PRICE_RULE_NOTE if s["title"] == "Price update" else None)
+        # the price card carries the price rule (owner 2026-12-17), the M&S stock card the colour check
+        # (owner 2026-12-22), the others no note
+        assert s["note"] == {"Price update": ui.PRICE_RULE_NOTE,
+                             "MS stock update": ui.MS_COLOUR_RULE_NOTE}.get(s["title"])
 
 
 def test_ms_stock_section_values():
@@ -630,7 +632,7 @@ def test_old_record_gives_warning_note():
     m = dict(METRICS, ms_stock=dict(METRICS["ms_stock"], date="2026-11-24"),
              price=dict(METRICS["price"], refresh_date="2026-11-23", update_date="2026-11-24"))
     secs = ui.build_task_sections(_section_status(m), now=NOW)
-    assert secs[0]["note"] == "counts from 2026-11-24 (latest run not recorded)"
+    assert secs[0]["note"] == "counts from 2026-11-24 (latest run not recorded)\n" + ui.MS_COLOUR_RULE_NOTE
     assert secs[0]["note_level"] == "warning"
     assert secs[1]["note"] is None
     price = next(s for s in secs if s["title"] == "Price update")

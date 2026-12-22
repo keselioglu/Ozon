@@ -767,6 +767,33 @@ Rules shared by the jobs (2026-11-30):
   and counts the page in `urls_unverifiable` (not in `urls_failed`). A page whose code belongs to a
   DIFFERENT product is still "wrong URL" → stock 0, as before. The `ms-identity` health check
   alarms above 50.
+- **M&S colour check** (owner 2026-12-22, `refresh_live_stock.COLOUR_CHECK`, ON). 4 Ozon orders that day were
+  for M&S colours sold out on the site: a colour page's size buttons fill a size that colour lacks with ANOTHER
+  colour's variant and stock (the BLUE MIX 5-pack page: size 42 = the BLACK pack, stock 31), and products.csv gave
+  every colour of a T-code one page (771 pages carried several colours' offers). Now:
+  - **Page per colour**: `load_pipeline_url_map` gives an `MS-<T-code>-<COLOUR>-<size>` offer the page of its own
+    T-code AND colour (`colour_key`, Turkish letters folded), else the code's first page (4,905 pages, was ~4,200).
+  - **Data view**: every page is also read as `<page>?format=json` (`fetch_page_colours`, M&S's Akinon shop;
+    redirects followed by hand, since a 302 drops `format=json`): the page's own colour, every size option's
+    variant SKU + colour, every colour's page.
+  - `apply_colour_check`: a size whose variant is another colour counts **0** (`COLOUR_ZEROED`); an offer whose
+    colour token is exactly one OTHER colour of the product is read on that colour's page (`COLOUR_MOVED`, main()'s
+    page queue); a token matching several colours, or a page whose data view can't be read, pushes **nothing** for
+    those offers (`COLOUR_SKIPPED`, they keep their Ozon stock; never zeroed blindly). A token that names no colour
+    of the product (old Turkish tokens such as MAVI for "BLUE MIX") trusts the URL mapping, as before.
+  - Log line `Colour check (owner 2026-12-22): N offer(s) at 0 because their size is only shown in another colour,
+    M read on their own colour's page, K not pushed ...`; history key `colour_check` {on, zeroed, moved,
+    not_pushed} (additive). The 08:30 `push_new_products_stock.py` uses `build_stock_updates_for_url` with the
+    check (no page queue: an offer of another colour is not pushed there).
+  - `python refresh_live_stock.py --compare`: the whole run with the check, pushes nothing, writes
+    `stock_colour_compare.json` against `ms_stock_last_run.json`. 2026-12-22 (09:56-13:39, 5,280 pages, about 40
+    min longer than before): same 18,644, to 0 850, lower 199, higher 1,071, new 304; by colour 515 to 0 (size only
+    in another colour), 425 changed on their own colour page; 0 not pushed. The 940 colour changes were pushed by
+    hand that day (`colour_fix_push_2026-12-22.json`).
+  - Undo: `COLOUR_CHECK = False` (exactly the old behaviour). Known gap: an offer whose colour M&S removed while
+    its token matches no colour name is still read on a sister colour's page (as before the check).
+  - Check `ms-stock-colour` (`health_ms_colour_check.py`). Tests: `tests/test_stock_colour_check.py`,
+    `tests/test_health_ms_colour_check.py`.
 - **A job cut off by a restart or sign-out is not re-run** (owner 2026-12-15; the resumer of tasks #351/#353
   was removed). Its log has no end line and its `log-*` check fails that day; the next scheduled run picks up.
   `task_status` still shows last result 0x40010004 as "Stopped by a restart or sign-out".
