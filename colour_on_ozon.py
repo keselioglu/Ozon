@@ -16,7 +16,8 @@ M&S, a page whose T-code is on Ozon, first match:
   1. the page SKU is in an offer id                                   -> on Ozon
   2. an offer of the T-code carries the page's colour token
      (MS-<T-code>-<COLOUR, no spaces>-<size>, upload_to_ozon.build_sku) -> on Ozon
-  3. the list gave no colour for the page                             -> on Ozon (can't tell)
+  3. the list gave no colour for the page, or the code is not a
+     T-code (its offers' colours can't be read)                       -> on Ozon (can't tell)
   4. the T-code is live under an older offer family (SML-, MAR-, ...)  -> on Ozon (the build refuses it too)
   5. every other offer colour of the T-code is a KNOWN M&S colour name
      (another name = another colour), or a colour of a clearly different
@@ -61,9 +62,10 @@ SAME_SKU = "this page is on Ozon"
 NO_COLOUR = "colour not known"
 OTHER_FAMILY = "on Ozon under an older offer family"
 UNCLEAR = "colour can't be told apart from a listed one"
-CODE_ONLY = "product on Ozon (colour not checked)"
-ON_REASONS = (SAME_COLOUR, SAME_SKU, NO_COLOUR, OTHER_FAMILY, UNCLEAR, CODE_ONLY)
-KEPT_REASONS = (NO_COLOUR, OTHER_FAMILY, UNCLEAR)     # on Ozon although the colour itself was not found there
+NO_TCODE = "on Ozon by a code that is not a T-code"      # e.g. T51R16544: its offers' colours can't be read
+CODE_ONLY = "product on Ozon (colour not checked)"       # the rule could not run: the T-code-level answer
+ON_REASONS = (SAME_COLOUR, SAME_SKU, NO_COLOUR, OTHER_FAMILY, UNCLEAR, NO_TCODE, CODE_ONLY)
+KEPT_REASONS = (NO_COLOUR, OTHER_FAMILY, UNCLEAR, NO_TCODE)     # on Ozon although the colour itself was not found there
 
 _TCODE_IN_ID = re.compile(r"T\d{5,9}[A-Z]{0,2}")       # = ozon_mapping.ARTICLE_CODE_IN_OFFER_ID_RE
 _TRAILING_LETTERS = re.compile(r"(?<=\d)[A-Z]+$")
@@ -195,8 +197,10 @@ def ms_verdict(article, sku, colour, index, tokens=(), strict=True):
             return False, NOT_ON_OZON
         if sku and sku in tokens:
             return True, SAME_SKU
-        if index is None or not index.has(article):
+        if index is None:
             return True, CODE_ONLY
+        if not index.has(article):
+            return True, NO_TCODE
         token = colour_token(colour)
         segments = index.segments[article]
         if token and any(_is(seg, token) for seg in segments):

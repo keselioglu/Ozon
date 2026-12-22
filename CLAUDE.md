@@ -1180,7 +1180,7 @@ products. H&M was never affected: its key is the 10-digit article, which is one 
   for a page whose T-code is on Ozon: (1) the page SKU is in an offer id -> on Ozon (`SAME_SKU`); (2) an offer of
   the T-code carries the page's colour token (`colour_token()` = `upload_to_ozon.build_sku`'s: upper case, no
   spaces; "BLUEMIX-395" for a sock size also counts) -> on Ozon (`SAME_COLOUR`); (3) the list gave no colour ->
-  on Ozon (`NO_COLOUR`); (4) the T-code is LIVE under an older offer family (SML-, MAR-, ...) -> on Ozon
+  on Ozon (`NO_COLOUR`), and a code that is not a T-code (T51R16544) -> on Ozon (`NO_TCODE`); (4) the T-code is LIVE under an older offer family (SML-, MAR-, ...) -> on Ozon
   (`OTHER_FAMILY`; the build refuses it too, "already live under another prefix"); (5) every other offer colour of
   the T-code is a KNOWN M&S colour name (another name = another colour) or of a clearly different colour family
   (`color_dedup`: white vs SIYAH) -> **not on Ozon** (`NEW_COLOUR`); (6) otherwise -> on Ozon (`UNCLEAR`).

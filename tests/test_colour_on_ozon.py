@@ -73,6 +73,9 @@ def test_unclear_colours_stay_on_ozon():
 def test_page_sku_on_ozon_and_plain_token_sets():
     t = _tokens(["MS-222-34", "MS-T12345678-NAVY-44"], known=["NAVY", "BLACK"])
     assert ml.ozon_verdict({"article": "T2", "sku": "222", "colour": "BLACK"}, t) == (True, co.SAME_SKU)
+    # a code that is not a T-code: its offers' colours can't be read -> stays on Ozon, with its own reason
+    t = _tokens(["MS-T51R16544-BLACK-44"], known=["BLACK", "NAVY"])
+    assert ml.ozon_verdict({"article": "T51R16544", "sku": "7", "colour": "NAVY"}, t) == (True, co.NO_TCODE)
     # a plain set (older callers, tests) keeps the T-code-level answer
     assert ml.on_ozon({"article": "T12345678", "sku": "1", "colour": "BLACK"}, {"T12345678"})
     assert not ml.on_ozon({"article": "T7", "sku": "1", "colour": "BLACK"}, {"T12345678"})
