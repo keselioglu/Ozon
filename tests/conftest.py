@@ -15,6 +15,15 @@ def _ms_colour_check_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _ru_size_switch_off(monkeypatch):
+    """The Russian-size go-live switch is on in the repo since the owner's go (2026-12-22): tests of the old sizes
+    and the go-live guard run with it off; tests of the live behaviour turn it on themselves. The repo's value is
+    checked in tests/test_ru_size_rules.py (test_the_switch_is_on_since_the_owners_go)."""
+    import ru_size_rules
+    monkeypatch.setattr(ru_size_rules, "NEW_PRODUCTS_LIVE", False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_colour_names(monkeypatch, tmp_path):
     """Owner 2026-12-22: colour_on_ozon keeps the M&S colour names it has seen in ms_colour_names.json; a test
     must never read or grow the live folder's file."""

@@ -264,8 +264,14 @@ def fresh_stats(monkeypatch):
     monkeypatch.setattr(rr, "NEW_ITEM_STATS", type(rr.NEW_ITEM_STATS)())
 
 
+def test_the_switch_is_on_since_the_owners_go():
+    """Owner 2026-12-22: "Turn the switch on now". Read from the source: tests/conftest.py turns it off for tests."""
+    src = (rr.HERE / "ru_size_rules.py").read_text(encoding="utf-8")
+    assert "\nNEW_PRODUCTS_LIVE = True\n" in src, "going back is the owner's decision: flip it in its own commit"
+
+
 def test_new_listings_keep_the_old_sizes_until_the_owners_go(fresh_stats, monkeypatch):
-    assert rr.NEW_PRODUCTS_LIVE is False, "go-live is the owner's decision: flip it in its own commit"
+    assert rr.NEW_PRODUCTS_LIVE is False       # tests/conftest.py
     monkeypatch.setattr(rr, "load_table", lambda *a, **k: pytest.fail("the rules must not even be read"))
     items = [item("MS-T1-RED-44", 50, "44 (UK 16)")]
     before = json.dumps(items)

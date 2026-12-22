@@ -516,7 +516,8 @@ def test_a_failed_database_mark_is_one_warning_and_changes_nothing(world):
 
 # --- Russian sizes and the size chart photo: only with the owner's go -------------------------------
 
-def test_the_switch_is_still_off_in_the_repo():
+def test_the_switch_is_off_in_these_tests():
+    """On in the repo since 2026-12-22 (tests/test_ru_size_rules.py); tests/conftest.py runs every test with it off."""
     assert ru_size_rules.NEW_PRODUCTS_LIVE is False
 
 

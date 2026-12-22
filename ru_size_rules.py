@@ -53,7 +53,8 @@ PUSH_LOG = HERE / "size_chart_push_log.jsonl"     # size_chart_push.py: the edit
 # changes. True: every new M&S / H&M listing gets its size from ru_size_rules.json and the size edit may run.
 # Set it to True the day the live listings start to change (see CLAUDE.md "Russian sizes"), never before: a new
 # listing must not say another size than the live ones of its kind.
-NEW_PRODUCTS_LIVE = False
+# Owner's go 2026-12-22 ("Turn the switch on now"), with the first page (M&S T50008453T bright green skirt).
+NEW_PRODUCTS_LIVE = True
 
 RULES_DATE = "2026-12-19"
 ATTR_RU_SIZE, ATTR_MAKER_SIZE = 4295, 9533
