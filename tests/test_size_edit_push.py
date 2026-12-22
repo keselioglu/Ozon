@@ -276,6 +276,56 @@ def test_push_sends_the_chart_and_the_size_in_one_edit(units, pushing):
                                                           "MS-T9-RED-40"}
 
 
+def test_other_approved_changes_ride_along_in_the_same_edit_and_are_verified(units, pushing):
+    """Owner 2026-12-22: the size, the chart and the SEO fields of a listing go out in ONE edit."""
+    got, _report, _skips = units
+    urls = {r["file"]: PREFIX + "abc.jpg" for u in got for r in u if r["file"]}
+    seo = {"4191": [{"value": "Женская юбка на подкладке."}],
+           "4496": [{"dictionary_value_id": 62040, "value": "Полиэстер"}],
+           "10097": [{"value": "тёмно-синий"}]}
+    ok, failed, _ = scp.push_units(got, urls, BASE, no_api, budget=10, log_path=pushing["log"],
+                                   push_fn=pushing["push_fn"], extra={"MS-T2-NAVY-L": seo})
+    assert (ok, failed) == (5, 0)
+    big = next(i for i in pushing["sent"] if i["offer_id"] == "MS-T2-NAVY-L")
+    attrs = {a["id"]: a["values"] for a in big["attributes"]}
+    assert attrs[4191] == seo["4191"] and attrs[4496] == seo["4496"] and attrs[10097] == seo["10097"]
+    assert attrs[4295] == [{"dictionary_value_id": 1052, "value": "52"}] and big["images"][-1] == PREFIX + "abc.jpg"
+    other = next(i for i in pushing["sent"] if i["offer_id"] == "MS-T2-NAVY-M")
+    assert 4191 not in {a["id"] for a in other["attributes"]}                       # only the listing it was for
+    log = {e["offer_id"]: e for e in map(json.loads, pushing["log"].read_text(encoding="utf-8").splitlines())}
+    assert log["MS-T2-NAVY-L"]["extra_before"] == {"4191": [], "4496": [], "10097": []}   # the undo
+    assert log["MS-T2-NAVY-L"]["extra_after"] == seo and "extra_after" not in log["MS-T2-NAVY-M"]
+
+
+def test_a_ride_along_value_that_does_not_come_back_fails_the_edit_and_identity_fields_are_refused(units, pushing):
+    rec_ = {"attributes": [{"id": 4191, "values": [{"value": "Текст\r\n\r\nещё "}]},
+                           {"id": 4496, "values": [{"dictionary_value_id": 2}, {"dictionary_value_id": 1}]}]}
+    assert scp.has_attr_values(4191, [{"value": "Текст\n\nещё"}])(rec_)
+    assert not scp.has_attr_values(4191, [{"value": "Другой"}])(rec_)
+    assert scp.has_attr_values(4496, [{"dictionary_value_id": 1, "value": "a"}, {"dictionary_value_id": 2,
+                                                                                 "value": "b"}])(rec_)
+    assert not scp.has_attr_values(4496, [{"dictionary_value_id": 1, "value": "a"}])(rec_)
+    for aid in ("4295", "8292", "10096", "4655"):
+        with pytest.raises(ValueError):
+            scp.extra_overrides({aid: [{"value": "x"}]})
+    got, _report, _skips = units
+    urls = {r["file"]: PREFIX + "abc.jpg" for u in got for r in u if r["file"]}
+
+    def push_fn(item, checks, api_call=None):          # Ozon keeps the old description: the edit is not verified
+        pushing["sent"].append(item)
+        back = {"images": item["images"], "attributes": [a for a in item["attributes"] if a["id"] != 4191]}
+        ok = all(c(back) for c in ([checks] if callable(checks) else checks))
+        return {"verified": ok, "status": "imported", "errors": []}
+    ok, failed, waited = scp.push_units(got[:1], urls, BASE, no_api, budget=10, log_path=pushing["log"],
+                                        push_fn=push_fn, extra={"MS-T2-NAVY-L": {"4191": [{"value": "Новый"}]},
+                                                                "MS-T2-NAVY-XS": {"8292": [{"value": "x"}]}})
+    assert (ok, failed, waited) == (0, 2, 1)           # L not verified -> M (same colour, its size) waits
+    log = [json.loads(x) for x in pushing["log"].read_text(encoding="utf-8").splitlines()]
+    assert [(e["offer_id"], e["verified"]) for e in log] == [("MS-T2-NAVY-L", False), ("MS-T2-NAVY-XS", False)]
+    assert "can't ride along" in log[1]["errors"][0] and log[1]["status"] == "failed"
+    assert [i["offer_id"] for i in pushing["sent"]] == ["MS-T2-NAVY-L"]              # XS was never sent
+
+
 def test_when_a_size_edit_fails_the_rest_of_that_colours_sizes_wait(units, pushing, capsys):
     """L 48 -> 52 failed: M 46 -> 48 would now sit next to an L that still says 48."""
     got, _report, _skips = units

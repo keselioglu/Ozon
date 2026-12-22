@@ -289,6 +289,54 @@ def has_image(url):
     return lambda rec: url in (rec.get("images") or []) or rec.get("primary_image") == url
 
 
+# Attributes another approved change may NOT carry in the size edit (`extra`): the listing's identity and size
+# (the edit sets 4295 itself), and 10096 / 4655, which the SEO rulebook v3 keeps review-only.
+EXTRA_FORBIDDEN = {8292: "Ozon page key", 31: "brand", 8229: "type", 9163: "gender", 9024: "article",
+                   RU_SIZE_ATTR: "Russian size (set by this edit)", 9533: "maker size",
+                   10096: "base colour (review only)", 4655: "care (review only)"}
+
+
+def _norm_text(v):
+    return str(v or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def has_attr_values(attr_id, values):
+    """Verification check: the listing's attribute carries exactly these values (dictionary ids when the values
+    have them, else the text, CRLF and outer spaces ignored)."""
+    ids = sorted(v["dictionary_value_id"] for v in values if v.get("dictionary_value_id"))
+
+    def check(rec):
+        for a in rec.get("attributes") or []:
+            if a.get("id") == attr_id:
+                got = a.get("values") or []
+                if ids:
+                    return sorted(v.get("dictionary_value_id") for v in got) == ids
+                return [_norm_text(v.get("value")) for v in got] == [_norm_text(v.get("value")) for v in values]
+        return not values
+    return check
+
+
+def extra_overrides(extra):
+    """{attr_id: [values]} of another approved change -> the same with int ids. Raises ValueError for an attribute
+    this edit may not carry (EXTRA_FORBIDDEN) or values that are not a list of {value[, dictionary_value_id]}."""
+    out = {}
+    for k, vals in (extra or {}).items():
+        aid = int(k)
+        if aid in EXTRA_FORBIDDEN:
+            raise ValueError(f"attribute {aid} ({EXTRA_FORBIDDEN[aid]}) can't ride along in the size edit")
+        if not isinstance(vals, list) or not all(isinstance(v, dict) and "value" in v for v in vals):
+            raise ValueError(f"attribute {aid}: values must be a list of {{'value': ..}} dicts")
+        out[aid] = vals
+    return out
+
+
+def live_values(record, attr_id):
+    for a in record.get("attributes") or []:
+        if a.get("id") == attr_id:
+            return a.get("values") or []
+    return []
+
+
 def has_ru_size(size, value_id):
     """Verification check: the listing's Russian size is `size` (Ozon sometimes answers the dictionary id with an
     empty text, so the id counts too)."""
@@ -461,9 +509,12 @@ def upload_charts(rows, upload=None):
     return urls
 
 
-def push_row(r, url, base_url, price, api_call, push_fn):
+def push_row(r, url, base_url, price, api_call, push_fn, extra=None):
     """One listing's edit -> its log entry. The chart (when the row has one) goes last in the photo list, the
-    Russian size (when the row changes it) is set by its dictionary value; everything else is the live record."""
+    Russian size (when the row changes it) is set by its dictionary value; everything else is the live record.
+    `extra` {attr_id: [values]}: another approved change of the same listing (e.g. its SEO fields) that rides
+    along in the same edit (one daily_update), verified on the re-read like the size; the log keeps each one's
+    live values before (`extra_before`, the undo) and the values sent (`extra_after`)."""
     import content_media as cm
     record, ru = r["record"], r.get("ru")
     entry = {"at": datetime.now().isoformat(timespec="seconds"), "offer_id": r["offer_id"], "chart": r.get("chart"),
@@ -473,11 +524,18 @@ def push_row(r, url, base_url, price, api_call, push_fn):
     try:
         if not price or not str(price.get("price") or "").strip():
             raise ValueError("no live price")
+        more = extra_overrides(extra)
+        if more:
+            entry.update(extra_before={str(a): live_values(record, a) for a in more},
+                         extra_after={str(a): v for a, v in more.items()})
         images = new_images(record, url, base_url, r.get("drop_image")) if url else None
-        overrides = {RU_SIZE_ATTR: [{"dictionary_value_id": ru["value_id"], "value": str(ru["new"])}]} if ru else None
-        item = cm.build_merged_import_item(record, price, images=images, attr_overrides=overrides)
+        overrides = dict(more)
+        if ru:
+            overrides[RU_SIZE_ATTR] = [{"dictionary_value_id": ru["value_id"], "value": str(ru["new"])}]
+        item = cm.build_merged_import_item(record, price, images=images, attr_overrides=overrides or None)
         entry["images_sent"] = item["images"]
-        checks = ([has_image(url)] if url else []) + ([has_ru_size(ru["new"], ru["value_id"])] if ru else [])
+        checks = (([has_image(url)] if url else []) + ([has_ru_size(ru["new"], ru["value_id"])] if ru else [])
+                  + [has_attr_values(a, v) for a, v in more.items()])
         res = push_fn(item, checks[0] if len(checks) == 1 else checks, api_call=api_call)
         entry.update(verified=bool(res["verified"]), status=res["status"], errors=res["errors"])
     except Exception as e:
@@ -576,7 +634,8 @@ def _ready(unit, urls, refresh, room, api_call):
         return None, None, f"not read ({type(e).__name__}: {str(e)[:120]}) - next run"
 
 
-def push_units(units, urls, base_url, api_call, budget, log_path=PUSH_LOG, push_fn=None, refresh=None, lock=None):
+def push_units(units, urls, base_url, api_call, budget, log_path=PUSH_LOG, push_fn=None, refresh=None, lock=None,
+               extra=None):
     """Pushes whole pages (take_units: never part of one) inside `budget` edits, one listing at a time, each
     verified by a re-read. Per page: `lock` = (take, release), the price-push lock, held from the page's price
     read to its last edit (take() False = the price job is still pushing: no more edits this run), and
@@ -584,7 +643,9 @@ def push_units(units, urls, base_url, api_call, budget, log_path=PUSH_LOG, push_
     changed, it waits), so no edit carries a record or a price from the start of the run. Without them (tests,
     a caller that just read) the rows are pushed as given. When a size change fails, the other size changes of
     its page and colour wait for the next run: their order counted on it. A log line that can't be written
-    stops the run (the log is how the next run knows a listing has its chart). -> (ok, failed, waited)."""
+    stops the run (the log is how the next run knows a listing has its chart). `extra` {offer_id: {attr_id:
+    [values]}}: other approved changes that ride along in each listing's edit (push_row). -> (ok, failed,
+    waited)."""
     import content_media as cm
     push_fn = push_fn or cm.push_one_and_verify
     ok = failed = waited = used = 0
@@ -616,7 +677,7 @@ def push_units(units, urls, base_url, api_call, budget, log_path=PUSH_LOG, push_
                     print(f"  WAIT {r['offer_id']}: an earlier edit of its page failed - next run")
                     continue
                 entry = push_row(r, urls[r["file"]] if r.get("file") else None, base_url,
-                                 prices.get(r["offer_id"]), api_call, push_fn)
+                                 prices.get(r["offer_id"]), api_call, push_fn, (extra or {}).get(r["offer_id"]))
                 ok += entry["verified"]
                 failed += not entry["verified"]
                 if ru and not entry["verified"]:
@@ -658,9 +719,22 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, help="at most N listings (whole pages)")
     ap.add_argument("--share", type=float, default=UPDATE_SHARE * 100,
                     help="percent of what is left of Ozon's daily edit limit this run may use (default 20, max 90)")
+    ap.add_argument("--extra-attrs", metavar="FILE",
+                    help="JSON {offer_id: {attr_id: [values]}}: other approved changes (e.g. SEO fields) that ride "
+                         "along in the same edit of those listings; needs --offer-id")
     a = ap.parse_args(argv)
     if a.apply and not (a.offer_id or a.limit):
         ap.error("--apply needs --offer-id or --limit")
+    extra = {}
+    if a.extra_attrs:
+        if not a.offer_id:
+            ap.error("--extra-attrs needs --offer-id (the pages those changes were approved for)")
+        try:
+            extra = json.loads(Path(a.extra_attrs).read_text(encoding="utf-8"))
+            for oid, attrs in extra.items():
+                extra_overrides(attrs)
+        except (OSError, ValueError) as e:
+            ap.error(f"--extra-attrs {a.extra_attrs}: {e}")
     if not 0 < a.share <= MAX_SHARE * 100:
         ap.error(f"--share must be above 0 and at most {int(MAX_SHARE * 100)}")
     share = a.share / 100
@@ -719,9 +793,14 @@ def main(argv=None):
     else:
         for r in flat(todo):
             ru = r.get("ru")
+            more = extra.get(r["offer_id"]) or {}
             print(f"  {r['offer_id']}: " + " + ".join(x for x in [
                 (r.get("chart") or "") + (" (replaces the older chart)" if r.get("drop_image") is not None else ""),
-                f"Russian size {ru['cur']} -> {ru['new']} ({ru['size']})" if ru else ""] if x))
+                f"Russian size {ru['cur']} -> {ru['new']} ({ru['size']})" if ru else "",
+                f"attributes {', '.join(sorted(more, key=int))}" if more else ""] if x))
+        unplanned = sorted(set(extra) - {r["offer_id"] for r in flat(todo)})
+        if unplanned:
+            print(f"  not in this run's plan, their extra attributes are NOT sent: {', '.join(unplanned)}")
     if not flat(todo) or not (a.upload or a.apply):
         print("Done (plan only). Nothing uploaded, nothing sent to Ozon.")
         return 0
@@ -745,7 +824,8 @@ def main(argv=None):
         todo, urls, store.PUBLIC_BASE_URL, call, budget, log_path=PUSH_LOG,
         lock=(take_price_lock, release_price_lock),
         refresh=lambda unit: refresh_page(
-            unit, page_ids, lambda recs: combined_plan(recs, chart_rows(recs)[0], table, lookup=lookup)[0], call))
+            unit, page_ids, lambda recs: combined_plan(recs, chart_rows(recs)[0], table, lookup=lookup)[0], call),
+        extra=extra)
     print(f"Done. Size edit: {ok} listing(s) updated and verified, {failed} failed, {waited} waiting for the next "
           f"run (log {PUSH_LOG.name}).")
     return 1 if failed else 0
