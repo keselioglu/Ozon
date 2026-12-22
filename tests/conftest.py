@@ -15,6 +15,17 @@ def _ms_colour_check_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_colour_names(monkeypatch, tmp_path):
+    """Owner 2026-12-22: colour_on_ozon keeps the M&S colour names it has seen in ms_colour_names.json; a test
+    must never read or grow the live folder's file."""
+    try:
+        import colour_on_ozon
+    except Exception:
+        return
+    monkeypatch.setattr(colour_on_ozon, "KNOWN_PATH", str(tmp_path / "ms_colour_names.json"))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_windows(monkeypatch):
     """Task #422: an H&M Chrome in window "hidden" hides its windows through hidden_chrome (Win32 EnumWindows /
     ShowWindow); no test may enumerate or hide a real window on this PC. get_api() gives None (no-op); tests

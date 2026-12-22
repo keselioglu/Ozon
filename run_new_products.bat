@@ -8,6 +8,9 @@ REM   4. translates, builds, and uploads after 03:00 (Ozon's day and its 2,000-o
 REM      waits for Ozon's import result, then sets stock for the new offers only.
 REM      Reserve 100% (owner 2026-12-18): a 2,000 day prepares 2,000 + 2,000 spare offers; spares only
 REM      complete the 2,000 (short categories, offers Ozon did not import), never more.
+REM      On Ozon per colour (owner 2026-12-22, colour_on_ozon.py): a product page counts as on Ozon only when
+REM      its own colour has an offer there (live or archived); a new colour of a listed product is added like a
+REM      new product; a colour that can't be told apart from a listed one stays on Ozon (no duplicates).
 REM      Russian sizes (owner 2026-12-19): once ru_size_rules.NEW_PRODUCTS_LIVE is True every new offer gets the
 REM      Russian size of the approved size rules (ru_size_rules.json: by body measurement on Ozon's own size
 REM      chart, per brand and category); until then the old table (XS 42, S 44, M 46 ..., UK + 34, EUR + 6).

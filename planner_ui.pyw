@@ -131,6 +131,7 @@ if str(HERE) not in sys.path:
 import daily_plan  # noqa: E402  (pure logic + local JSON; never calls Ozon)
 import new_product_plan  # noqa: E402  (pure logic + local JSON; never calls Ozon)
 import new_sources  # noqa: E402  (offline: local JSON + TASKS.md; never fetches the URL)
+import colour_on_ozon  # noqa: E402  (owner 2026-12-22: the "on Ozon per colour" rule text; stdlib only, no site / Ozon call)
 import product_mapping  # noqa: E402  (task #439: the mapping worklist of that database; imports only product_db)
 import product_db  # noqa: E402  (the Product DB tab: a read-only SQLite connection, never calls Ozon / M&S / H&M)
 import product_weekly_check  # noqa: E402  (task #442: the Weekly check card reads its saved report; stdlib + product_db)
@@ -4119,7 +4120,8 @@ NEW_PRODUCTS_FOOTNOTE = ("Double-click a product to open its page. Every change 
                          "uses the last saved settings. The list above is a preview: the run reads the product list "
                          "again when it starts, reads H&M slowly (about 45 pages an hour), and M&S makes up what "
                          "H&M does not deliver. The numbers here come from the product database; the run "
-                         "itself still reads the site list until it is switched to the database.")
+                         "itself still reads the site list until it is switched to the database. "
+                         + colour_on_ozon.RULE_TEXT)
 RULES_FIELD_HINTS = {"hm_daily_offers": "Of the offers per day, at most this many are H&M. Empty = no limit.",
                      "min_sale_usd": "A product whose first sale price (cost x the fixed rate) is below this is "
                                      "not added. Empty = no limit.",

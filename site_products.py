@@ -32,6 +32,7 @@ Last line: "Done. Product list <date>: M&S N products (C candidates), H&M M prod
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -177,6 +178,7 @@ def ms_products(cards):
     for c in cards:
         cat = sc.classify("M&S", c.get("name"), url=c.get("url"))
         out.append({"brand": "M&S", "key": c["url"], "article": c.get("article"), "sku": c.get("sku"),
+                    "colour": c.get("colour") or "",
                     "url": c["url"], "name": c.get("name") or "", **cat, "sizes": len(c.get("sizes") or []),
                     "offers": c.get("offers") or 0, "price_try": c.get("price"), "source": MS_SOURCE})
     return out
@@ -261,14 +263,23 @@ def hm_products(hits):
 
 # --- candidates and table ---------------------------------------------------------------------------------
 
-def ms_candidates(products, all_ids):
-    """The 03:00 job's M&S candidates (same shape as ms_listing.candidates) and skip counts."""
+def ms_candidates(products, all_ids, live_ids=None, repo=None, log=None):
+    """The 03:00 job's M&S candidates (same shape as ms_listing.candidates) and skip counts.
+    Owner 2026-12-22: "on Ozon" is decided per colour (colour_on_ozon.RULE_TEXT). Each product gets `on_ozon`
+    and `ozon_colour` (why); a new colour of a product already on Ozon is a candidate like a new product. The
+    colour names of this list are added to the known M&S colour names first (ms_colour_names.json)."""
+    import colour_on_ozon as co
     import ms_listing
-    tokens = ms_listing.ozon_tokens(all_ids)
+    colours = [p.get("colour") for p in products if p.get("colour")]
+    if colours:
+        _n, err = co.save_known(colours, repo, now=datetime.now().isoformat(timespec="seconds"))
+        if err and log:
+            log(f"WARNING: {co.KNOWN_FILE} not saved: {err}")
+    tokens = ms_listing.with_colours(ms_listing.ozon_tokens(all_ids), all_ids, live_ids, colours)
     out, skips = [], Counter()
     for p in products:
-        card = {"article": p["article"], "sku": p["sku"]}
-        p["on_ozon"] = ms_listing.on_ozon(card, tokens)
+        card = {"article": p["article"], "sku": p["sku"], "colour": p.get("colour")}
+        p["on_ozon"], p["ozon_colour"] = ms_listing.ozon_verdict(card, tokens)
         if p["on_ozon"]:
             skips["already on Ozon"] += 1
         elif not p["supported"]:
@@ -277,8 +288,24 @@ def ms_candidates(products, all_ids):
             skips["no size in stock"] += 1
         else:
             out.append({"brand": "M&S", "key": p["url"], "url": p["url"], "article": p["article"], "sku": p["sku"],
-                        "name": p["name"], "label": p["label"], "cost_try": p["price_try"], "offers": p["offers"]})
+                        "name": p["name"], "label": p["label"], "cost_try": p["price_try"], "offers": p["offers"]}
+                       | ms_listing.new_colour_keys(card, p["ozon_colour"]))
+    if log:
+        log(co.summary_line(co.summary(products)))
     return out, dict(skips)
+
+
+def colour_check(products):
+    """What the list says about "on Ozon per colour" (saved as the list's ozon.colour_check; the health check
+    on-ozon-colour reads it): the rule's date, M&S counts by reason (colour_on_ozon.summary) and, for H&M, the
+    products on Ozon whose key is not a 10-digit article (must be 0: an H&M article is one colour)."""
+    import colour_on_ozon as co
+    ms = [p for p in products if p.get("brand") == "M&S"]
+    hm = [p for p in products if p.get("brand") == "H&M"]
+    return {"rule": co.RULE_DATE, "M&S": co.summary(ms),
+            "H&M": {"products": len(hm), "on_ozon": sum(1 for p in hm if p.get("on_ozon")),
+                    "not_by_article": sum(1 for p in hm if p.get("on_ozon")
+                                          and not re.fullmatch(r"\d{10}", str(p.get("article") or "")))}}
 
 
 def hm_candidates(products, all_ids):
@@ -386,7 +413,7 @@ def build(repo=None, log=log):
         if not st.get("pages_read"):
             raise RuntimeError(f"no page read ({st.get('stopped') or 'no products'})")
         ms = ms_products(cards)
-        cands, skips = ms_candidates(ms, all_ids)
+        cands, skips = ms_candidates(ms, all_ids, live_ids, repo, log)
         sources[MS_SOURCE] = {"brand": "M&S", "pages_read": st["pages_read"], "total_pages": st.get("total_pages"),
                               "products": len(ms), "complete": bool(st.get("complete")), "stopped": st.get("stopped")}
         brands_listing["M&S"] = dict(st, read_at=started.isoformat(timespec="seconds"), source=MS_SOURCE,
@@ -444,7 +471,8 @@ def build(repo=None, log=log):
     rows = table_rows(products, live_by_type)
     data = {"version": 1, "built_at": started.isoformat(timespec="seconds"),
             "finished_at": datetime.now().isoformat(timespec="seconds"), "sources": sources,
-            "ozon": {"live": len(live_ids), "archived": len(all_ids) - len(live_ids)},
+            "ozon": {"live": len(live_ids), "archived": len(all_ids) - len(live_ids),
+                     "colour_check": colour_check(products)},
             "table": rows, "products": products}
     _write_json(_path(LIST_FILE, repo), data)
     if brands_listing:
@@ -479,11 +507,12 @@ def recount(repo=None, log=log):
     from ozon_client import call
     rebuild_table(repo)
     data = load(repo)
-    all_ids = ozon_ids(call, "ALL") + ozon_ids(call, "ARCHIVED")
+    live_ids = ozon_ids(call, "ALL")
+    all_ids = live_ids + ozon_ids(call, "ARCHIVED")
     listing, out, new = pr.load_listing(repo or HERE), {}, {}
     ms = [p for p in data.get("products") or [] if p.get("brand") == "M&S"]
     if ms and isinstance(listing.get("M&S"), dict):
-        cands, skips = ms_candidates(ms, all_ids)
+        cands, skips = ms_candidates(ms, all_ids, live_ids, repo, log)
         new["M&S"] = dict(listing["M&S"], candidates=cands, skips=skips)
         out["M&S"] = len(cands)
     try:
@@ -518,6 +547,12 @@ def recount(repo=None, log=log):
                 p["on_ozon"] = on_ozon[p["article"]]
     except Exception:
         pass
+    # owner 2026-12-22: the per-colour "on Ozon" answers of this recount are saved with the list
+    try:
+        data.setdefault("ozon", {})["colour_check"] = colour_check(data.get("products") or [])
+        _write_json(_path(LIST_FILE, repo), data)
+    except Exception as e:
+        log(f"WARNING: colour check not saved with the list: {type(e).__name__}: {e}")
     _sync_product_db(data, None, False, repo, log)
     return out
 

@@ -455,18 +455,13 @@ def is_color_duplicate_risk(article_code, new_color, live_offer_ids_by_article):
     live_offer_ids = live_offer_ids_by_article.get(article_code, [])
     if not live_offer_ids:
         return False
-
-    new_families = classify_english_color(new_color)
-    for oid in live_offer_ids:
-        existing_families = offer_id_color_families(oid)
-        if not existing_families:
-            # Can't identify the existing listing's color at all (unknown
-            # Turkish token, or an English color not in our keyword list)
-            # -- treat as a risk rather than assume it's safe.
-            return True
-        if not is_clearly_different_color(new_families, existing_families):
-            return True
-    return False
+    # Owner 2026-12-22 (colour_on_ozon.RULE_TEXT): one rule for the product list, the database and this
+    # check. On top of the family rule above, a live offer whose colour is a KNOWN M&S colour name other
+    # than new_color is another colour for certain (M&S names each colour of a product differently), so a
+    # colour that was never listed can be added next to it. Everything else is unchanged: the same colour,
+    # a legacy Turkish token of a possible same family or a colour that can't be read is a risk.
+    import colour_on_ozon
+    return colour_on_ozon.duplicate_risk(article_code, new_color, live_offer_ids)
 
 
 def load_deferred_items(consume=True):

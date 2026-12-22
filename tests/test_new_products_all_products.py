@@ -343,7 +343,7 @@ def scan_env(monkeypatch, tmp_path, hm_env):
     import hm_site
     monkeypatch.setattr(pr, "LISTING_FILE", str(tmp_path / "listing.json"))
     monkeypatch.setattr(rnp, "day_has_room", lambda today=None, test=False: True)
-    monkeypatch.setattr(rnp, "ozon_offer_ids_incl_archived", lambda: ["MS-T10000000-RED-S"])
+    monkeypatch.setattr(rnp, "ozon_offer_ids_incl_archived", lambda: ["MS-T10000000-BLACK-S"])
     monkeypatch.setattr(rnp, "wait_for_hm_port", lambda max_wait_s=1800: True)
     hm = FakeHM(pages=2, hits=3)
     monkeypatch.setattr(hm_site, "HMBrowser", lambda **kw: FakeBrowser(hm))
@@ -365,7 +365,7 @@ def test_scan_listings_saves_both_brands(scan_env, tmp_path):
     got = rnp._real_scan_listings(report, datetime.now())
     assert got == ["H&M", "M&S"]
     saved = json.loads((tmp_path / "listing.json").read_text(encoding="utf-8"))
-    assert len(saved["M&S"]["candidates"]) == 99                 # 100 products, T10000000 on Ozon
+    assert len(saved["M&S"]["candidates"]) == 99                 # 100 products, T10000000 on Ozon in this colour (BLACK)
     assert saved["M&S"]["source"] == "https://www.marksandspencer.com.tr/tum-urunler/" and saved["M&S"]["complete"]
     assert len(saved["H&M"]["candidates"]) == 5                  # 6 products, 0010000000 on Ozon
     assert report["listing"]["M&S"]["candidates"] == 99 and report["listing"]["H&M"]["candidates"] == 5
@@ -394,7 +394,7 @@ def test_scan_listings_one_brand_down_keeps_the_other(scan_env, tmp_path, monkey
 def test_scan_listings_leaves_out_archived_hm_articles(scan_env, monkeypatch):
     from datetime import datetime
     # 0020000001 is archived on Ozon: not in hm_inventory.live_hm_articles(), only in the ARCHIVED list
-    monkeypatch.setattr(rnp, "ozon_offer_ids_incl_archived", lambda: ["MS-T10000000-RED-S", "HM-0020000001-M"])
+    monkeypatch.setattr(rnp, "ozon_offer_ids_incl_archived", lambda: ["MS-T10000000-BLACK-S", "HM-0020000001-M"])
     report = {}
     rnp._real_scan_listings(report, datetime.now())
     assert report["listing"]["H&M"]["candidates"] == 4 and report["listing"]["H&M"]["skips"]["already on Ozon"] == 2

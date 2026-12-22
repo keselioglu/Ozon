@@ -147,17 +147,53 @@ def scan(get, log=print, max_pages=MAX_PAGES, deadline=None, clock=time.monotoni
     return cards, stats
 
 
+class OzonTokens(set):
+    """The article codes / SKUs on Ozon (a plain set, as before) plus `colours`: the offers' colours per
+    T-code (colour_on_ozon.ColourIndex), so on_ozon() can answer per colour. `colours` None = T-code level."""
+    colours = None
+
+
 def ozon_tokens(offer_ids):
     """Article codes / SKUs of the M&S offers on Ozon (any prefix, archived ones too):
     product_rules.live_ms_tokens(), plus each token without its trailing colour letters
-    (T61004006B -> T61004006), because a card's article code sometimes has none."""
+    (T61004006B -> T61004006), because a card's article code sometimes has none.
+    Owner 2026-12-22: the result also carries the offers' colours per T-code (`colours`), built from the same
+    offer ids, every offer family counted as live (the stricter reading; see with_colours)."""
     import product_rules as pr
     tokens = pr.live_ms_tokens(offer_ids)
-    return tokens | {re.sub(r"[A-Z]+$", "", t) for t in tokens if re.search(r"\d[A-Z]+$", t)}
+    out = OzonTokens(tokens | {re.sub(r"[A-Z]+$", "", t) for t in tokens if re.search(r"\d[A-Z]+$", t)})
+    return with_colours(out, offer_ids)
+
+
+def with_colours(tokens, offer_ids, live_ids=None, known=None):
+    """The tokens with the offers' colours per T-code (colour_on_ozon.ColourIndex) built from offer_ids;
+    live_ids (the non-archived ones, when the caller has them) tells which offer families are live; known =
+    extra M&S colour names on top of the saved ones. Tokens that are not an OzonTokens (a plain set) come back
+    unchanged = the T-code-level answer; a problem leaves `colours` None. Never raises."""
+    try:
+        if isinstance(tokens, OzonTokens):
+            import colour_on_ozon as co
+            tokens.colours = None
+            tokens.colours = co.ColourIndex(offer_ids, live_ids, co.load_known() | {
+                t for t in (co.colour_token(c) for c in known or ()) if t})
+    except Exception:
+        pass
+    return tokens
+
+
+def ozon_verdict(card, tokens):
+    """-> (on_ozon, reason) of a card / list entry / candidate (colour_on_ozon.ms_verdict). Per colour when the
+    tokens carry the offers' colours, else the T-code-level answer. A candidate judged a new colour when the
+    list was read (`new_colour`) is only put back on Ozon by its own colour or SKU. Never raises."""
+    import colour_on_ozon as co
+    return co.ms_verdict(card.get("article"), card.get("sku"), card.get("colour"),
+                         getattr(tokens, "colours", None), tokens, strict=not card.get("new_colour"))
 
 
 def on_ozon(card, tokens):
-    return bool((card.get("article") and card["article"] in tokens) or (card.get("sku") and card["sku"] in tokens))
+    """True when THIS COLOUR of the product is on Ozon (colour_on_ozon.RULE_TEXT, owner 2026-12-22); before,
+    any offer of the T-code was enough, so colours that were never listed were never offered."""
+    return ozon_verdict(card, tokens)[0]
 
 
 def _label(label_for_name, name, url):
@@ -170,7 +206,7 @@ def _label(label_for_name, name, url):
 
 def candidates(cards, tokens, label_for_name):
     """Cards -> (plan candidates in site order, skip counts). A candidate is an M&S product with a
-    category we list (label_for_name), not on Ozon in any colour, with an in-stock size. The price
+    category we list (label_for_name), whose own colour is not on Ozon (owner 2026-12-22), with an in-stock size. The price
     limits and the priorities are applied later by product_rules.build_plan, so 'never' categories
     still show their numbers in the app."""
     out, skips = [], {}
@@ -178,8 +214,13 @@ def candidates(cards, tokens, label_for_name):
     def skip(why):
         skips[why] = skips.get(why, 0) + 1
 
+    try:
+        tokens.colours.learn(c.get("colour") for c in cards)     # the colour names of this read are M&S names
+    except Exception:
+        pass
     for c in cards:
-        if on_ozon(c, tokens):
+        on, why = ozon_verdict(c, tokens)
+        if on:
             skip("already on Ozon")
             continue
         label = _label(label_for_name, c["name"], c.get("url")) if c.get("name") else None
@@ -190,5 +231,13 @@ def candidates(cards, tokens, label_for_name):
             skip("no size in stock")
             continue
         out.append({"brand": "M&S", "key": c["url"], "url": c["url"], "article": c["article"], "sku": c["sku"],
-                    "name": c["name"], "label": label, "cost_try": c["price"], "offers": c["offers"]})
+                    "name": c["name"], "label": label, "cost_try": c["price"], "offers": c["offers"]}
+                   | new_colour_keys(c, why))
     return out, skips
+
+
+def new_colour_keys(card, reason):
+    """The extra keys of a candidate that is a new colour of a product already on Ozon ({} for any other):
+    its colour and `new_colour`, so later checks (product_rules.load_candidates) keep judging it per colour."""
+    import colour_on_ozon as co
+    return {"colour": card.get("colour"), "new_colour": True} if reason == co.NEW_COLOUR else {}

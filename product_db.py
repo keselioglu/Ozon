@@ -17,7 +17,8 @@ Row unit: one row per entry of the list.
 Primary key (brand, product_key).
 
 Status, exactly one of STATUSES, from compute_status(row, now), first match:
-  on_ozon        an offer of this code is on Ozon, live or archived (the list's on_ozon flag)
+  on_ozon        this product's own colour is on Ozon, live or archived (the list's on_ozon flag; per colour
+                 since 2026-12-22, colour_on_ozon.py: a new colour of a listed product is NOT on Ozon)
   gone           no longer on the site (gone_at set)
   not_supported  a department / category the job can't list yet (the list's `supported` is false)
   needs_details  details never read, or older than DETAILS_MAX_AGE_DAYS (14)
@@ -64,6 +65,8 @@ SIZE_MAP = ("ok", "partial", "check")      # partial = some in-stock sizes map: 
 COLOUR_MAP = ("ok", "check")
 SIZE_READY = ("ok", "partial")
 DETAILS_MAX_AGE_DAYS = 14
+# owner 2026-12-22: on Ozon is decided per colour (colour_on_ozon.py; the list sets the flag)
+ON_OZON_REASON = "this colour is on Ozon (live or archived), or can't be told apart from a listed colour"
 REREAD_REASON = "re-read requested by the weekly product check"
 # task #442: product_events.event values
 EVENTS = ("first_seen", "gone", "reopened", "became_ready", "left_ready")
@@ -322,7 +325,7 @@ def compute_status(row, now=None):
     on_ozon, gone, not_supported, needs_details, needs_mapping (mapping_gaps names what is missing), ready."""
     try:
         if _get(row, "on_ozon"):
-            return "on_ozon", "an offer of this code is on Ozon (live or archived)"
+            return "on_ozon", ON_OZON_REASON
         if _get(row, "gone_at"):
             return "gone", f"no longer on the site since {_get(row, 'gone_at')}"
         if not _get(row, "supported"):
@@ -886,11 +889,13 @@ STATUS_LABELS = {"on_ozon": "On Ozon", "ready": "Ready", "needs_details": "Needs
 PROGRESS_BARS = (("codes_found", "Unique products"), ("details_read", "Details read"),
                  ("category_mapped", "Category mapped"), ("sizes_mapped", "Sizes mapped"),
                  ("ready_to_push", "Ready to push"), ("on_ozon", "On Ozon"))
+ON_OZON_NOTE = ("On Ozon is counted per colour (owner 2026-12-22): a new colour of a product that is already on "
+                "Ozon is not on Ozon and is added like a new product.")
 PROGRESS_NOTE = ("% of: unique products, category mapped and on Ozon = the brand's products on the site (gone left "
                  "out; category mapped counts the not-supported categories as not mapped); details read and sizes "
                  "mapped = the products in supported categories, with those already on Ozon counted as done "
                  "(sizes: at least one in-stock size maps); ready to push = the products the job can add that "
-                 "are not on Ozon yet.")
+                 "are not on Ozon yet. " + ON_OZON_NOTE)
 DB_SORTS = (("Code", "code"), ("Name", "name"), ("Status", "status"), ("Price", "price"),
             ("Last details read", "details"))
 _VIEW_COLS = ("brand", "product_key", "code", "url", "name", "department", "category", "price_try", "gone_at",

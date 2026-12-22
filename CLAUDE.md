@@ -969,7 +969,8 @@ pick ready products. **This phase builds the database only: no job reads from it
   every migration above the stored version in one transaction. A later task appends `(4, [...])`. A database with
   a higher version than the code knows is refused and left alone.
 - **Status**, exactly one of `STATUSES`, from the pure `compute_status(row, now)`, first match:
-  `on_ozon` (the list's on_ozon flag: an offer of this code is live or archived on Ozon; it wins even when the
+  `on_ozon` (the list's on_ozon flag, per colour since 2026-12-22, see "On Ozon per colour": this product's own
+  colour is live or archived on Ozon, or can't be told apart from a listed colour; it wins even when the
   product left the site), `gone` (gone_at set), `not_supported` (not `supported` in site_categories terms: Kids,
   Shoes, Accessories, Home, Beauty, ...; reason "<department> product" / "not a category the job adds"),
   `needs_details` (details never read or older than `DETAILS_MAX_AGE_DAYS` 14), `needs_mapping`, `ready`.
@@ -1163,6 +1164,67 @@ site request, no subprocess, no write to the database; Refresh (the tab's only b
 - Check `product-db` (its "Product DB tab" part). Tests: `tests/test_product_db_tab.py` (22,000 synthetic rows:
   load + filter under 2 s, each filter / search / sort under 1 s; two Treeviews (table + worklist), one button, no
   widget made outside `__init__`).
+
+## On Ozon per colour (`colour_on_ozon.py`, owner 2026-12-22)
+
+Owner 2026-12-22: "build it ... and add this logic to everywhere that it wont be missed again for any brand".
+Until then an M&S colour page counted as "on Ozon" as soon as ANY offer of its T-code was on Ozon
+(`ms_listing.on_ozon`: article code or SKU in any offer id), so a colour that was never listed was never offered
+for adding. Measured 2026-12-22: at least 532 of the 5,704 M&S pages marked on Ozon had no offer of their colour
+(489 in a category the job adds with a size in stock, about 1,500 offers), while the database had 32 ready M&S
+products. H&M was never affected: its key is the 10-digit article, which is one colour.
+- **The rule** (`colour_on_ozon.RULE_TEXT`): a product page is on Ozon only when ITS OWN COLOUR has an offer
+  there, live or archived. A new colour of a product already on Ozon is added like a new product (it lands on the
+  same 8292 page as a new colour tile: the offer id carries the colour, `MS-<T-code>-<COLOUR>-<size>`).
+- **M&S, `colour_on_ozon.ms_verdict(article, sku, colour, index, tokens)`** -> `(on_ozon, reason)`, first match
+  for a page whose T-code is on Ozon: (1) the page SKU is in an offer id -> on Ozon (`SAME_SKU`); (2) an offer of
+  the T-code carries the page's colour token (`colour_token()` = `upload_to_ozon.build_sku`'s: upper case, no
+  spaces; "BLUEMIX-395" for a sock size also counts) -> on Ozon (`SAME_COLOUR`); (3) the list gave no colour ->
+  on Ozon (`NO_COLOUR`); (4) the T-code is LIVE under an older offer family (SML-, MAR-, ...) -> on Ozon
+  (`OTHER_FAMILY`; the build refuses it too, "already live under another prefix"); (5) every other offer colour of
+  the T-code is a KNOWN M&S colour name (another name = another colour) or of a clearly different colour family
+  (`color_dedup`: white vs SIYAH) -> **not on Ozon** (`NEW_COLOUR`); (6) otherwise -> on Ozon (`UNCLEAR`).
+  Rule 6 keeps the owner's duplicate decision of 2026-09-03 ("not creating duplicate is much more important"): a
+  legacy Turkish token (MAVI, BEJ ...) and an English page colour are only told apart when their families are
+  clearly different. A page whose T-code is not on Ozon is never affected (`NOT_ON_OZON`). Any problem inside the
+  rule gives the old T-code-level answer (`CODE_ONLY`), which the health check reports.
+- **Known M&S colour names**: gitignored `ms_colour_names.json` (`load_known` / `save_known`; the product list
+  adds each night's names, the file never shrinks; seeded 2026-12-22 from the listing and products.csv). Only a
+  name in it is trusted as "an English M&S colour name, so a different one is a different colour".
+- **Where it is applied (one function, every path)**:
+  - `ms_listing.ozon_tokens(offer_ids, live_ids=None, known=None)` returns the same set as before plus
+    `.colours` (`colour_on_ozon.ColourIndex`: the offers' colour segments per T-code, and the prefixes each
+    T-code is live under); `ms_listing.on_ozon(card, tokens)` / `ozon_verdict(card, tokens)` answer per colour
+    when the card has a `colour` and the tokens carry `.colours`, else at the T-code level (a plain set).
+  - **Product list** (`site_products.ms_products` keeps each card's `colour`; `ms_candidates(products, all_ids,
+    live_ids, repo, log)` sets `on_ozon` + `ozon_colour` (the reason) per product, saves the colour names, logs
+    `M&S colours: N new colour(s) of products already on Ozon count as not on Ozon; K page(s) kept on Ozon
+    without their colour found there (...)`; the list's `ozon.colour_check` = `colour_check(products)`:
+    `{rule, M&S {products, on_ozon, new_colour, kept, no_colour, by_reason}, H&M {products, on_ozon,
+    not_by_article}}`). `--recount` does the same on the saved list.
+  - **Product database**: unchanged code; the sync takes the list's `on_ozon`, so a new colour becomes
+    needs_details, the details reader reads it, the remap makes it ready / needs_mapping, the 00:10 job picks it.
+    `product_db.ON_OZON_REASON` is the on_ozon status text; schema still version 4.
+  - **Old site-read path** (`run_new_products.scan_listings` -> `ms_listing.candidates`): the same verdict; a
+    new-colour candidate carries `colour` and `new_colour: true`, so `product_rules.load_candidates`' later
+    re-check only drops it when its own colour or SKU went on Ozon.
+  - **Build** (`upload_to_ozon.is_color_duplicate_risk` -> `colour_on_ozon.duplicate_risk`, used by
+    `run_new_products.ms_items_for` and upload_to_ozon's own main): as before, plus: a live offer whose colour is
+    a known M&S colour name other than the new one is another colour for certain. The same colour, a possible
+    same-family Turkish token and an unreadable colour are still a risk ("possible colour duplicate of a live
+    listing"). The build checks live offers only; the list also counts archived ones, so the list is the stricter.
+- **Any brand**: `colour_on_ozon.BRAND_RULES` names each brand's "on Ozon" key; a test fails when a brand of
+  `product_db.BRANDS` has none, and the health check fails when an H&M product is on Ozon by a key that is not
+  its 10-digit article. A new brand must add its rule there.
+- **Shown** (rule change = show it everywhere): the New Product Adding footnote ('How the list is used' icon),
+  the Product DB tab's note under the progress bars (`product_db.ON_OZON_NOTE`), `run_new_products.bat`'s header,
+  health check `on-ozon-colour`, this section.
+- **Watch**: a new colour joins an 8292 page that may hold older offers without colour name 10097 / maker size
+  9533; if Ozon reports a variant clash for them the 06:30 error fixer reports it. Pages kept by rules 3-6 are a
+  NOTE in the health check with their counts (the remaining hidden colours; freeing them needs the owner's OK on
+  the Turkish-token duplicate rule).
+- Check `on-ozon-colour` (`python health_on_ozon_colour_check.py`). Tests: `tests/test_colour_on_ozon.py`;
+  conftest points `colour_on_ozon.KNOWN_PATH` at a tmp file.
 
 ## Product details reader (`product_details_reader.py`, task #438)
 

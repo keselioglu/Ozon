@@ -366,6 +366,13 @@
    "timeout_s": 60
   },
   {
+   "id": "on-ozon-colour",
+   "name": "On Ozon is decided per colour, for every brand (new colours of listed products are offered)",
+   "why": "Owner 2026-12-22 ('add this logic to everywhere that it wont be missed again for any brand'): until then an M&S colour page counted as on Ozon as soon as any offer of its T-code was there, so 532+ colour pages that were never listed (about 1,500 offers in stock) were never offered for adding and nothing showed it. The rule (colour_on_ozon.py): a product page is on Ozon only when its own colour has an offer there, live or archived; a new colour of a listed product is added like a new product; a colour that can't be told apart from a listed one (a legacy Turkish colour token, an older offer family) stays on Ozon, so no duplicate is made. H&M's key is the 10-digit article, which is one colour. Read-only (the saved product list and the product database). Fails when a brand of the product database has no colour rule, the product list was built without the rule, over 10% of the M&S products on the list carry no colour (the M&S listing stopped giving it), an M&S product is on Ozon by its T-code alone, an H&M product is on Ozon by a key that is not its 10-digit article, or the product database still has a new colour as on Ozon after its sync: new colours would silently stop being offered again.",
+   "run": "python health_on_ozon_colour_check.py",
+   "timeout_s": 60
+  },
+  {
    "id": "ms-stock-colour",
    "name": "M&S stock: colour check applied",
    "why": "Owner 2026-12-22: Ozon sold M&S colours that were sold out, because a colour page shows a missing size with another colour's stock. Fails when the 01:00 run did not apply the colour check, or could not read the colour data for over 300 offers (they keep a stale stock).",
