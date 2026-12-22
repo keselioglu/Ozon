@@ -81,9 +81,11 @@ history line are unchanged.
 import json
 import os
 import random
+import re
 import sys
 import time
 from datetime import datetime
+from urllib.parse import urljoin
 
 import pandas as pd
 
@@ -292,7 +294,7 @@ def fetch_live_offer_ids_matching(candidate_offer_ids):
     return live_matches, total_live
 
 
-def load_pipeline_url_map(live_offer_ids, path=PRODUCTS_CSV):
+def load_pipeline_url_map(live_offer_ids, path=PRODUCTS_CSV, by_colour=None):
     """offer_id -> M&S URL, derived by matching products.csv's ms_article_code/
     parent_sku against live offer_ids (substring match, same as category_priority's
     product_already_live), for products this pipeline itself crawled."""
@@ -301,18 +303,52 @@ def load_pipeline_url_map(live_offer_ids, path=PRODUCTS_CSV):
     except FileNotFoundError:
         return {}
 
+    # Owner 2026-12-22: one page per COLOUR. Before, the first page of each T-code went to every colour of it
+    # (drop_duplicates on the code), so 771 pages carried the offers of several colours. A T-coded offer now gets
+    # the page of its exact code whose colour is its colour token; without one, the code's first page as before
+    # (the read-time colour check moves it to its colour's page or skips it). Offers without a T-code keep the
+    # old substring rule on the parent SKU.
+    if not (COLOUR_CHECK if by_colour is None else by_colour):
+        url_map = {}
+        for _, row in df.drop_duplicates("ms_article_code").iterrows():
+            article_code = row.get("ms_article_code")
+            parent_sku = row.get("parent_sku")
+            url = row.get("url")
+            if pd.isna(url):
+                continue
+            for oid in live_offer_ids:
+                if oid in url_map:
+                    continue
+                if (article_code and str(article_code) in oid) or (parent_sku and str(parent_sku) in oid):
+                    url_map[oid] = url
+        return url_map
     url_map = {}
-    for _, row in df.drop_duplicates("ms_article_code").iterrows():
-        article_code = row.get("ms_article_code")
-        parent_sku = row.get("parent_sku")
+    pages_by_code = {}     # code -> [(colour key, url)] in file order, one per page
+    first_rows = []
+    for _, row in df.drop_duplicates("url").iterrows():
         url = row.get("url")
+        code = row.get("ms_article_code")
         if pd.isna(url):
             continue
+        if isinstance(code, str) and code:
+            pages_by_code.setdefault(code, []).append((colour_key(row.get("color")), url))
+    for _, row in df.drop_duplicates("ms_article_code").iterrows():
+        if not pd.isna(row.get("url")):
+            first_rows.append(row)
+    for oid in live_offer_ids:
+        code = extract_article_code_from_offer_id(oid)
+        pages = pages_by_code.get(code) if code else None
+        if pages:
+            tok = offer_colour_token(oid)
+            same = [u for c, u in pages if tok and c == tok]
+            url_map[oid] = same[0] if same else pages[0][1]
+    for row in first_rows:
+        parent_sku = row.get("parent_sku")
+        if not parent_sku or pd.isna(parent_sku):
+            continue
         for oid in live_offer_ids:
-            if oid in url_map:
-                continue
-            if (article_code and str(article_code) in oid) or (parent_sku and str(parent_sku) in oid):
-                url_map[oid] = url
+            if oid not in url_map and not extract_article_code_from_offer_id(oid) and str(parent_sku) in oid:
+                url_map[oid] = row.get("url")
     return url_map
 
 
@@ -413,7 +449,114 @@ def _remember_size(offer_id, label):
         pass
 
 
-def build_stock_updates_for_url(url, offer_ids_for_url):
+# ---- Colour check (owner 2026-12-22) ------------------------------------------------------------------------
+# Four Ozon orders came in for M&S colours that were sold out on the site. The job matched an offer to its page by
+# T-code and size only, never by colour:
+#  - a colour page's size buttons fill a size that colour does not have with ANOTHER colour's variant and that
+#    variant's data-stock (the BLUE MIX 5-pack page: size 42 = the BLACK pack, stock 31);
+#  - products.csv gave every colour of a T-code the same (first) page, so 771 pages carried the offers of several
+#    colours (12-22: 8,662 offers) and every colour got the page colour's stock.
+# Now each page's data view (`<page>?format=json`, M&S's Akinon shop) is read as well: it names the page's own
+# colour (integration_color), every size option's variant SKU and colour, and every colour's page. A size shown
+# in another colour counts as 0 for this page's offers; an offer whose colour token is another colour of the
+# product moves to that colour's page (main() reads it there); a page whose data view can't be read pushes
+# nothing for its offers (left as they are on Ozon, never zeroed: the 12-02 incident zeroed 1,800 offers).
+# THE SWITCH: False = the nightly 01:00 run and the 08:30 new-products stock job work exactly as before (no
+# colour check, the old one-page-per-T-code map). The owner turns it on after the --compare run (owner 2026-12-22:
+# "build both and run the comparison"); `python refresh_live_stock.py --compare` uses it for that run only.
+COLOUR_CHECK = False
+COLOUR_JSON_TIMEOUT_S = 20
+COLOUR_SKIPPED = {}            # offer_id -> why nothing was pushed (colour unknown / page data view unreadable)
+COLOUR_ZEROED = {}             # offer_id -> {"size", "shown_colour", "shown_stock"}: a size shown in another colour
+COLOUR_MOVED = {}              # offer_id -> {"from", "to", "colour"}: read on its own colour's page instead
+_TR_FOLD = str.maketrans("ıİşŞçÇğĞöÖüÜ", "iIsScCgGoOuU")
+
+
+def colour_key(text):
+    """'Blue Mix' / 'BLUEMIX' / 'mavi mix' -> 'BLUEMIX' / 'MAVIMIX': Turkish letters folded, only A-Z and 0-9."""
+    return re.sub(r"[^A-Z0-9]", "", str(text or "").translate(_TR_FOLD).upper())
+
+
+def offer_colour_token(offer_id):
+    """The colour part of an MS-<T-code>-<COLOUR>-<size> offer ('MAVI', 'DARKAUBERGINE'); '' for any other shape."""
+    parts = str(offer_id or "").split("-")
+    if len(parts) < 4 or not extract_article_code_from_offer_id(parts[1]) or parts[1] != \
+            extract_article_code_from_offer_id(parts[1]):
+        return ""
+    return colour_key(parts[2])
+
+
+def colour_json_url(url):
+    return url + ("&" if "?" in url else "?") + "format=json"
+
+
+def fetch_page_colours(url):
+    """The page's data view -> {"own": its colour, "sku_colour": {size variant SKU: colour}, "colours": [{value,
+    label, url}]}. Raises on a failed read; tests replace it."""
+    from crawler import scraper
+    # M&S redirects a sold-out variant's page (302) to another size of the same colour and drops ?format=json on
+    # the way (seen 2026-12-22), so the redirects are followed here with format=json put back on every hop.
+    target = colour_json_url(url)
+    for _hop in range(6):
+        resp = scraper.get(target, timeout=COLOUR_JSON_TIMEOUT_S, allow_redirects=False)
+        if resp.status_code not in (301, 302, 303, 307, 308) or not resp.headers.get("location"):
+            break
+        nxt = urljoin(target, resp.headers["location"])
+        target = nxt if "format=json" in nxt else colour_json_url(nxt.rstrip("&"))
+    resp.raise_for_status()
+    data = resp.json()
+    product = data.get("product") or {}
+    own = (product.get("attributes") or {}).get("integration_color")
+    sku_colour, colours = {}, []
+    for variant in data.get("variants") or []:
+        key = variant.get("attribute_key")
+        for opt in variant.get("options") or []:
+            prod = opt.get("product") or {}
+            colour = (prod.get("attributes") or {}).get("integration_color")
+            if key == "integration_size" and prod.get("sku"):
+                sku_colour[str(prod["sku"])] = colour
+            elif key == "integration_color":
+                colours.append({"value": opt.get("value"), "label": opt.get("label"), "url": prod.get("absolute_url")})
+    return {"own": own, "sku_colour": sku_colour, "colours": colours}
+
+
+def apply_colour_check(url, offer_ids, variant_rows, info, move_to=None):
+    """(offers kept on this page, rows with other colours' sizes at 0, {size label: (shown colour, shown stock)}).
+    Pure apart from COLOUR_SKIPPED / COLOUR_MOVED and `move_to` ({colour page url: [offer_id]}, given by main()).
+    An offer is this page's colour when its colour token is the page colour (English value or Turkish label) or
+    names no colour of the product (old Turkish tokens such as MAVI for "BLUE MIX": the URL mapping is trusted);
+    one naming exactly one other colour moves to that colour's page (once); anything else is skipped."""
+    own = colour_key(info.get("own"))
+    kept = []
+    for oid in offer_ids:
+        tok = offer_colour_token(oid)
+        hits = [c for c in info.get("colours") or []
+                if tok and tok in (colour_key(c.get("value")), colour_key(c.get("label")))]
+        if not tok or tok == own or not hits or any(colour_key(c.get("value")) == own for c in hits):
+            kept.append(oid)
+            continue
+        if len(hits) > 1 or not hits[0].get("url"):
+            COLOUR_SKIPPED[oid] = f"colour {tok} matches {len(hits)} colours of the product - not pushed"
+            continue
+        target = urljoin(url, hits[0]["url"])
+        if move_to is None or oid in COLOUR_MOVED:
+            COLOUR_SKIPPED[oid] = f"belongs to colour {hits[0].get('value')} ({target}), read on another page"
+            continue
+        COLOUR_MOVED[oid] = {"from": url, "to": target, "colour": hits[0].get("value")}
+        move_to.setdefault(target, []).append(oid)
+    rows, zeroed = [], {}
+    sku_colour = info.get("sku_colour") or {}
+    for v in variant_rows:
+        shown = sku_colour.get(str(v.get("variant_sku") or ""))
+        if shown and colour_key(shown) != own:
+            label = (v.get("size_label") or "").strip()
+            zeroed[label] = (shown, v.get("stock_count"))
+            v = dict(v, stock_count=0)
+        rows.append(v)
+    return kept, rows, zeroed
+
+
+def build_stock_updates_for_url(url, offer_ids_for_url, move_to=None):
     """Re-fetches one M&S product page and returns (updates, unmatched,
     wrong_url, warning): updates is [{offer_id, stock}, ...] for every
     offer_id in offer_ids_for_url except the "unverifiable" ones (see
@@ -520,6 +663,21 @@ def build_stock_updates_for_url(url, offer_ids_for_url):
     wrong_url_updates = [{"offer_id": oid, "stock": 0} for oid in wrong_url]
     offer_ids_for_url = verified_offer_ids
 
+    zeroed_by_label = {}
+    if COLOUR_CHECK and offer_ids_for_url:
+        try:
+            info = fetch_page_colours(url)
+            problem = None if info and info.get("own") else "the page's data view names no colour"
+        except Exception as e:
+            info, problem = None, f"page data view unreadable ({type(e).__name__}: {str(e)[:120]})"
+        if problem:
+            for oid in offer_ids_for_url:
+                COLOUR_SKIPPED[oid] = f"colour not checked: {problem} - not pushed"
+            offer_ids_for_url = []
+        else:
+            offer_ids_for_url, variant_rows, zeroed_by_label = apply_colour_check(
+                url, offer_ids_for_url, variant_rows, info, move_to)
+
     # Match each fresh page variant to an offer_id by its size token. This can't
     # assume the offer_id's trailing token was built via ozon_mapping's UK->RU
     # conversion table — legacy/manually-uploaded offer_ids were confirmed (on
@@ -592,6 +750,11 @@ def build_stock_updates_for_url(url, offer_ids_for_url):
             updates.append({"offer_id": offer_id, "stock": 0})
             unmatched.append(offer_id)
 
+    for u in updates:
+        shown = zeroed_by_label.get(SIZE_BY_OFFER_ID.get(u["offer_id"]) or "")
+        if shown:
+            COLOUR_ZEROED[u["offer_id"]] = {"size": SIZE_BY_OFFER_ID.get(u["offer_id"]), "shown_colour": shown[0],
+                                            "shown_stock": shown[1]}
     updates.extend(wrong_url_updates)
 
     warnings = []
@@ -740,9 +903,18 @@ def update_products_list(payload):
         print(f"WARNING: products list not updated: {type(e).__name__}: {e}")
 
 
-def main():
+def main(compare=False):
+    """compare=True (`--compare`, owner 2026-12-22): read every page with the colour check, push NOTHING, write no
+    run file or log the app reads; compare the decided stock with the last real run (ms_stock_last_run.json) and
+    write COMPARE_FILE."""
     global UNVERIFIABLE_REFETCHES
+    global COLOUR_CHECK
+    if compare:
+        COLOUR_CHECK = True   # this run only (the process ends after it)
     SIZE_BY_OFFER_ID.clear()
+    COLOUR_SKIPPED.clear()
+    COLOUR_ZEROED.clear()
+    COLOUR_MOVED.clear()
     UNVERIFIABLE_PAGES.clear()
     UNVERIFIABLE_REFETCHES = 0
     print("Fetching live MS-* offer_ids from Ozon (for products.csv-derived matching)...")
@@ -788,9 +960,29 @@ def main():
     fetch_failures = 0
     pages_failed = 0  # pages that errored or returned no data (their offer_ids were zeroed)
     page_records = {}  # task #400: url -> {offers, warning, read_failed} for ms_stock_last_run.json
-    for i, (url, offer_ids) in enumerate(offer_ids_by_url.items(), 1):
-        print(f"[{i}/{len(offer_ids_by_url)}] {url} ({len(offer_ids)} offer_id(s))")
-        updates, unmatched, wrong_url, warning = build_stock_updates_for_url(url, offer_ids)
+    # A queue, so an offer the colour check moves to its own colour's page is read there (once): added to that
+    # page's entry while it still waits, else as an extra entry at the end.
+    queue = [[url, list(ids)] for url, ids in offer_ids_by_url.items()]
+    waiting = {entry[0]: entry for entry in queue}
+    i = 0
+    while i < len(queue):
+        url, offer_ids = queue[i]
+        i += 1
+        waiting.pop(url, None)
+        print(f"[{i}/{len(queue)}] {url} ({len(offer_ids)} offer_id(s))")
+        moves = {}
+        updates, unmatched, wrong_url, warning = build_stock_updates_for_url(
+            url, offer_ids, **({"move_to": moves} if COLOUR_CHECK else {}))
+        for target, moved_ids in moves.items():
+            print(f"  -> {len(moved_ids)} offer_id(s) belong to another colour: read on {target}")
+            for oid in moved_ids:
+                url_for_offer_id[oid] = target
+            if target in waiting:
+                waiting[target][1].extend(moved_ids)
+            else:
+                entry = [target, list(moved_ids)]
+                queue.append(entry)
+                waiting[target] = entry
         page_failed = bool(warning and (warning.startswith("fetch error")
                                         or warning == "no product data found on page"))
         page_records[url] = {"offers": sorted(offer_ids), "warning": warning, "read_failed": page_failed}
@@ -799,13 +991,15 @@ def main():
         if warning:
             print(f"  ! {warning}")
             import json
-            if unmatched or wrong_url:
+            if compare:
+                pass
+            elif unmatched or wrong_url:
                 with open(REFETCH_LOG, "a", encoding="utf-8") as f:
                     f.write(json.dumps({
                         "url": url, "offer_ids": offer_ids, "warning": warning,
                         "unmatched_offer_ids": unmatched,
                     }, ensure_ascii=False) + "\n")
-            if wrong_url:
+            if wrong_url and not compare:
                 with open(WRONG_URL_LOG, "a", encoding="utf-8") as f:
                     f.write(json.dumps({
                         "url": url, "wrong_offer_ids": wrong_url,
@@ -818,6 +1012,18 @@ def main():
         time.sleep(1.2)  # be polite to M&S, same pacing as crawler.py
 
     print(f"\n{len(all_updates)} stock update(s) ready to push ({fetch_failures} page(s) failed to fetch entirely).\n")
+    print(colour_line())
+    if compare:
+        offer_id_to_stock, _capped = cap_stock_map({u["offer_id"]: u["stock"] for u in all_updates})
+        report = compare_with_last_run(offer_id_to_stock, url_for_offer_id)
+        report.update(pages_read=len(queue), pages_failed=pages_failed, wrong_url=len(set(all_wrong_url)),
+                      unmatched=len(set(all_unmatched)), unverifiable=len(unverifiable_offer_ids()),
+                      started_at=live_read_at, finished_at=datetime.now().isoformat(timespec="seconds"))
+        with open(COMPARE_FILE, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=1)
+        print(compare_text(report))
+        print(f"Done (compare, nothing pushed). Details in {COMPARE_FILE}.")
+        return report
 
     if all_wrong_url:
         print(f"{len(all_wrong_url)} offer_id(s) are mapped to a URL that does NOT belong to them — "
@@ -929,5 +1135,76 @@ def main():
         unmatched=all_unmatched, started_at=live_read_at))
 
 
+def colour_line():
+    """One log line about the colour check. Never raises."""
+    try:
+        return (f"Colour check (owner 2026-12-22): {len(COLOUR_ZEROED)} offer(s) at 0 because their size is only "
+                f"shown in another colour, {len(COLOUR_MOVED)} read on their own colour's page, "
+                f"{len(COLOUR_SKIPPED)} not pushed (colour not checked or unclear).")
+    except Exception:
+        return "Colour check: no counts."
+
+
+COMPARE_FILE = "stock_colour_compare.json"
+
+
+def compare_with_last_run(new_stock, url_for_offer_id=None, path=None):
+    """The --compare report: the decided stock (capped 0/1/2) against the last real run's pushed stock, per
+    offer, with why. Never raises."""
+    try:
+        with open(path or MS_LAST_RUN_FILE, encoding="utf-8") as f:
+            last = json.load(f)
+        old = last.get("stock") or {}
+    except Exception:
+        last, old = {}, {}
+    counts = {"same": 0, "down_to_0": 0, "down": 0, "up": 0, "new": 0, "not_pushed_now": 0}
+    why = {"size shown in another colour": 0, "read on own colour page": 0, "other (site changed since the run)": 0}
+    changed = []
+    for oid in sorted(set(old) | set(new_stock) | set(COLOUR_SKIPPED)):
+        o, n = old.get(oid), new_stock.get(oid)
+        if n is None:
+            counts["not_pushed_now"] += 1
+            if oid in COLOUR_SKIPPED:
+                changed.append({"offer_id": oid, "old": o, "new": None, "why": COLOUR_SKIPPED[oid]})
+            continue
+        if o is None:
+            counts["new"] += 1
+            continue
+        if o == n:
+            counts["same"] += 1
+            continue
+        counts["down_to_0" if n == 0 else ("down" if n < o else "up")] += 1
+        if oid in COLOUR_ZEROED:
+            reason = "size shown in another colour"
+        elif oid in COLOUR_MOVED:
+            reason = "read on own colour page"
+        else:
+            reason = "other (site changed since the run)"
+        why[reason] += 1
+        changed.append({"offer_id": oid, "old": o, "new": n, "why": reason,
+                        "detail": COLOUR_ZEROED.get(oid) or COLOUR_MOVED.get(oid),
+                        "url": (url_for_offer_id or {}).get(oid)})
+    skipped_why = {}
+    for r in COLOUR_SKIPPED.values():
+        if r.startswith("colour not checked"):
+            key = r.split(" (")[0]
+        elif " matches " in r:
+            key = "colour token matches several colours of the product"
+        else:
+            key = "belongs to another colour, already moved once"
+        skipped_why[key] = skipped_why.get(key, 0) + 1
+    return {"last_run_date": last.get("date"), "counts": counts, "changed_by_reason": why,
+            "colour_zeroed": len(COLOUR_ZEROED), "colour_moved": len(COLOUR_MOVED),
+            "colour_skipped": len(COLOUR_SKIPPED), "colour_skipped_by_reason": skipped_why, "changed": changed}
+
+
+def compare_text(report):
+    c, w = report.get("counts", {}), report.get("changed_by_reason", {})
+    return (f"Compared with the run of {report.get('last_run_date')}: same {c.get('same', 0)}, "
+            f"to 0 {c.get('down_to_0', 0)}, lower {c.get('down', 0)}, higher {c.get('up', 0)}, "
+            f"newly pushed {c.get('new', 0)}, not pushed now {c.get('not_pushed_now', 0)}. Changed because: "
+            + ", ".join(f"{k} {v}" for k, v in w.items()))
+
+
 if __name__ == "__main__":
-    main()
+    main(compare="--compare" in sys.argv[1:])
