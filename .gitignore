@@ -162,3 +162,5 @@ product_weekly_history.jsonl
 product_weekly_*.log
 ms_colour_names.json
 ms_colour_names.json.tmp
+new_brand_examples_translations.json
+new_brand_examples_photos/

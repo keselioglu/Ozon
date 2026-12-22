@@ -2482,6 +2482,34 @@ slash ignored), appends the record to gitignored `new_source_requests.json`
 (atomic; a corrupt file is kept as `.bak`) and inserts an `EPIC:` bullet
 block under `## Todo` in TASKS.md (rest of the file unchanged).
 
+## New brands: example listings (`new_brand_examples.py`, owner 2026-12-22)
+
+Owner 2026-12-22: "we will move on to new brands for Ozon ... first create 1 example product for each live at
+ozon". One product per brand, built by hand-collected facts files (one `<slug>.json` per brand: url, gender,
+title_tr, article, color_tr, price_try, sizes, images, description_tr, composition_tr, care_tr, attributes) and
+`python new_brand_examples.py --dir <folder> [--only slugs] [--apply | --stock]` (dry run by default). The
+listing follows the H&M rules (`hm_catalog`): type from the Turkish title, the nightly job's Russian size table,
+`hm_color`, Haiku-low Russian text with the brand words swapped, shop price x `TRY_TO_USD_RATE`, stock 2 per
+in-stock size. `BRANDS` holds each brand's Ozon brand id (attribute 31, read 2026-12-22) and offer_id prefix
+(`<PREFIX>-<article>-<size>`; the old hand-added prefixes where they existed: INTIMIS, TOMMY, LEVIS, CAL, GAP,
+BER, MAN, MASS, OYSH, PULL; new: VS, BOSS, DIESEL, RL, LAC, TNF, COL, UA, LIU).
+
+- **Nothing refreshes these offers.** The stock and price jobs only know M&S and H&M: an example keeps the
+  stock and price of the day it was made until a brand pipeline exists or it is archived.
+- Photos: Inditex photo servers (`REHOST_HOSTS`) answered Ozon's downloader "forbidden" although a plain test
+  request passed, so their photos are always copied to our media host; `--apply --reimport` sends existing
+  offers again (used for Bershka and Pull&Bear).
+- Result 2026-12-22: 71 offers of 15 brands created and approved; Liu Jo and Under Armour show "Убран из
+  продажи" (taken off sale by Ozon, no error code in the API: the reason is in the seller cabinet).
+- `--stock` pushes stock again for created offers still at 0 (right after an import Ozon refuses part of the
+  first push with "Product is not moderated").
+- State (gitignored): `new_brand_examples_translations.json` (Russian texts per offer group, hand-corrected
+  where Haiku's wording was off), `new_brand_examples_log.jsonl`, `new_brand_examples_photos/`.
+- Sources 2026-12-22: Ozon has no brand entry "Hugo Boss" (it has "Boss" and "HUGO") or "Levi Strauss & Co."
+  (only "Levi's"). Hugo Boss' Turkish site is a catalogue without prices (it sends buyers to Trendyol); Diesel has
+  no Turkish shop; ralphlauren (Akamai) and shop.mango.com product pages answer 403 to automated reading and
+  were left alone. Liu Jo's Turkish shop is liujo.tr (Shopify).
+
 ## Task status (`task_status.py`)
 
 Read-only status reader for the Ozon Sales app's "Daily tasks" tab.
