@@ -342,6 +342,18 @@ def live_offer_ids(repo=HERE):
     return [str(i) for i in ids] if isinstance(ids, list) else None
 
 
+def dictionaries_file(repo, om):
+    """The saved Ozon dictionaries of `repo`: ozon_mapping.DICT_CACHE_FILE (looked up now) when `repo` is the
+    folder that file is in (the code folder), else repo/ozon_dictionaries.json (task #465). Never raises."""
+    try:
+        cache = Path(om.DICT_CACHE_FILE)
+        if Path(repo).resolve() in (HERE, cache.resolve().parent):
+            return str(cache)
+    except Exception:
+        pass
+    return str(Path(repo) / "ozon_dictionaries.json")
+
+
 def tab_data(repo=HERE):
     """What the New Product Adding tab shows (worker thread): {rules, rows, catalog_read_at, catalog, error,
     dictionaries}. Local files only. Never raises."""
@@ -351,7 +363,7 @@ def tab_data(repo=HERE):
     try:
         try:
             import ozon_mapping as om
-            out["dictionaries"] = om.use_cached_dictionaries(str(repo / "ozon_dictionaries.json"))
+            out["dictionaries"] = om.use_cached_dictionaries(dictionaries_file(repo, om))
         except Exception:
             pass
         doc = _read_json(repo / CATALOG_FILE.name)

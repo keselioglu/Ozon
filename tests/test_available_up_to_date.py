@@ -169,6 +169,8 @@ def test_refresh_runs_only_on_the_worker_thread(monkeypatch):
                         lambda repo: calls.append(repo) or (["X"], "2026-12-01T10:00:00", None))
     monkeypatch.setattr(ui.product_rules, "load_candidates", lambda *a, **k: [])
     monkeypatch.setattr(ui, "read_quota", lambda: None)
+    # task #465: the worker's Oysho rows read the live folder's files (its saved Ozon dictionaries included)
+    monkeypatch.setattr(ui.oysho_rules, "tab_data", lambda *a, **k: {"rows": [], "error": None})
 
     class FakeThread:
         def __init__(self, target, daemon=None):

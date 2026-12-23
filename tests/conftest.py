@@ -88,12 +88,19 @@ def _no_real_product_db(monkeypatch, tmp_path):
 def _no_real_ozon_dictionary_cache(monkeypatch, tmp_path):
     """Task #439: ozon_mapping saves the dictionaries a job loads to ozon_dictionaries.json and product_mapping
     reads them from there; a test must never write or read the live folder's file (a test that needs
-    dictionaries sets the in-process caches or writes its own file)."""
+    dictionaries sets the in-process caches or writes its own file).
+    Task #465: the in-process caches are reset for every test too (and restored afterwards), so dictionaries one
+    test loaded (e.g. the app's worker reading a saved ozon_dictionaries.json) never make sizes and colours
+    mappable in a later test."""
     try:
         import ozon_mapping
     except Exception:
         return
     monkeypatch.setattr(ozon_mapping, "DICT_CACHE_FILE", str(tmp_path / "ozon_dictionaries.json"))
+    monkeypatch.setattr(ozon_mapping, "_size_dict_cache", None)
+    monkeypatch.setattr(ozon_mapping, "_color_dict_cache", None)
+    monkeypatch.setattr(ozon_mapping, "_type_size_dict_cache", {})
+    monkeypatch.setattr(ozon_mapping, "_OFFLINE", False)
 
 
 @pytest.fixture(autouse=True)

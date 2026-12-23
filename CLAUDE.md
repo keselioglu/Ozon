@@ -1018,6 +1018,9 @@ pick ready products. **This phase builds the database only: no job reads from it
     products read meanwhile say "mapping not worked out yet". `python product_mapping.py --cache-dictionaries
     [--out FILE]` reads them by hand (read-only). A bra is "check" ("Ozon's bra size list not cached yet")
     until the Bra list is on file.
+    Tests (task #465): conftest resets ozon_mapping's in-process dictionary caches for every test (besides
+    redirecting `DICT_CACHE_FILE`), and `oysho_rules.tab_data` reads the code folder's dictionaries through
+    `ozon_mapping.DICT_CACHE_FILE` (`dictionaries_file`), so the live file never leaks into a test.
   - **Worklist** `product_mapping.mapping_worklist(db)` (pure, [] on any problem; `worklist_cells(row)` = the
     Treeview cells Brand | Kind | Group | Products | Labels | Examples) and `python product_db.py --worklist`:
     unmapped size labels grouped by pattern (`size_group`: petite, leg length, men's waist+leg, length in
