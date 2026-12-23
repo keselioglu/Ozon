@@ -115,6 +115,20 @@ def _no_real_product_details_files(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_schtasks_in_product_details_check(monkeypatch):
+    """Task #469: health_product_details_check asks Task Scheduler whether the reader's task is disabled; a test
+    must never call the real schtasks (its own tests pass a fake runner)."""
+    try:
+        import health_product_details_check
+    except Exception:
+        return
+
+    def _fake(args, timeout=None, cwd=None):
+        raise FileNotFoundError("schtasks not available in tests")
+    monkeypatch.setattr(health_product_details_check, "TASK_RUN", _fake)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_weekly_check_files(monkeypatch, tmp_path):
     """Task #442: product_weekly_check writes its report and history and sends one Telegram message; a test must
     never touch the live files or send (tests pass their own fake sender)."""

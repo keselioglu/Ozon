@@ -367,7 +367,7 @@ Rules shared by the jobs (2026-11-30):
     `cross-check: N product(s), M offer(s): same stock K, differ L; cost same C/N`. `--day-summary [--date]`
     prints a day's totals from the history only (no H&M or Ozon call).
   - **Extra first step** (task #438): `run_hm_rolling_stock.bat` first runs `ensure_scheduled_tasks.py`, which
-    registers the scheduled tasks in its `ENSURE` list when missing, and (task #468) enables one again when it is disabled (`schtasks /change /enable`, line "... was disabled - enabled again", retried at most every 6 h) (today OzonSales_ProductDetails and, task #450,
+    registers the scheduled tasks in its `ENSURE` list when missing, and (task #468) enables one again when it is disabled (`schtasks /change /enable`, line "... was disabled - enabled again", retried at most every 6 h; task #469: not when its state entry has `keep_disabled`) (today OzonSales_ProductDetails and, task #450,
     OzonSales_WeeklyProductCheck); one line in the log, never changes the exit code. Task #450 (`FIRST_RUN`): a listed
     task whose output file is missing (the weekly check's `product_weekly_report.json`) is started once with `schtasks
     /run` (08:00-22:00 local, at most once every 24 h, `first_run_at` in the state file; "Scheduled tasks: <name>
@@ -1320,10 +1320,18 @@ reader never calls Ozon** (on_ozon comes from the database).
   `job-product-details` failed. Now `ensure_scheduled_tasks.py` also reads the task's XML (`schtasks /query /xml`,
   `task_enabled()`: `<Settings><Enabled>`) and runs `schtasks /change /tn <name> /enable` for a disabled ENSURE
   task: "Scheduled tasks: <name> was disabled - enabled again (...)" (`enabled_at` in the state file), or "...
-  could not enable it (exit N: ...)", tried again at most every 6 h; `--dry-run` says "<name> is disabled - would
-  enable it". Undo / switch off on purpose: remove the entry from `ensure_scheduled_tasks.ENSURE` first, then
-  `schtasks /change /tn OzonSales_ProductDetails /disable` or `schtasks /delete /tn OzonSales_ProductDetails /f`;
-  otherwise it is enabled or registered again within 30 min. Until the first
+  could not enable it (exit N: ...)", tried again at most every 6 h; `--dry-run` says "<name> disabled - would
+  enable it". Task #469 (`product-details` 2026-12-23: last run 19 h ago, the task still disabled; #468 merged
+  11:19 that day): when the XML can't be read, the status column of `schtasks /query /tn <name> /fo CSV /nh`
+  decides (`task_enabled_csv()`: "Disabled" / Turkish "Devre dışı" = disabled, other text = enabled); an entry
+  with `"keep_disabled": true | "<why>"` in `ensure_scheduled_tasks_state.json` is left off ("... disabled on
+  purpose (keep_disabled in ensure_scheduled_tasks_state.json) - left off", outcome `kept_disabled`); and the
+  health check's "stopped running" problem adds "- the scheduled task OzonSales_ProductDetails is disabled ..."
+  when Task Scheduler shows it so (read-only query, `health_product_details_check.task_disabled`; conftest fakes
+  it). Switch off on purpose: set `keep_disabled` for it (or remove the entry from
+  `ensure_scheduled_tasks.ENSURE`), then `schtasks /change /tn OzonSales_ProductDetails /disable`; delete: remove
+  the entry from ENSURE first, then `schtasks /delete /tn OzonSales_ProductDetails /f`; otherwise it is enabled or
+  registered again within 30 min. Until the first
   run `job-product-details` / `product-details` fail
   with "not found" / "no run recorded": expected. The app's Daily tasks tab shows its card
   as "Product details (every 30 min)".

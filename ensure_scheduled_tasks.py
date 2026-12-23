@@ -23,6 +23,10 @@ Disabled task (task #468): a present task is also read with `schtasks /query /tn
 most once every RETRY_HOURS (`enable_failed_at`). An XML answer that can't be read keeps the plain "present" line
 plus one note. (2026-12-22 OzonSales_ProductDetails was found disabled with no record of why, and this script only
 checked that it existed, so it stayed off.)
+Task #469: when the XML can't be read, the status column of `schtasks /query /tn <name> /fo CSV /nh` decides
+("Disabled", Turkish "Devre dışı" = disabled; any other text = enabled; unreadable = the note as above). A task
+whose state entry has `keep_disabled` (true or a reason text) in ensure_scheduled_tasks_state.json is left off:
+"Scheduled tasks: <name> disabled on purpose (keep_disabled in ensure_scheduled_tasks_state.json) - left off".
 
 Stdlib only. No Ozon, site or network call. Never raises, always exits 0 (the rolling job's exit code comes from
 hm_rolling_stock.py). Off Windows, or when schtasks can't be found, it does nothing.
@@ -30,10 +34,14 @@ hm_rolling_stock.py). Off Windows, or when schtasks can't be found, it does noth
     python ensure_scheduled_tasks.py            # check and register what is missing
     python ensure_scheduled_tasks.py --dry-run  # say what it would do; runs no installer, writes nothing
 
-To delete or switch off one of these tasks on purpose, remove its entry from ENSURE first: a deleted task is
-registered again and a disabled one enabled again within 30 min.
+To delete one of these tasks on purpose, remove its entry from ENSURE first (a deleted task is registered again
+within 30 min). To keep one switched off, set "keep_disabled": "<why>" in its entry of
+ensure_scheduled_tasks_state.json ({"tasks": {"<name>": {"keep_disabled": ...}}}), or remove it from ENSURE;
+otherwise a disabled one is enabled again within 30 min.
 """
 import argparse
+import csv
+import io
 import json
 import os
 import re
@@ -133,6 +141,32 @@ def task_enabled(xml_data):
         return None
 
 
+DISABLED_STATUSES = ("disabled", "devre disi")
+
+
+def _fold(text):
+    t = str(text or "").replace("İ", "i").replace("I", "i").replace("ı", "i").lower()
+    return " ".join(t.replace("ş", "s").replace("i̇", "i").split())
+
+
+def task_enabled_csv(data):
+    """`schtasks /query /tn X /fo CSV /nh` output -> True / False (status Disabled / Devre dışı) / None (unreadable).
+    Never raises. The status is the third column ("<path\\name>","Next run","Status")."""
+    try:
+        text = _text(data).lstrip("﻿").strip()
+        if not text:
+            return None
+        for row in csv.reader(io.StringIO(text)):
+            if len(row) >= 3 and row[0].strip():
+                status = _fold(row[2])
+                if not status:
+                    return None
+                return status not in DISABLED_STATUSES
+        return None
+    except Exception:
+        return None
+
+
 def load_state(path=None):
     path = Path(path or STATE_FILE)
     try:
@@ -210,6 +244,13 @@ def _ensure_enabled(name, run, out, now, dry_run, state, results):
             why = "unreadable answer" if x.returncode == 0 else f"exit {x.returncode}"
         except Exception as e:
             enabled, why = None, f"{type(e).__name__}: {e}"
+        if enabled is None:                                  # task #469: the CSV status column instead
+            try:
+                c = run(["schtasks", "/query", "/tn", name, "/fo", "CSV", "/nh"], timeout=QUERY_TIMEOUT)
+                if c.returncode == 0:
+                    enabled = task_enabled_csv(c.stdout)
+            except Exception:
+                pass
         if enabled is None:
             out(f"Scheduled tasks: {name} present")
             out(f"Scheduled tasks: note: could not tell whether {name} is enabled ({why})")
@@ -219,8 +260,14 @@ def _ensure_enabled(name, run, out, now, dry_run, state, results):
             out(f"Scheduled tasks: {name} present")
             results.append((name, "present"))
             return False
+        keep = (state["tasks"].get(name) or {}).get("keep_disabled")
+        if keep:
+            out(f"Scheduled tasks: {name} disabled on purpose (keep_disabled in ensure_scheduled_tasks_state.json"
+                f"{': ' + str(keep)[:120] if isinstance(keep, str) else ''}) - left off")
+            results.append((name, "kept_disabled"))
+            return False
         if dry_run:
-            out(f"Scheduled tasks: {name} is disabled - would enable it")
+            out(f"Scheduled tasks: {name} disabled - would enable it")
             results.append((name, "would_enable"))
             return False
         entry = state["tasks"].setdefault(name, {})
@@ -237,7 +284,8 @@ def _ensure_enabled(name, run, out, now, dry_run, state, results):
             rc, line = -1, f"{type(e).__name__}: {e}"
         if rc == 0:
             out(f"Scheduled tasks: {name} was disabled - enabled again "
-                f"(it is in ENSURE; to keep it off, remove it from ENSURE first)")
+                f"(it is in ENSURE; to keep it off, set keep_disabled in "
+                f"ensure_scheduled_tasks_state.json or remove it from ENSURE)")
             entry["enabled_at"] = now.isoformat(timespec="seconds")
             entry.pop("enable_failed_at", None)
             entry.pop("enable_error", None)

@@ -138,3 +138,38 @@ def test_health_checks_json_has_both_checks_with_a_why():
     assert details["run"] == "python health_product_details_check.py" and len(details["why"]) > 50
     assert not job.get("pre_merge") and not details.get("pre_merge")
     assert [c["id"] for c in checks][-1] == "stock-levels"
+
+
+def test_stopped_reader_names_a_disabled_task():
+    """Task #469: the 'stopped running' problem says when Task Scheduler shows the task disabled (read-only)."""
+    make_db([entry("M&S", 1, on_ozon=True), entry("H&M", 1, on_ozon=True)])
+    history({"date": "2026-12-22", "at": "2026-12-22T16:00:00", "finished_at": "2026-12-22T16:06:00"})
+    calls = []
+
+    def fake(status):
+        def run(args, timeout=None, cwd=None):
+            calls.append(list(args))
+            assert args[:2] == ["schtasks", "/query"]                # read-only
+            if "/xml" in args:
+                class R: returncode, stdout = 1, b""
+                return R()
+            class C: returncode, stdout = 0, f'"\\{hc.TASK_NAME}","N/A","{status}"'.encode()
+            return C()
+        return run
+    _, problems = hc.check(now="2026-12-23T11:00:00", task_run=fake("Disabled"))
+    assert len(problems) == 1 and problems[0].startswith("the last run ended 18.9 h ago")
+    assert problems[0].endswith(hc.DISABLED_HINT) and "is disabled" in problems[0]
+    _, problems = hc.check(now="2026-12-23T11:00:00", task_run=fake("Ready"))
+    assert len(problems) == 1 and "is disabled" not in problems[0]
+    assert all(c[:2] == ["schtasks", "/query"] for c in calls)
+    assert hc.task_disabled(lambda *a, **k: (_ for _ in ()).throw(OSError("x"))) is False
+
+
+def test_disabled_hint_only_when_too_old():
+    make_db([entry("M&S", 1, on_ozon=True), entry("H&M", 1, on_ozon=True)])
+    history({"date": "2026-12-23", "at": "2026-12-23T10:20:00", "finished_at": "2026-12-23T10:30:00"})
+
+    def boom(*a, **k):
+        raise AssertionError("no schtasks query while the reader is alive")
+    _, problems = hc.check(now="2026-12-23T11:00:00", task_run=boom)
+    assert problems == []

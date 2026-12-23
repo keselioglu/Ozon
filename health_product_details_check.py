@@ -33,9 +33,36 @@ import product_details_reader as pdr
 MAX_RUN_AGE_HOURS = 3
 NIGHT = (5, 450)                       # 00:05-07:30: rule (a) is not applied
 MAX_NO_READ_HOURS = {"M&S": 26, "H&M": 48}
+TASK_NAME = "OzonSales_ProductDetails"
+DISABLED_HINT = (f" - the scheduled task {TASK_NAME} is disabled (the H&M rolling job's ensure_scheduled_tasks.py "
+                 f"switches it on again within 30 min unless keep_disabled is set in "
+                 f"ensure_scheduled_tasks_state.json)")
 
 
-def _alive(history, now, lines, problems):
+TASK_RUN = None                        # a fake schtasks runner; tests/conftest.py sets one (no real schtasks)
+
+
+def task_disabled(run=None):
+    """Read-only: True when Task Scheduler shows OzonSales_ProductDetails disabled, else False (also on any
+    problem, off Windows or without schtasks). Never raises. Task #469."""
+    try:
+        import ensure_scheduled_tasks as est
+        run = run or TASK_RUN
+        if run is None:
+            if sys.platform != "win32":
+                return False
+            run = est._run
+        x = run(["schtasks", "/query", "/tn", TASK_NAME, "/xml"], timeout=est.QUERY_TIMEOUT)
+        enabled = est.task_enabled(x.stdout) if x.returncode == 0 else None
+        if enabled is None:
+            c = run(["schtasks", "/query", "/tn", TASK_NAME, "/fo", "CSV", "/nh"], timeout=est.QUERY_TIMEOUT)
+            enabled = est.task_enabled_csv(c.stdout) if c.returncode == 0 else None
+        return enabled is False
+    except Exception:
+        return False
+
+
+def _alive(history, now, lines, problems, task_run=None):
     newest = None
     for line in history:
         at = pdb.parse_time(line.get("finished_at")) or pdb.parse_time(line.get("at"))
@@ -53,8 +80,9 @@ def _alive(history, now, lines, problems):
     age = (now - newest).total_seconds() / 3600
     lines.append(f"runs: last run {newest.isoformat(timespec='minutes')} ({max(age, 0):.1f} h ago)")
     if age > MAX_RUN_AGE_HOURS:
+        hint = DISABLED_HINT if task_disabled(task_run) else ""
         problems.append(f"the last run ended {age:.1f} h ago ({newest.isoformat(timespec='minutes')}, at most "
-                        f"{MAX_RUN_AGE_HOURS} h): the reader has stopped running")
+                        f"{MAX_RUN_AGE_HOURS} h): the reader has stopped running{hint}")
 
 
 def _hm_blocked(history, state_path, now, lines, problems):
@@ -113,13 +141,13 @@ def _progress(db, now, lines, problems):
         conn.close()
 
 
-def check(history_path=None, db=None, state_path=None, now=None):
-    """(lines, problems). Never raises."""
+def check(history_path=None, db=None, state_path=None, now=None, task_run=None):
+    """(lines, problems). Never raises. `task_run` = a fake schtasks runner (tests)."""
     lines, problems = [], []
     try:
         now = pdb.parse_time(now) or datetime.now()
         history = pdr.read_history(history_path or pdr.HISTORY_FILE)
-        _alive(history, now, lines, problems)
+        _alive(history, now, lines, problems, task_run)
         _hm_blocked(history, state_path or pdr.STATE_FILE, now, lines, problems)
         _progress(db or pdr.DB_PATH or pdb.db_path(), now, lines, problems)
     except Exception as e:

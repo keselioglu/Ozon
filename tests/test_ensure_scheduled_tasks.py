@@ -22,12 +22,13 @@ def task_xml(enabled=True, element=True):
 
 class FakeRun:
     def __init__(self, query_rc=1, install_rc=0, install_out=b"", raise_on=None, run_rc=0, xml=None, xml_rc=0,
-                 change_rc=0):
+                 change_rc=0, csv_out=b"", csv_rc=0):
         self.calls = []
         self.query_rc, self.install_rc, self.install_out, self.raise_on = query_rc, install_rc, install_out, raise_on
         self.run_rc = run_rc
         self.xml = task_xml().encode() if xml is None else xml
         self.xml_rc, self.change_rc = xml_rc, change_rc
+        self.csv_out, self.csv_rc = csv_out, csv_rc
 
     def __call__(self, args, timeout=None, cwd=None):
         self.calls.append(list(args))
@@ -35,12 +36,16 @@ class FakeRun:
             kind = {"/run": "start", "/change": "change"}.get(args[1], "query")
             if kind == "query" and "/xml" in args:
                 kind = "xml"
+            elif kind == "query" and "/fo" in args:
+                kind = "csv"
         else:
             kind = "install"
         if self.raise_on == kind:
             raise TimeoutError("took too long")
         if kind == "xml":
             return Res(self.xml_rc, stdout=self.xml)
+        if kind == "csv":
+            return Res(self.csv_rc, stdout=self.csv_out)
         if kind == "change":
             return Res(self.change_rc, stdout=b"SUCCESS: The parameters of scheduled task have been changed."
                        if self.change_rc == 0 else b"", stderr=b"" if self.change_rc == 0 else b"ERROR: Access is denied.")
@@ -296,7 +301,8 @@ def test_disabled_task_enabled_again(tmp_path):
     assert res == [(NAME, "enabled")]
     assert changes(run) == [["schtasks", "/change", "/tn", NAME, "/enable"]]
     assert lines == [f"Scheduled tasks: {NAME} was disabled - enabled again "
-                     f"(it is in ENSURE; to keep it off, remove it from ENSURE first)"]
+                     f"(it is in ENSURE; to keep it off, set keep_disabled in ensure_scheduled_tasks_state.json "
+                     f"or remove it from ENSURE)"]
     assert est.load_state(tmp_path / "s.json")["tasks"][NAME]["enabled_at"] == NOW.isoformat(timespec="seconds")
     assert installs(run) == []
 
@@ -325,7 +331,7 @@ def test_disabled_dry_run_changes_nothing(tmp_path):
     run = FakeRun(query_rc=0, xml=task_xml(False).encode())
     res, lines = _go(tmp_path, run, dry_run=True)
     assert res == [(NAME, "would_enable")]
-    assert lines == [f"Scheduled tasks: {NAME} is disabled - would enable it"]
+    assert lines == [f"Scheduled tasks: {NAME} disabled - would enable it"]
     assert changes(run) == [] and not (tmp_path / "s.json").exists()
 
 
@@ -348,3 +354,60 @@ def test_weekly_disabled_enabled_then_first_run(tmp_path):
     assert changes(run) == [["schtasks", "/change", "/tn", WEEKLY, "/enable"]] and len(starts(run)) == 1
     state = est.load_state(tmp_path / "s.json")["tasks"][WEEKLY]
     assert "enabled_at" in state and "first_run_at" in state
+
+
+# --- task #469: the CSV status column and keep_disabled -----------------------------------------------------------
+
+def csv_line(status):
+    return f'"\\{NAME}","N/A","{status}"\r\n'.encode("utf-8")
+
+
+def test_task_enabled_csv_parser():
+    assert est.task_enabled_csv(csv_line("Disabled")) is False
+    assert est.task_enabled_csv(csv_line("Devre dışı")) is False
+    assert est.task_enabled_csv(csv_line("DEVRE DIŞI")) is False
+    assert est.task_enabled_csv(csv_line("Ready")) is True
+    assert est.task_enabled_csv(csv_line("Running")) is True
+    assert est.task_enabled_csv(csv_line("Hazır")) is True
+    for junk in (b"", b"garbage", b'"a","b"', csv_line(""), None, 42):
+        assert est.task_enabled_csv(junk) is None
+
+
+def test_csv_disabled_enabled_again_when_xml_unreadable(tmp_path):
+    run = FakeRun(query_rc=0, xml=b"not xml", csv_out=csv_line("Disabled"))
+    res, lines = _go(tmp_path, run)
+    assert res == [(NAME, "enabled")]
+    assert changes(run) == [["schtasks", "/change", "/tn", NAME, "/enable"]]
+    assert lines[0].startswith(f"Scheduled tasks: {NAME} was disabled - enabled again")
+    assert ["schtasks", "/query", "/tn", NAME, "/fo", "CSV", "/nh"] in run.calls
+
+
+def test_csv_ready_or_unreadable_no_change(tmp_path):
+    for out in (csv_line("Ready"), b"garbage"):
+        sub = tmp_path / str(len(list(tmp_path.iterdir())))
+        sub.mkdir()
+        run = FakeRun(query_rc=0, xml=b"not xml", csv_out=out)
+        res, lines = _go(sub, run)
+        assert res == [(NAME, "present")] and changes(run) == []
+        assert lines[0] == f"Scheduled tasks: {NAME} present"
+
+
+def test_keep_disabled_left_off(tmp_path):
+    import json
+    for keep in (True, "owner: H&M Chrome needed by hand"):
+        sub = tmp_path / str(len(list(tmp_path.iterdir())))
+        sub.mkdir()
+        (sub / "s.json").write_text(json.dumps({"version": 1, "tasks": {NAME: {"keep_disabled": keep}}}),
+                                    encoding="utf-8")
+        before = (sub / "s.json").read_text(encoding="utf-8")
+        for dry in (False, True):
+            run = FakeRun(query_rc=0, xml=task_xml(False).encode())
+            res, lines = _go(sub, run, dry_run=dry)
+            assert res == [(NAME, "kept_disabled")] and changes(run) == []
+            assert lines[0].startswith(f"Scheduled tasks: {NAME} disabled on purpose (keep_disabled in "
+                                       f"ensure_scheduled_tasks_state.json")
+            assert lines[0].endswith(") - left off")
+        assert (sub / "s.json").read_text(encoding="utf-8") == before
+    run = FakeRun(query_rc=0, xml=task_xml(True).encode())       # enabled + keep_disabled: nothing to do
+    res, _ = _go(sub, run)
+    assert res == [(NAME, "present")] and changes(run) == []
