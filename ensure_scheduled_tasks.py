@@ -17,19 +17,29 @@ in this folder, once the task is present or just registered and the local time i
 made within FIRST_RUN_RETRY_HOURS (24 h). Line "Scheduled tasks: <name> first run started (<file> missing)" or
 "... first run could not be started (exit N: ...)". Once the file exists nothing happens.
 
+Disabled task (task #468): a present task is also read with `schtasks /query /tn <name> /xml`; when its
+<Settings><Enabled> is false, `schtasks /change /tn <name> /enable` once, line "Scheduled tasks: <name> was disabled
+- enabled again (...)" (`enabled_at` in the state file), or "... could not enable it (exit N: ...)", tried again at
+most once every RETRY_HOURS (`enable_failed_at`). An XML answer that can't be read keeps the plain "present" line
+plus one note. (2026-12-22 OzonSales_ProductDetails was found disabled with no record of why, and this script only
+checked that it existed, so it stayed off.)
+
 Stdlib only. No Ozon, site or network call. Never raises, always exits 0 (the rolling job's exit code comes from
 hm_rolling_stock.py). Off Windows, or when schtasks can't be found, it does nothing.
 
     python ensure_scheduled_tasks.py            # check and register what is missing
     python ensure_scheduled_tasks.py --dry-run  # say what it would do; runs no installer, writes nothing
 
-To delete one of these tasks on purpose, remove its entry from ENSURE first, or it comes back within 30 min.
+To delete or switch off one of these tasks on purpose, remove its entry from ENSURE first: a deleted task is
+registered again and a disabled one enabled again within 30 min.
 """
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -84,6 +94,43 @@ def result_line(res):
         return lines[-1][:300] if lines else "no output"
     except Exception as e:
         return f"output unreadable ({type(e).__name__})"
+
+
+def task_enabled(xml_data):
+    """`schtasks /query /tn X /xml` output -> True (enabled) / False (disabled) / None (unreadable). Never raises.
+
+    Reads <Task><Settings><Enabled>; no Enabled element = enabled (Task Scheduler's default). Triggers carry their own
+    <Enabled>, which is not the task's. The output declares UTF-16 but may come as UTF-16 (BOM) or as plain bytes."""
+    try:
+        if isinstance(xml_data, (bytes, bytearray)):
+            data = bytes(xml_data)
+            if data.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in data[:200]:
+                text = data.decode("utf-16")
+            else:
+                text = _text(data)
+        else:
+            text = xml_data if isinstance(xml_data, str) else ""
+        text = text.lstrip("\ufeff").strip()
+        text = re.sub(r"^<\?xml[^>]*\?>", "", text).strip()
+        if not text:
+            return None
+        root = ET.fromstring(text)
+        if root.tag.rsplit("}", 1)[-1] != "Task":
+            return None
+        settings = next((c for c in root if c.tag.rsplit("}", 1)[-1] == "Settings"), None)
+        if settings is None:
+            return None
+        enabled = next((c for c in settings if c.tag.rsplit("}", 1)[-1] == "Enabled"), None)
+        if enabled is None:
+            return True
+        value = (enabled.text or "").strip().lower()
+        if value == "false":
+            return False
+        if value == "true":
+            return True
+        return None
+    except Exception:
+        return None
 
 
 def load_state(path=None):
@@ -154,6 +201,61 @@ def _first_run(name, run, out, now, dry_run, state, repo, results):
         return False
 
 
+def _ensure_enabled(name, run, out, now, dry_run, state, results):
+    """A present task that is disabled is enabled again (task #468). -> state changed. Never raises."""
+    try:
+        try:
+            x = run(["schtasks", "/query", "/tn", name, "/xml"], timeout=QUERY_TIMEOUT)
+            enabled = task_enabled(x.stdout) if x.returncode == 0 else None
+            why = "unreadable answer" if x.returncode == 0 else f"exit {x.returncode}"
+        except Exception as e:
+            enabled, why = None, f"{type(e).__name__}: {e}"
+        if enabled is None:
+            out(f"Scheduled tasks: {name} present")
+            out(f"Scheduled tasks: note: could not tell whether {name} is enabled ({why})")
+            results.append((name, "present"))
+            return False
+        if enabled:
+            out(f"Scheduled tasks: {name} present")
+            results.append((name, "present"))
+            return False
+        if dry_run:
+            out(f"Scheduled tasks: {name} is disabled - would enable it")
+            results.append((name, "would_enable"))
+            return False
+        entry = state["tasks"].setdefault(name, {})
+        last_fail = _parse(entry.get("enable_failed_at"))
+        if last_fail and timedelta(0) <= now - last_fail < timedelta(hours=RETRY_HOURS):
+            out(f"Scheduled tasks: {name} disabled - last enable failed at {last_fail:%Y-%m-%d %H:%M}, "
+                f"next try after {RETRY_HOURS} h")
+            results.append((name, "enable_waiting"))
+            return False
+        try:
+            r = run(["schtasks", "/change", "/tn", name, "/enable"], timeout=QUERY_TIMEOUT)
+            rc, line = r.returncode, result_line(r)
+        except Exception as e:
+            rc, line = -1, f"{type(e).__name__}: {e}"
+        if rc == 0:
+            out(f"Scheduled tasks: {name} was disabled - enabled again "
+                f"(it is in ENSURE; to keep it off, remove it from ENSURE first)")
+            entry["enabled_at"] = now.isoformat(timespec="seconds")
+            entry.pop("enable_failed_at", None)
+            entry.pop("enable_error", None)
+            results.append((name, "enabled"))
+        else:
+            out(f"Scheduled tasks: {name} was disabled - could not enable it (exit {rc}: {line})")
+            entry["enable_failed_at"] = now.isoformat(timespec="seconds")
+            entry["enable_error"] = f"exit {rc}: {line}"
+            results.append((name, "enable_failed"))
+        return True
+    except Exception as e:
+        try:
+            out(f"Scheduled tasks: {name} enabled state not checked ({type(e).__name__}: {e})")
+        except Exception:
+            pass
+        return False
+
+
 def ensure(*, run=_run, out=print, now=None, dry_run=False, state_path=None, repo=None,
            platform=None, executable=None, entries=None):
     """Check / register every ENSURE task. -> list of (name, outcome). Never raises."""
@@ -176,8 +278,7 @@ def ensure(*, run=_run, out=print, now=None, dry_run=False, state_path=None, rep
                     results.append((name, "query_error"))
                     continue
                 if q.returncode == 0:
-                    out(f"Scheduled tasks: {name} present")
-                    results.append((name, "present"))
+                    changed = _ensure_enabled(name, run, out, now, dry_run, state, results) or changed
                     changed = _first_run(name, run, out, now, dry_run, state, repo, results) or changed
                     continue
                 entry = state["tasks"].get(name) or {}

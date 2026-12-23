@@ -376,7 +376,7 @@
   {
    "id": "job-product-details",
    "name": "Product details reader (every 30 min) ran",
-   "why": "Epic #435, task #438: a slow hidden job reads the product pages of products not on Ozon yet into the product database around the clock, so the nightly new-products job no longer has to read them inside its night window (2026-12-20: 1,202 of 2,000 offers made). If the task stops, no new product gets its details and the job runs out of products ready to add. Fails until the owner has run `python install_product_details_task.py` once.",
+   "why": "Epic #435, task #438: a slow hidden job reads the product pages of products not on Ozon yet into the product database around the clock, so the nightly new-products job no longer has to read them inside its night window (2026-12-20: 1,202 of 2,000 offers made). If the task stops, no new product gets its details and the job runs out of products ready to add. The task is registered, and enabled again when found disabled, automatically by the H&M rolling job's ensure_scheduled_tasks.py (every 30 min; task #468: 2026-12-22 it was found disabled with no record of why).",
    "kind": "scheduled_task",
    "task": "OzonSales_ProductDetails"
   },

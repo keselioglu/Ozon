@@ -12,20 +12,38 @@ class Res:
         self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
 
 
+def task_xml(enabled=True, element=True):
+    settings = f"<Enabled>{'true' if enabled else 'false'}</Enabled>" if element else ""
+    return ('<?xml version="1.0" encoding="UTF-16"?>\r\r\n'
+            '<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+            '<Triggers><TimeTrigger><Enabled>true</Enabled></TimeTrigger></Triggers>'
+            f'<Settings><StartWhenAvailable>true</StartWhenAvailable>{settings}</Settings></Task>')
+
+
 class FakeRun:
-    def __init__(self, query_rc=1, install_rc=0, install_out=b"", raise_on=None, run_rc=0):
+    def __init__(self, query_rc=1, install_rc=0, install_out=b"", raise_on=None, run_rc=0, xml=None, xml_rc=0,
+                 change_rc=0):
         self.calls = []
         self.query_rc, self.install_rc, self.install_out, self.raise_on = query_rc, install_rc, install_out, raise_on
         self.run_rc = run_rc
+        self.xml = task_xml().encode() if xml is None else xml
+        self.xml_rc, self.change_rc = xml_rc, change_rc
 
     def __call__(self, args, timeout=None, cwd=None):
         self.calls.append(list(args))
         if args[0] == "schtasks":
-            kind = "start" if args[1] == "/run" else "query"
+            kind = {"/run": "start", "/change": "change"}.get(args[1], "query")
+            if kind == "query" and "/xml" in args:
+                kind = "xml"
         else:
             kind = "install"
         if self.raise_on == kind:
             raise TimeoutError("took too long")
+        if kind == "xml":
+            return Res(self.xml_rc, stdout=self.xml)
+        if kind == "change":
+            return Res(self.change_rc, stdout=b"SUCCESS: The parameters of scheduled task have been changed."
+                       if self.change_rc == 0 else b"", stderr=b"" if self.change_rc == 0 else b"ERROR: Access is denied.")
         if kind == "query":
             return Res(self.query_rc, stderr=b"ERROR: The system cannot find the file specified.")
         if kind == "start":
@@ -242,3 +260,91 @@ def test_weekly_installer_result_line_matches(tmp_path):
     out2 = []
     assert ipw.main(["--repo", str(tmp_path)], run=lambda a: F(), out=out2.append, executable=str(exe)) == 1
     assert est.result_line(Res(1, stdout="\n".join(out2).encode())).startswith(f"Could not register {WEEKLY}")
+
+
+# --- task #468: a disabled ENSURE task is enabled again ---------------------------------------------------------
+
+def changes(run):
+    return [c for c in run.calls if c[:2] == ["schtasks", "/change"]]
+
+
+def test_task_enabled_parser():
+    assert est.task_enabled(task_xml(True).encode()) is True
+    assert est.task_enabled(task_xml(False).encode()) is False
+    assert est.task_enabled(task_xml(element=False).encode()) is True      # Task Scheduler's default
+    assert est.task_enabled(task_xml(False)) is False                        # str too
+    utf16 = task_xml(False).encode("utf-16")                                 # BOM + UTF-16LE
+    assert utf16.startswith(b"\xff\xfe") and est.task_enabled(utf16) is False
+    assert est.task_enabled(task_xml(True).encode("utf-16-le")) is True      # no BOM
+    assert est.task_enabled(("\ufeff" + task_xml(False)).encode("utf-8")) is False
+    for junk in (b"", b"garbage", b"<Other/>", "<Task><Settings><Enabled>maybe</Enabled></Settings></Task>",
+                 None, 42, b"<Task><Settings>"):
+        assert est.task_enabled(junk) is None
+
+
+def test_enabled_task_no_change(tmp_path):
+    run = FakeRun(query_rc=0)
+    res, lines = _go(tmp_path, run)
+    assert res == [(NAME, "present")] and changes(run) == []
+    assert ["schtasks", "/query", "/tn", NAME, "/xml"] in run.calls
+    assert lines == [f"Scheduled tasks: {NAME} present"]
+
+
+def test_disabled_task_enabled_again(tmp_path):
+    run = FakeRun(query_rc=0, xml=task_xml(False).encode("utf-16"))
+    res, lines = _go(tmp_path, run)
+    assert res == [(NAME, "enabled")]
+    assert changes(run) == [["schtasks", "/change", "/tn", NAME, "/enable"]]
+    assert lines == [f"Scheduled tasks: {NAME} was disabled - enabled again "
+                     f"(it is in ENSURE; to keep it off, remove it from ENSURE first)"]
+    assert est.load_state(tmp_path / "s.json")["tasks"][NAME]["enabled_at"] == NOW.isoformat(timespec="seconds")
+    assert installs(run) == []
+
+
+def test_enable_failure_waits_6_hours(tmp_path):
+    run = FakeRun(query_rc=0, xml=task_xml(False).encode(), change_rc=1)
+    res, lines = _go(tmp_path, run)
+    assert res == [(NAME, "enable_failed")]
+    assert lines == [f"Scheduled tasks: {NAME} was disabled - could not enable it (exit 1: ERROR: Access is denied.)"]
+    run2 = FakeRun(query_rc=0, xml=task_xml(False).encode())
+    res, lines = _go(tmp_path, run2, now=NOW + timedelta(hours=5))
+    assert res == [(NAME, "enable_waiting")] and changes(run2) == []
+    assert "last enable failed at 2026-12-21 10:35, next try after 6 h" in lines[0]
+    run3 = FakeRun(query_rc=0, xml=task_xml(False).encode())
+    res, _ = _go(tmp_path, run3, now=NOW + timedelta(hours=6, minutes=1))
+    assert res == [(NAME, "enabled")] and len(changes(run3)) == 1
+    assert "enable_failed_at" not in est.load_state(tmp_path / "s.json")["tasks"][NAME]
+    run4 = FakeRun(query_rc=0, xml=task_xml(False).encode(), raise_on="change")
+    sub = tmp_path / "raise"
+    sub.mkdir()
+    res, _ = _go(sub, run4)
+    assert res == [(NAME, "enable_failed")]
+
+
+def test_disabled_dry_run_changes_nothing(tmp_path):
+    run = FakeRun(query_rc=0, xml=task_xml(False).encode())
+    res, lines = _go(tmp_path, run, dry_run=True)
+    assert res == [(NAME, "would_enable")]
+    assert lines == [f"Scheduled tasks: {NAME} is disabled - would enable it"]
+    assert changes(run) == [] and not (tmp_path / "s.json").exists()
+
+
+def test_xml_query_problem_keeps_present(tmp_path):
+    for kw in ({"xml_rc": 1}, {"xml": b"not xml"}, {"raise_on": "xml"}):
+        sub = tmp_path / str(len(list(tmp_path.iterdir())))
+        sub.mkdir()
+        run = FakeRun(query_rc=0, **kw)
+        res, lines = _go(sub, run)
+        assert res == [(NAME, "present")] and changes(run) == []
+        assert lines[0] == f"Scheduled tasks: {NAME} present"
+        assert lines[1].startswith(f"Scheduled tasks: note: could not tell whether {NAME} is enabled")
+        assert len(lines) == 2
+
+
+def test_weekly_disabled_enabled_then_first_run(tmp_path):
+    run = FakeRun(query_rc=0, xml=task_xml(False).encode())
+    res, _ = _go(tmp_path, run, entries=WEEKLY_ENTRY)
+    assert res == [(WEEKLY, "enabled"), (WEEKLY, "first_run")]
+    assert changes(run) == [["schtasks", "/change", "/tn", WEEKLY, "/enable"]] and len(starts(run)) == 1
+    state = est.load_state(tmp_path / "s.json")["tasks"][WEEKLY]
+    assert "enabled_at" in state and "first_run_at" in state
