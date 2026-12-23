@@ -42,7 +42,8 @@ def _run(args, capsys):
 def test_fresh_valid_register_passes(tmp_path, capsys):
     rc, out = _run(_files(tmp_path), capsys)
     assert rc == 0 and out[-1] == "Products list OK"
-    assert out[0].startswith("M&S: 10 rows; live list 20 offers in 10 groups (2026-12-14T10:00:00); M&S: 10 products")
+    assert out[0].startswith("M&S: 10 rows; live list 20 offers in 10 T-codes / 10 colour groups (2026-12-14T10:00:00); "
+                             "M&S: 10 products")
     assert out[1].startswith("H&M: 10 rows; live list 20 offers in 10 groups")
     assert not any(x.startswith("PROBLEM") for x in out)
 
@@ -80,9 +81,58 @@ def test_row_count_outside_ten_percent_fails(tmp_path, capsys):
     assert _run(_files(tmp_path, ms_rows=11), capsys)[0] == 0           # exactly +10% passes
     assert _run(_files(tmp_path, ms_rows=9), capsys)[0] == 0            # exactly -10%
     rc, out = _run(_files(tmp_path, ms_rows=12), capsys)
-    assert rc == 1 and "PROBLEM: M&S: 12 rows vs 10 live groups in catalog_live_offer_ids.json (outside +-10%)" in out
+    assert rc == 1 and ("PROBLEM: M&S: 12 rows outside 9-11 (10 live T-codes to 10 live colour groups in "
+                        "catalog_live_offer_ids.json, +-10%)") in out
     rc, out = _run(_files(tmp_path, hm_rows=8), capsys)
     assert rc == 1 and any(x.startswith("PROBLEM: H&M: 8 rows vs 10 live groups") for x in out)
+
+
+def _colour_files(tmp_path, rows, codes=2, colours_per_code=(2, 3)):
+    """M&S live list: `codes` T-codes with the given colours each (2 sizes per colour), `rows` M&S rows."""
+    built = (datetime.now() - timedelta(hours=1)).isoformat(timespec="seconds")
+    ids = []
+    for i in range(codes):
+        for c in range(colours_per_code[i % len(colours_per_code)]):
+            ids += [f"MS-T{20000 + i}-COL{c}-{s}" for s in (36, 38)]
+    products = {f"M&S:https://ms/{k}": _row("M&S", f"T{20000 + k % codes}", [ids[k % len(ids)]])
+                for k in range(rows)}
+    products["H&M:1234567000"] = _row("H&M", "1234567000", ["HM-1234567000-S"], "1234567")
+    ids.append("HM-1234567000-S")
+    reg = tmp_path / "product_register.json"
+    reg.write_text(json.dumps({"version": 1, "built_at": built, "live_sources": {}, "products": products}),
+                   encoding="utf-8")
+    live = tmp_path / "catalog_live_offer_ids.json"
+    live.write_text(json.dumps({"built": "2026-12-23T01:09:51", "offer_ids": ids}), encoding="utf-8")
+    return [f"--register={reg}", f"--live-ids={live}"]
+
+
+def test_ms_one_row_per_colour_page_passes(tmp_path, capsys):
+    # task #467 (2026-12-23): M&S rows are colour pages, so more rows than T-codes is right
+    rc, out = _run(_colour_files(tmp_path, rows=5), capsys)
+    assert rc == 0 and out[-1] == "Products list OK", out
+    assert out[0].startswith("M&S: 5 rows; live list 10 offers in 2 T-codes / 5 colour groups")
+    assert _run(_colour_files(tmp_path, rows=4), capsys)[0] == 0      # some colours share a page
+
+
+def test_ms_too_few_rows_below_tcodes_fails(tmp_path, capsys):
+    rc, out = _run(_colour_files(tmp_path, rows=9, codes=10, colours_per_code=(2,)), capsys)
+    assert rc == 0                                                     # exactly T-codes -10%
+    rc, out = _run(_colour_files(tmp_path, rows=8, codes=10, colours_per_code=(2,)), capsys)
+    assert rc == 1 and ("PROBLEM: M&S: 8 rows outside 9-22 (10 live T-codes to 20 live colour groups in "
+                        "catalog_live_offer_ids.json, +-10%)") in out
+
+
+def test_ms_too_many_rows_above_colour_groups_fails(tmp_path, capsys):
+    assert _run(_colour_files(tmp_path, rows=22, codes=10, colours_per_code=(2,)), capsys)[0] == 0
+    rc, out = _run(_colour_files(tmp_path, rows=40, codes=10, colours_per_code=(2,)), capsys)  # one row per offer
+    assert rc == 1 and any(x.startswith("PROBLEM: M&S: 40 rows outside 9-22") for x in out)
+
+
+def test_hm_still_plus_minus_ten_percent_of_articles(tmp_path, capsys):
+    rc, out = _run(_files(tmp_path, hm_rows=12), capsys)
+    assert rc == 1 and "PROBLEM: H&M: 12 rows vs 10 live groups in catalog_live_offer_ids.json (outside +-10%)" in out
+    assert any(x.startswith("H&M: 12 rows; live list 20 offers in 10 groups (") for x in out)
+    assert _run(_files(tmp_path, hm_rows=11), capsys)[0] == 0
 
 
 def test_helpers_that_raise_or_return_nothing_fail(tmp_path, capsys, monkeypatch):

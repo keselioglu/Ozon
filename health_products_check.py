@@ -10,8 +10,12 @@ Read-only, stdlib only (product_register.py is stdlib too): no Ozon, M&S or H&M 
 Fails when:
   - product_register.json is missing or corrupt, or its built_at is older than 26 h (or missing);
   - a brand with live offers in catalog_live_offer_ids.json has 0 rows;
-  - a brand's row count is outside +-10% of its live groups computed from that file (M&S: the T-code or
-    offer_id stem of each live offer, H&M: each live offer's 10-digit article);
+  - a brand's row count is off its live products computed from that file. H&M: outside +-10% of the live
+    10-digit articles (one colour each). M&S: the list keeps one row per M&S product page, and since the
+    2026-12-22 colour check the 01:00 job reads one page per colour (a colour without a page of its own
+    shares its code's first page), so the rows must lie between the live T-codes -10% (every T-code needs a
+    row) and the live colour groups (offer_id without its size token = T-code + colour) +10% (never more
+    than one row per colour). 2026-12-23: 5,305 rows, 4,216 T-codes, 5,699 colour groups (task #467);
   - products_summary or products_rows (the tab's helpers) raise or return nothing for a brand with rows.
 A missing or unreadable catalog_live_offer_ids.json is a note (counts not compared); a brand without rows
 is a problem anyway (the tab would be empty).
@@ -40,8 +44,8 @@ if sys.platform == "win32":
 
 
 def read_live(path):
-    """catalog_live_offer_ids.json -> {"built": str|None, "groups": {brand: set}, "offers": {brand: int}}, or
-    None when it is missing, unreadable or has no offer_ids list."""
+    """catalog_live_offer_ids.json -> {"built": str|None, "groups": {brand: set}, "colour_groups": {brand:
+    set}, "offers": {brand: int}}, or None when it is missing, unreadable or has no offer_ids list."""
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -50,6 +54,7 @@ def read_live(path):
     if not isinstance(data, dict) or not isinstance(data.get("offer_ids"), list):
         return None
     groups = {b: set() for b in pr.BRANDS}
+    colour_groups = {b: set() for b in pr.BRANDS}
     offers = {b: 0 for b in pr.BRANDS}
     for oid in data["offer_ids"]:
         brand = pr.brand_of(oid)
@@ -60,8 +65,9 @@ def read_live(path):
             groups[brand].add(pr.hm_article(oid) or pr.offer_stem(oid))
         else:
             groups[brand].add(pr.ms_code([oid]))
+            colour_groups[brand].add(pr.offer_stem(oid))
     return {"built": data.get("built") if isinstance(data.get("built"), str) else None,
-            "groups": groups, "offers": offers}
+            "groups": groups, "colour_groups": colour_groups, "offers": offers}
 
 
 def check(reg, status, live, now=None):
@@ -89,10 +95,23 @@ def check(reg, status, live, now=None):
             text = f"{brand}: {n:,} rows"
             if live is not None:
                 groups, offers = len(live["groups"][brand]), live["offers"][brand]
-                text += f"; live list {offers:,} offers in {groups:,} groups ({live.get('built') or '?'})"
+                colours = len((live.get("colour_groups") or {}).get(brand) or ())
+                per_colour = brand == "M&S" and colours >= groups
+                built = live.get('built') or '?'
+                if per_colour:
+                    text += (f"; live list {offers:,} offers in {groups:,} T-codes / {colours:,} colour groups "
+                             f"({built})")
+                else:
+                    text += f"; live list {offers:,} offers in {groups:,} groups ({built})"
                 if offers and not n:
                     problems.append(f"{brand}: {offers:,} live offer(s) in {pr.LIVE_IDS_FILE} but no row "
                                     f"in {pr.REGISTER_FILE}")
+                elif per_colour and groups:
+                    lo, hi = groups * (1 - TOLERANCE), colours * (1 + TOLERANCE)
+                    if not (lo <= n <= hi):
+                        problems.append(f"{brand}: {n:,} rows outside {lo:,.0f}-{hi:,.0f} ({groups:,} live "
+                                        f"T-codes to {colours:,} live colour groups in {pr.LIVE_IDS_FILE}, "
+                                        f"+-{TOLERANCE:.0%})")
                 elif groups and not (groups * (1 - TOLERANCE) <= n <= groups * (1 + TOLERANCE)):
                     problems.append(f"{brand}: {n:,} rows vs {groups:,} live groups in {pr.LIVE_IDS_FILE} "
                                     f"(outside +-{TOLERANCE:.0%})")

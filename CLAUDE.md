@@ -1978,9 +1978,11 @@ What the Ozon checks cover:
 - `products-list` (task #400, not pre_merge: it reads live data): `health_products_check.py` (stdlib,
   read-only, no Ozon, M&S or H&M call, no writes; `--register PATH`, `--live-ids PATH`). Fails when
   `product_register.json` is missing or corrupt or its `built_at` is older than 26 h (or unreadable); when
-  a brand with live offers in `catalog_live_offer_ids.json` has 0 rows; when a brand's row count is outside
-  ±10% of its live groups computed from that file (M&S: each live offer's T-code or offer_id stem, H&M: each
-  live offer's 10-digit article; 2026-12-14: M&S 2,419 rows / 2,335 groups, H&M 1,792 / 1,792); or when the
+  a brand with live offers in `catalog_live_offer_ids.json` has 0 rows; when a brand's row count is off its
+  live products computed from that file (H&M: outside ±10% of the live 10-digit articles; M&S (task #467): the
+  rows are product pages, one per colour since the 2026-12-22 colour check, so they must lie between the live
+  T-codes -10% and the live colour groups (offer_id without its size token) +10%; 2026-12-23: 5,305 rows,
+  4,216 T-codes, 5,699 colour groups; the M&S line prints both counts); or when the
   tab's helpers `products_summary` / `products_rows` raise or return nothing for a brand with rows. A
   missing live-ids file is a note (not compared); a brand without rows is a problem anyway. Prints one line
   per brand, notes, `PROBLEM:` lines, then `Products list OK` or `Products list: N problem(s)`; exit 1 on a
