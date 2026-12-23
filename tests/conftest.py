@@ -248,6 +248,15 @@ def _no_real_unverifiable_files(monkeypatch, tmp_path):
     # Task #400: main() writes ms_stock_last_run.json and rebuilds the products list in that file's folder;
     # both must land in tmp_path, never in the live folder (Dev Manager runs these tests there).
     monkeypatch.setattr(refresh_live_stock, "MS_LAST_RUN_FILE", str(tmp_path / "ms_stock_last_run.json"))
+    # Task #466: the page prices the stock job saves for the 05:00 price refresh (and the refresh reads).
+    monkeypatch.setattr(refresh_live_stock, "PAGE_PRICES_FILE", str(tmp_path / "ms_page_prices_today.json"))
+    monkeypatch.setattr(refresh_live_stock, "PAGE_PRICES", {})
+    try:
+        import refresh_prices as rp
+    except Exception:
+        rp = None
+    if rp is not None and hasattr(rp, "PAGE_PRICES_FILE"):
+        monkeypatch.setattr(rp, "PAGE_PRICES_FILE", str(tmp_path / "ms_page_prices_today.json"))
 
 
 @pytest.fixture(autouse=True)

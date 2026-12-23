@@ -144,6 +144,76 @@ UNVERIFIABLE_SUMMARY_FILE = "unverifiable_offer_ids.txt"    # rewritten every ru
 MS_LAST_RUN_FILE = "ms_stock_last_run.json"
 MS_LAST_RUN_VERSION = 1
 
+# Task #466: every page this job reads with product data -> its identity and price, saved to PAGE_PRICES_FILE
+# (gitignored) so the 05:00 price refresh (refresh_prices.py) reuses today's reads instead of fetching every M&S
+# page again (12-23: 5,164 pages, 05:00-08:46, the price job past its 4 h task limit). Written by main() every
+# PAGE_PRICES_SAVE_EVERY pages and at the end (never by --compare); a write failure is one WARNING line.
+PAGE_PRICES_FILE = "ms_page_prices_today.json"
+PAGE_PRICES_VERSION = 1
+PAGE_PRICES_SAVE_EVERY = 200
+PAGE_PRICES = {}   # url -> {read_at, article_code, parent_sku, code_source, price, currency}
+
+
+def _json_value(value):
+    """A price / code value as JSON keeps it: str, int or finite float as is; anything else None."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, float):
+        return value if value == value and value not in (float("inf"), float("-inf")) else None
+    if isinstance(value, (int, str)):
+        return value
+    return None
+
+
+def remember_page_price(url, variant_rows, now=None):
+    """Records one page read (the FINAL rows, after any re-read) in PAGE_PRICES, from the first row like
+    refresh_prices._page_fields. Never raises."""
+    try:
+        if not url or not variant_rows:
+            return
+        first = variant_rows[0] or {}
+        now = now if isinstance(now, datetime) else datetime.now()
+        PAGE_PRICES[str(url)] = {
+            "read_at": now.isoformat(timespec="seconds"),
+            "article_code": _json_value(first.get("ms_article_code")),
+            "parent_sku": _json_value(first.get("parent_sku")),
+            "code_source": _json_value(first.get("ms_article_code_source")),
+            "price": _json_value(first.get("price")),
+            "currency": _json_value(first.get("currency")),
+        }
+    except Exception:
+        pass
+
+
+def save_page_prices(started_at=None, path=None, now=None):
+    """Writes PAGE_PRICES to PAGE_PRICES_FILE atomically (.tmp, then os.replace). An existing file of the same
+    local date keeps its other pages (a re-run the same day adds to it); another date's file is replaced.
+    Returns True when written; a failure is one 'WARNING: could not write ...' line, never raises."""
+    target = path or PAGE_PRICES_FILE
+    try:
+        now = now if isinstance(now, datetime) else datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        pages = {}
+        try:
+            with open(target, encoding="utf-8") as f:
+                old = json.load(f)
+            if isinstance(old, dict) and old.get("date") == today and isinstance(old.get("pages"), dict):
+                pages.update(old["pages"])
+                started_at = started_at or old.get("started_at")
+        except (OSError, ValueError):
+            pass
+        pages.update(PAGE_PRICES)
+        payload = {"version": PAGE_PRICES_VERSION, "date": today, "started_at": started_at,
+                   "updated_at": now.isoformat(timespec="seconds"), "pages": pages}
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, target)
+        return True
+    except Exception as e:
+        print(f"WARNING: could not write {os.path.basename(str(target))}: {type(e).__name__}: {e}")
+        return False
+
 
 def _example_size(size_for, oid):
     """Cleaned size text for an example: stripped, at most STOCK_EXAMPLE_SIZE_MAX chars, else None."""
@@ -629,6 +699,8 @@ def build_stock_updates_for_url(url, offer_ids_for_url, move_to=None):
         elif not refetch_note:
             refetch_note = " (second read had no product data)"
 
+    remember_page_price(url, variant_rows)   # task #466: for the 05:00 price refresh
+
     unverifiable_warning = None
     if unverifiable:
         try:
@@ -917,6 +989,7 @@ def main(compare=False):
     COLOUR_ZEROED.clear()
     COLOUR_MOVED.clear()
     UNVERIFIABLE_PAGES.clear()
+    PAGE_PRICES.clear()
     UNVERIFIABLE_REFETCHES = 0
     print("Fetching live MS-* offer_ids from Ozon (for products.csv-derived matching)...")
     live_ms_offer_ids = fetch_live_ms_identifiers()
@@ -991,7 +1064,6 @@ def main(compare=False):
             pages_failed += 1
         if warning:
             print(f"  ! {warning}")
-            import json
             if compare:
                 pass
             elif unmatched or wrong_url:
@@ -1010,7 +1082,12 @@ def main(compare=False):
         all_updates.extend(updates)
         all_unmatched.extend(unmatched)
         all_wrong_url.extend(wrong_url)
+        if not compare and i % PAGE_PRICES_SAVE_EVERY == 0:
+            save_page_prices(started_at=live_read_at)   # task #466: a run still going at 05:00 has saved most
         time.sleep(1.2)  # be polite to M&S, same pacing as crawler.py
+
+    if not compare:
+        save_page_prices(started_at=live_read_at)   # task #466: today's page prices for refresh_prices.py
 
     print(f"\n{len(all_updates)} stock update(s) ready to push ({fetch_failures} page(s) failed to fetch entirely).\n")
     print(colour_line())

@@ -53,7 +53,7 @@ back-to-back).
 import json
 import sys
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -63,6 +63,7 @@ from crawler import extract_product
 from category_priority import fetch_live_ms_identifiers
 from refresh_live_stock import (
     MAX_UNVERIFIABLE_REFETCHES,
+    PAGE_PRICES_FILE,
     UNVERIFIABLE_REFETCH_WAIT_S,
     fetch_live_offer_ids_matching,
     load_legacy_url_map,
@@ -74,21 +75,30 @@ from refresh_live_stock import (
 PRICE_HISTORY_FILE = "price_history.jsonl"
 PRICE_CHANGES_FILE = "price_changes_today.json"
 PRICE_REFRESH_HISTORY_FILE = "price_refresh_history.jsonl"  # one run-summary line per run
+# Task #466: pages the 01:00 M&S stock job read today (refresh_live_stock.save_page_prices) are reused, so this
+# job only fetches the pages it did not read, failed on or read without a price. Same local date, <= 12 h old.
+PAGE_PRICES_MAX_AGE_HOURS = 12
 # Unverifiable-page re-fetches done in this run (task #345; reset by main(), capped at
 # MAX_UNVERIFIABLE_REFETCHES). This job's own counter, apart from refresh_live_stock's.
 UNVERIFIABLE_REFETCHES = 0
 
 
 def append_refresh_record(today, urls_checked, urls_failed, prices_checked, prices_changed,
-                          urls_unverifiable=0):
+                          urls_unverifiable=0, urls_reused=None, urls_fetched=None):
     """Appends one run summary to PRICE_REFRESH_HISTORY_FILE (read by the
     Ozon Sales app's Daily tasks tab). `urls_unverifiable` (task #345) is
     written on every record: pages where an offer could not be checked
-    because the page had no article code / SKU."""
+    because the page had no article code / SKU. `urls_reused` / `urls_fetched`
+    (task #466, additive): pages priced from the M&S stock job's read today /
+    fetched here (urls_checked = both); written when main() passes them."""
     rec = {"date": today, "finished_at": datetime.now().isoformat(timespec="seconds"),
            "urls_checked": urls_checked, "urls_failed": urls_failed,
            "urls_unverifiable": urls_unverifiable,
            "prices_checked": prices_checked, "prices_changed": prices_changed}
+    if urls_reused is not None or urls_fetched is not None:
+        reused = int(urls_reused or 0)
+        rec["urls_reused"] = reused
+        rec["urls_fetched"] = int(urls_fetched) if urls_fetched is not None else urls_checked - reused
     with open(PRICE_REFRESH_HISTORY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
 
@@ -130,6 +140,54 @@ def _page_fields(variant_rows):
     first = variant_rows[0] or {}
     return (first.get("ms_article_code"), first.get("parent_sku"),
             first.get("price"), first.get("currency"))
+
+
+def load_todays_page_prices(path=None, now=None, max_age_hours=PAGE_PRICES_MAX_AGE_HOURS):
+    """Task #466: {url: entry} of the reusable pages in the M&S stock job's PAGE_PRICES_FILE: the file's date
+    and the entry's read_at are today (local), read_at is at most max_age_hours old and not in the future, and
+    the entry has a price. Another day's, a missing, corrupt or malformed file / entry is ignored. Pure apart
+    from reading the file; never raises."""
+    try:
+        now = now if isinstance(now, datetime) else datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        with open(path or PAGE_PRICES_FILE, encoding="utf-8") as f:
+            doc = json.load(f)
+        if not isinstance(doc, dict) or doc.get("date") != today or not isinstance(doc.get("pages"), dict):
+            return {}
+        out = {}
+        for url, entry in doc["pages"].items():
+            try:
+                if not isinstance(url, str) or not isinstance(entry, dict):
+                    continue
+                price = entry.get("price")
+                if price is None or isinstance(price, bool) or not isinstance(price, (int, float, str)):
+                    continue
+                float(price)   # a price this job can compare (the history check does float(price))
+                read_at = datetime.fromisoformat(str(entry.get("read_at")))
+                if read_at.tzinfo is not None:
+                    read_at = read_at.astimezone().replace(tzinfo=None)
+                if read_at.strftime("%Y-%m-%d") != today:
+                    continue
+                if read_at > now + timedelta(minutes=5) or now - read_at > timedelta(hours=max_age_hours):
+                    continue
+                out[url] = {"read_at": read_at, "article_code": entry.get("article_code"),
+                            "parent_sku": entry.get("parent_sku"), "price": price,
+                            "currency": entry.get("currency")}
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return {}
+
+
+def prices_from_reused_page(entry, offer_ids_for_url):
+    """Task #466: (prices, unverifiable) for a page the stock job read today, by the same rules as
+    fetch_prices_for_url: verified offers get the page's price, wrong-URL offers nothing, offers the page
+    could not verify (no article code / SKU) are returned as unverifiable (the caller fetches the page live)."""
+    verified, unverifiable, _wrong_url = _classify_offers(
+        list(offer_ids_for_url), entry.get("article_code"), entry.get("parent_sku"))
+    price, currency = entry.get("price"), entry.get("currency")
+    return {offer_id: (price, currency) for offer_id in verified}, unverifiable
 
 
 def _blank(value):
@@ -224,7 +282,7 @@ def main():
     print(f"{len(known_offer_ids)} of them have a resolvable M&S URL — price will be checked today.\n")
 
     if not known_offer_ids:
-        append_refresh_record(today, 0, 0, 0, 0)
+        append_refresh_record(today, 0, 0, 0, 0, urls_reused=0, urls_fetched=0)
         return print("Nothing to check.")
 
     offer_ids_by_url = {}
@@ -234,6 +292,15 @@ def main():
 
     print(f"{len(offer_ids_by_url)} distinct product page(s) to re-fetch for price.\n")
 
+    reusable = {u: e for u, e in load_todays_page_prices().items() if u in offer_ids_by_url}
+    if reusable:
+        times = sorted(e["read_at"] for e in reusable.values())
+        print(f"{len(reusable)} page(s) already read today by the M&S stock job ({PAGE_PRICES_FILE}, read "
+              f"{times[0]:%H:%M}-{times[-1]:%H:%M}) - fetching the other {len(offer_ids_by_url) - len(reusable)}.\n")
+    else:
+        print(f"No page read today by the M&S stock job ({PAGE_PRICES_FILE}) - fetching all "
+              f"{len(offer_ids_by_url)}.\n")
+
     last_known = load_last_known_prices()
     changes = []
     history_lines = []
@@ -241,9 +308,28 @@ def main():
     urls_unverifiable = 0        # pages with an offer that had no article code / SKU to check
     offers_unverifiable = 0
 
+    urls_reused = 0
+    urls_fetched = 0
     for i, (url, offer_ids) in enumerate(offer_ids_by_url.items(), 1):
-        print(f"[{i}/{len(offer_ids_by_url)}] {url} ({len(offer_ids)} offer_id(s))")
-        prices, unverifiable = fetch_prices_for_url(url, offer_ids)
+        entry = reusable.get(url)
+        fetched = True
+        if entry is not None:
+            print(f"[{i}/{len(offer_ids_by_url)}] {url} ({len(offer_ids)} offer_id(s)) "
+                  f"(stock job read {entry['read_at']:%H:%M})")
+            prices, unverifiable = prices_from_reused_page(entry, offer_ids)
+            if unverifiable:
+                # The stock job's read had no article code / SKU for them: read the page live (#345 rules).
+                print(f"  ! {len(unverifiable)} offer_id(s) not verifiable from the stock job's read - fetching the page")
+                prices, unverifiable = fetch_prices_for_url(url, offer_ids)
+            else:
+                fetched = False
+        else:
+            print(f"[{i}/{len(offer_ids_by_url)}] {url} ({len(offer_ids)} offer_id(s))")
+            prices, unverifiable = fetch_prices_for_url(url, offer_ids)
+        if fetched:
+            urls_fetched += 1
+        else:
+            urls_reused += 1
         if unverifiable:
             urls_unverifiable += 1
             offers_unverifiable += len(unverifiable)
@@ -262,7 +348,8 @@ def main():
                     "old_price": prev_price, "new_price": price, "currency": currency,
                     "old_date": prev_date,
                 })
-        time.sleep(1.2)  # be polite to M&S, same pacing as refresh_live_stock.py
+        if fetched:
+            time.sleep(1.2)  # be polite to M&S, same pacing as refresh_live_stock.py
 
     with open(PRICE_HISTORY_FILE, "a", encoding="utf-8") as f:
         for line in history_lines:
@@ -272,9 +359,11 @@ def main():
         json.dump({"date": today, "changes": changes}, f, ensure_ascii=False, indent=2)
 
     append_refresh_record(today, len(offer_ids_by_url), fetch_failures, len(history_lines), len(changes),
-                          urls_unverifiable=urls_unverifiable)
+                          urls_unverifiable=urls_unverifiable, urls_reused=urls_reused,
+                          urls_fetched=urls_fetched)
 
-    print(f"\n{len(history_lines)} price(s) recorded to {PRICE_HISTORY_FILE}.")
+    print(f"\n{urls_reused} page(s) priced from the M&S stock job's read today, {urls_fetched} fetched.")
+    print(f"{len(history_lines)} price(s) recorded to {PRICE_HISTORY_FILE}.")
     print(f"{len(changes)} price change(s) vs. last known value — see {PRICE_CHANGES_FILE}.")
     if urls_unverifiable:
         print(f"{offers_unverifiable} offer_id(s) on {urls_unverifiable} page(s) were not price-checked: "
