@@ -14,12 +14,18 @@ from types import SimpleNamespace
 
 import pytest
 
-import anthropic
 import health_new_products_fill_check as fill
 import hm_catalog
 import ozon_translations
 import run_new_products as rnp
 import upload_to_ozon
+
+
+def _fake_anthropic(factory):
+    """A stand-in anthropic module (no SDK import: its compiled parts may be blocked on this PC)."""
+    mod = types.ModuleType("anthropic")
+    mod.Anthropic = factory
+    return mod
 
 
 def _hm(article, sizes=2):
@@ -46,7 +52,7 @@ def builds(monkeypatch):
     monkeypatch.setattr(upload_to_ozon, "package_dimensions", lambda title: {})
     monkeypatch.setattr(upload_to_ozon, "fetch_live_article_codes_by_prefix", lambda: {})
     monkeypatch.setattr(upload_to_ozon, "fetch_live_offer_ids_by_article", lambda: {})
-    monkeypatch.setattr(anthropic, "Anthropic", lambda *a, **k: SimpleNamespace(fake=True))
+    monkeypatch.setitem(sys.modules, "anthropic", _fake_anthropic(lambda *a, **k: SimpleNamespace(fake=True)))
     monkeypatch.setattr(rnp, "translate", lambda brand, article, *a, **k: ({"name": article}, None))
     monkeypatch.setattr(rnp, "log", lambda msg="": box["log"].append(msg))
     return box
@@ -118,6 +124,7 @@ def test_a_failing_final_check_keeps_every_product(monkeypatch):
 
 def test_run_makes_one_existence_call_before_the_upload(builds, monkeypatch):
     """The whole run: pick_and_build makes no call, run() makes the one batched call before the upload."""
+    monkeypatch.setattr(rnp, "drop_existing_before_upload", rnp._real_drop_existing_before_upload)
     monkeypatch.setattr(rnp, "db_path_state", lambda: (False, "test", None))
     monkeypatch.setattr(rnp, "targets_for_today", lambda *a, **k: (
         {"total": 4, "plan_total": 4, "created_before": 0, "quota_left": 100, "per_category": {},
@@ -143,7 +150,8 @@ def test_run_makes_one_existence_call_before_the_upload(builds, monkeypatch):
 
 def test_the_anthropic_client_has_a_timeout_and_one_retry(monkeypatch):
     made = []
-    monkeypatch.setattr(anthropic, "Anthropic", lambda *a, **k: made.append(k) or SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "anthropic",
+                        _fake_anthropic(lambda *a, **k: made.append(k) or SimpleNamespace()))
     rnp.anthropic_client({})
     assert made == [{"timeout": 120, "max_retries": 1}]
     assert rnp.TRANSLATE_TIMEOUT_S == 120

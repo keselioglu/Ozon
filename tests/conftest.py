@@ -213,6 +213,14 @@ def _no_moderation_wait(monkeypatch, tmp_path):
     if not hasattr(run_new_products, "_real_account_offer_ids_for_build"):
         run_new_products._real_account_offer_ids_for_build = run_new_products.account_offer_ids_for_build
     monkeypatch.setattr(run_new_products, "account_offer_ids_for_build", lambda: set())
+    # ... and run() makes one batched /v3/product/list check before the upload: never a real Ozon call in tests
+    # (each one retried for ~20 s without credentials); a test that passes its own find= still gets it
+    if not hasattr(run_new_products, "_real_drop_existing_before_upload"):
+        run_new_products._real_drop_existing_before_upload = run_new_products.drop_existing_before_upload
+    _real_drop = run_new_products._real_drop_existing_before_upload
+    monkeypatch.setattr(run_new_products, "drop_existing_before_upload",
+                        lambda chosen, spares, report, find=None: _real_drop(
+                            chosen, spares, report, find=find or (lambda ids: set())))
     # 2026-12-14: step 0 reads the M&S and H&M all-products pages; never in tests (its own tests use the
     # saved original)
     if not hasattr(run_new_products, "_real_scan_listings"):
