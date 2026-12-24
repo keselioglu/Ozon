@@ -10,6 +10,7 @@ sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dotenv import load_dotenv
 load_dotenv(os.path.join(REPO, ".env"))
+import jiter_fallback  # noqa: F401  (Windows Smart App Control may block the jiter DLL, task #470)
 import anthropic
 import ai_usage, content_text
 import haiku_ctx as hc

@@ -247,6 +247,10 @@ class AnthropicCopyClient:
         self.cache_tag = f"{model}|effort={effort}|thinking={thinking}"
         self.last_stop = None
         if client is None:
+            try:
+                import jiter_fallback  # noqa: F401  (Windows Smart App Control may block the jiter DLL, task #470)
+            except ImportError:
+                pass
             import anthropic
             from dotenv import load_dotenv
             load_dotenv()

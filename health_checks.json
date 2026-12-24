@@ -186,6 +186,13 @@
    "timeout_s": 60
   },
   {
+   "id": "claude-client-import",
+   "name": "Claude client imports (jiter fallback)",
+   "why": "The new products translations (00:10), the content job's descriptions (07:30), Oysho texts and the lookalike photo check all need the Claude client; on 2026-12-24 Windows Smart App Control blocked the jiter DLL, every import of anthropic failed and 20 description rewrites failed (task #470). Fails when anthropic can't be imported even with jiter_fallback.py's stand-in.",
+   "run": "python jiter_fallback.py --check",
+   "timeout_s": 120
+  },
+  {
    "id": "job-fix-errors",
    "name": "Product error fixer (06:30) ran",
    "why": "Offers blocked by Ozon card errors get fixed or archived daily; error offers created more than 3 months ago are archived.",

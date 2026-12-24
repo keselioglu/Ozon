@@ -412,6 +412,7 @@ def past_build_mark():
 
 def build_new(ordered, cap, dry_run, skips):
     """Builds candidates in plan order until `cap` offers are built. -> (items, built products per label)."""
+    import jiter_fallback  # noqa: F401  (Windows Smart App Control may block the jiter DLL, task #470)
     import anthropic
     if not ordered or cap <= 0:
         return [], Counter()

@@ -573,6 +573,7 @@ def build_user_prompt(candidates, record, translation, source, want_rich_text):
 def ask_model(client, candidates, record, translation, source, want_rich_text):
     """Raw answer dict, or None on any failure (caller skips)."""
     try:
+        import jiter_fallback  # noqa: F401  (Windows Smart App Control may block the jiter DLL, task #470)
         import anthropic
         api_error = anthropic.APIError
     except ImportError:  # pragma: no cover
@@ -691,6 +692,7 @@ def suggest_content(article, color, record, improve_attribute_ids, want_rich_tex
             print(f"  content_attributes: {article}: no translation or M&S source on file -- skipping")
         else:
             if client is None:
+                import jiter_fallback  # noqa: F401  (Windows Smart App Control may block the jiter DLL, task #470)
                 import anthropic
                 client = anthropic.Anthropic()
             fresh = ask_model(client, missing, record, translation, source, need_rich)

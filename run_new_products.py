@@ -1804,6 +1804,7 @@ def anthropic_client(client_box):
     """client_box["c"], made on first use (one client per run, shared by the translation threads)."""
     with _CLIENT_LOCK:
         if "c" not in client_box:
+            import jiter_fallback  # noqa: F401  (Windows Smart App Control may block the jiter DLL, task #470)
             import anthropic
             client_box["c"] = anthropic.Anthropic()
         return client_box["c"]
@@ -2694,7 +2695,7 @@ def rejected_after_import(offer_ids):
 # the whole run uses ONE version of the code. 2026-11-30: a merge into the live folder mid-run
 # swapped refresh_hm_stock.py under the running job; it then failed to import against the
 # already-loaded old margin_pricing.py.
-PRELOAD = ("margin_pricing", "ozon_client", "upload_to_ozon", "catalog_status", "warehouse_routing",
+PRELOAD = ("jiter_fallback", "margin_pricing", "ozon_client", "upload_to_ozon", "catalog_status", "warehouse_routing",
            "ozon_translations", "refresh_hm_stock", "hm_site", "hm_chrome_lock", "auto_translate",
            "content_text", "content_facts", "variant_aspects", "ms_listing", "product_rules", "hm_catalog",
            "hm_inventory", "site_categories", "site_products", "ru_size_rules", "size_guides",

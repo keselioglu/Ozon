@@ -390,6 +390,7 @@ def judge(images_a, images_b, *, client=None, model=None, fetch=None):
     With the real client the photos are downloaded here (http_fetch) and sent as base64."""
     model = model or os.environ.get("LOOKALIKE_MODEL") or DEFAULT_MODEL
     if client is None:
+        import jiter_fallback  # noqa: F401  (Windows Smart App Control may block the jiter DLL, task #470)
         import anthropic
         client = anthropic.Anthropic()
         fetch = fetch or http_fetch

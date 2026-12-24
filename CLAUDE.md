@@ -1803,6 +1803,22 @@ log of daily/weekly spent in the ozon sales ui".
   Lookalike | Other | Total (`_render_table`), note "spend logged since <first day>". The log starts 2026-12-16
   (no history before). The Overview tab also shows it (task #427: "Last day" and "7-day average" only, `overview_ai_spend_card`). Check `ai-spend`. Tests `tests/test_ai_usage.py`.
 
+- **jiter blocked by Windows** (task #470): since 2026-12-24 08:47 Windows Smart App Control (enforcing on this PC)
+  blocks the unsigned `site-packages\jiter\jiter.cp314-win_amd64.pyd` ("DLL load failed while importing jiter: An
+  Application Control policy has blocked this file"). The anthropic SDK imports jiter at import time, so every
+  `import anthropic` failed: 8 test files did not collect and the 07:30 content job's 20 descriptions failed. jiter
+  is only used to parse partial JSON while streaming, which this repo never does. `jiter_fallback.py` (stdlib only,
+  never raises at import) tries the real jiter and, when it can't load, registers a pure-Python stand-in `jiter`
+  (`from_json` via json.loads with a best-effort close of incomplete JSON for `partial_mode`, `cache_clear`,
+  `cache_usage`, `LosslessFloat`) in sys.modules. **Every `import anthropic` is preceded by `import jiter_fallback`**
+  (auto_translate, content_attributes, content_text, fix_hashtags, lookalike_merge, oysho_daily, run_new_products
+  (also in PRELOAD), seo_pipeline/copygen, tests/conftest.py); a new file that imports anthropic must do the same.
+  With a working jiter nothing changes. The owner can keep Smart App Control on. Other native packages
+  (pydantic_core, greenlet, numpy) still load; if Windows blocks one of those, a shim can't help: the owner must
+  allow it or turn Smart App Control off. `python jiter_fallback.py --check` prints `jiter: real` / `jiter: fallback
+  (<reason>)` and `anthropic <version> imports OK` (exit 1 when anthropic still fails). Check `claude-client-import`.
+  Tests: `tests/test_jiter_fallback.py`.
+
 ## Health checks
 
 `health_checks.json` (in this folder) lists what must keep working. Dev Manager runs every check daily at
@@ -1857,6 +1873,8 @@ What the Ozon checks cover:
   days, or a run from before task #398), no min/max or no file are notes. Prints one line per part, the notes,
   the PROBLEM lines, then `Content descriptions OK` or `Content descriptions: N problem(s)`; exit 1 on a
   problem.
+- `claude-client-import` (task #470, not pre_merge): `python jiter_fallback.py --check`, fails when the Claude client
+  (anthropic) can't be imported even with the jiter stand-in (see "jiter blocked by Windows").
 - `log-fix-errors` needs the fixer's `Done. N with Ozon errors` line and fails on a traceback.
 - `ms-identity` (task #346, not pre_merge: it checks live data): `health_ms_identity_check.py` reads the
   last valid line of `stock_update_history.jsonl` and `price_refresh_history.jsonl` (no Ozon or M&S call,

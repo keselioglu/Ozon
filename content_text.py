@@ -184,6 +184,7 @@ def build_annotation(name, translation, source_facts, client=None, colour=None):
     page's specs; colour: the item's colour as we know it (source / Ozon values)."""
     if not translation and not (_is_structured(source_facts) and has_source_facts(source_facts)):
         return None, "no translation and no source facts"
+    import jiter_fallback  # noqa: F401  (Windows Smart App Control may block the jiter DLL, task #470)
     import anthropic
     client = client or anthropic.Anthropic()
     facts = annotation_material(name, translation, source_facts, colour)
@@ -325,6 +326,7 @@ def build_label(source_composition, source_care, client=None):
     want_care = bool(care_lines)
     if not want_comp and not want_care:
         return result, notes
+    import jiter_fallback  # noqa: F401  (Windows Smart App Control may block the jiter DLL, task #470)
     import anthropic
     client = client or anthropic.Anthropic()
     label = {"composition": comp_src if want_comp else None, "care lines": care_lines if want_care else None}

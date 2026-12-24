@@ -32,6 +32,7 @@ import json
 import re
 import sys
 
+import jiter_fallback  # noqa: F401  (Windows Smart App Control may block the jiter DLL, task #470)
 import anthropic
 from dotenv import load_dotenv
 
