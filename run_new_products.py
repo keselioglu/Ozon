@@ -103,6 +103,18 @@ MAX_MS_PAGES_PER_LABEL = 400  # product pages fetched per M&S category at most (
 MS_READ_UNTIL_S = 18000       # M&S product reads end 5 h after the run started
 BUILD_UNTIL_S = 24000         # no further product is built (translated) 6h40m after the run started
 RUN_LIMIT_TEXT = "7h50m"      # the scheduled task's own limit (00:10 -> 08:00)
+# Task #473 (2026-12-24: a slow night ran to 08:26, Task Scheduler stopped the task at 08:00, result 0x41306):
+# a hard end inside the task limit. The build stops at min(BUILD_UNTIL_S, RUN_END_S - UPLOAD_TAIL_RESERVE_S);
+# every wait after the build (import, prices, the reject delay, the reserve re-uploads, the photo re-send,
+# Telegram) is cut at RUN_END_S, so the status / history line, the Done line and exit 0 always come in time.
+RUN_END_S = 27000             # 7h30m after the start: 07:40 for a 00:10 start, 20 min under the task limit
+UPLOAD_TAIL_RESERVE_S = 3000  # 50 min kept for the upload, the import and price waits, stock and reject check
+RESERVE_UPLOAD_MIN_S = 900    # a reserve re-upload / photo re-send only starts with 15 min or more left
+STOCK_PUSH_MIN_S = 120        # the stock push (price read + push) needs 2 min
+REJECT_CHECK_MIN_S = 60
+TELEGRAM_MIN_S = 60
+SLOW_PRODUCT_S = 60           # a product whose build (or refresh) takes longer gets a "slow product" line
+NO_STOCK_LATER = "the 08:30 new products stock job pushes stock for new M&S offers still at 0"
 PRODUCT_LIST_MAX_AGE_H = 3    # --product-list: a list built less than this long ago is not read again
 PRODUCT_LIST_TIMEOUT_S = 3600
 OZON_DAY_LOOKAHEAD_H = 3      # a run started in the last 3 h of the UTC day works for the next UTC day
@@ -206,6 +218,67 @@ def trim_to_quota(chosen, quota_left):
     return kept, dropped
 
 
+# --- the run's hard end (task #473) ------------------------------------------------------------
+
+_RUN_END = {"at": None, "text": ""}    # time.monotonic() value of the run's RUN_END_S mark, set by run()
+
+
+def set_run_end(started):
+    """Sets the run's hard end (RUN_END_S after `started`) on the time.monotonic() clock. -> that value."""
+    at = time.monotonic() + (started.timestamp() + RUN_END_S - time.time())
+    _RUN_END.update(at=at, text=(started + timedelta(seconds=RUN_END_S)).strftime("%H:%M"))
+    return at
+
+
+def time_left_s():
+    """Seconds left before the run's hard end; None when no end is set (not inside run())."""
+    if _RUN_END.get("at") is None:
+        return None
+    return _RUN_END["at"] - time.monotonic()
+
+
+def run_end_note(report, step, what):
+    """Records (once per step) that the run end cut `step`: what = "skipped" | "shortened";
+    report["run_end_reached"] = {at, end, skipped [steps], shortened [steps]} (additive)."""
+    d = report.setdefault("run_end_reached", {"at": datetime.now().strftime("%H:%M:%S"),
+                                              "end": _RUN_END.get("text") or "", "skipped": [], "shortened": []})
+    if step in d.setdefault(what, []):
+        return
+    d[what].append(step)
+    log(f"! run end {_RUN_END.get('text') or ''} reached: {step} {what} (task time limit {RUN_LIMIT_TEXT}; "
+        f"{NO_STOCK_LATER})")
+
+
+def may_run(report, step, need_s):
+    """True when `step` (needing about need_s seconds) fits before the run end; else noted as skipped."""
+    left = time_left_s()
+    if left is None or left >= need_s:
+        return True
+    run_end_note(report, step, "skipped")
+    return False
+
+
+def wait_budget(report, step, wanted_s):
+    """-> (seconds, cut): how long `step` may wait (wanted_s, or what is left before the run end, at least 0);
+    cut True when that is less than wanted_s (noted as shortened, or skipped when nothing is left)."""
+    left = time_left_s()
+    if left is None or left >= wanted_s:
+        return wanted_s, False
+    if left <= 0:
+        run_end_note(report, step, "skipped")
+        return 0, True
+    run_end_note(report, step, "shortened")
+    return left, True
+
+
+def note_step_time(report, name, t0):
+    """Logs and records (report["step_seconds"], additive) how long a step took; t0 = its time.monotonic()."""
+    sec = round(time.monotonic() - t0, 1)
+    report.setdefault("step_seconds", {})[name] = sec
+    log(f"  step time: {name} took {int(sec // 60)} min {int(sec % 60)} s")
+    return sec
+
+
 def refresh_product_list(now=None, run=subprocess.run):
     """--product-list (the 00:10 task, owner 2026-12-16): build the local product list (site_products.py: the
     M&S and H&M listing pages, about 25 min) as the job's first step, so it never reads H&M at the same time as
@@ -234,7 +307,11 @@ def refresh_product_list(now=None, run=subprocess.run):
             f.write(f"[{datetime.now():%d/%m/%Y %H:%M:%S}] Finished with exit code {r.returncode}\n")
         log(f"Product list: finished with exit code {r.returncode}")
         return "built" if r.returncode == 0 else "failed"
-    except Exception as e:   # timeout, the log not writable, python not started
+    except subprocess.TimeoutExpired:
+        log(f"! Product list not built: site_products.py did not finish within {PRODUCT_LIST_TIMEOUT_S // 60} min "
+            f"-- the job goes on without a fresh list (the saved list or its own site read)")
+        return "failed"
+    except Exception as e:   # the log not writable, python not started
         log(f"! Product list not built: {type(e).__name__}: {str(e)[:200]}")
         return "failed"
 
@@ -1513,12 +1590,23 @@ def db_prepare(report, started, today, rows, test_products=None, test_offers=Non
     ms_deadline = time.monotonic() + (started.timestamp() + MS_READ_UNTIL_S - time.time())
     ref = DBRefresh(remaining, hm_hit_index(_HM_PAGES), conn=conn, deadline=ms_deadline)
     exhausted = []
+
+    def refresh(p):
+        # task #473: a product whose refresh takes over SLOW_PRODUCT_S gets its own line
+        t0 = time.monotonic()
+        got = ref.refresh(p)
+        sec = time.monotonic() - t0
+        if sec > SLOW_PRODUCT_S:
+            log(f"  slow product: {p.get('brand')}/{p.get('key')} refresh took {int(sec)} s ({got})")
+        return got
+
+    t_refresh = time.monotonic()
     try:
         for p in picks:
             key = key_of(p)
-            got = ref.refresh(p)
+            got = refresh(p)
             while got == "dropped" and spare[key]:
-                got = ref.refresh(spare[key].pop(0))
+                got = refresh(spare[key].pop(0))
                 if got == "ok":
                     db["replaced_from_reserve"] += 1
             if got == "dropped" and key not in exhausted:
@@ -1526,8 +1614,9 @@ def db_prepare(report, started, today, rows, test_products=None, test_offers=Non
         for p in reserve:
             if p in spare[key_of(p)]:
                 spare[key_of(p)].remove(p)
-                ref.refresh(p)
+                refresh(p)
     finally:
+        note_step_time(report, "DB refresh", t_refresh)
         if conn is not None:
             try:
                 conn.close()
@@ -1892,16 +1981,34 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
             flat.extend((brand, label, p) for p in products)
 
     def build(brand, label, p):
-        """-> (entry, None) or (None, reason)."""
+        """-> (entry, None) or (None, reason). Task #473: a product over SLOW_PRODUCT_S gets a line naming
+        where its time went (translation, Ozon offer-id check, the rest of the build)."""
+        times = {"translation": 0.0, "check": 0.0}
+        t0 = clock()
+        try:
+            return _build(brand, label, p, times)
+        finally:
+            sec = clock() - t0
+            if sec > SLOW_PRODUCT_S:
+                key = p.get("url") or (p.get("rec") or {}).get("article") or "?"
+                log(f"  slow product: {brand}/{label} {key} took {int(sec)} s (translation "
+                    f"{int(times['translation'])} s, Ozon offer-id check {int(times['check'])} s, build "
+                    f"{int(max(0.0, sec - times['translation'] - times['check']))} s)")
+
+    def _build(brand, label, p, times):
         if brand == "M&S":
             art = p["rows"][0].get("ms_article_code")
+            t = clock()
             tr, err = translations.get("M&S", p)
+            times["translation"] += clock() - t
             if not tr:
                 return None, f"translation: {err}"[:80]
             items, why = ms_items_for(p, {art: tr}, dry_run, dup_checks)
         else:
             rec, det = p["rec"], p["detail"]
+            t = clock()
             tr, err = translations.get("H&M", p)
+            times["translation"] += clock() - t
             if not tr:
                 return None, f"translation: {err}"[:80]
             items = hc.build_items(rec, det, tr, u.TRY_TO_USD_RATE, u.package_dimensions(rec["title"]))
@@ -1914,7 +2021,10 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
         ru_size_rules.apply_to_new_items(items, log=log)
         # task #441: the size chart photo as the last image; the same switch (a no-op until the owner's go)
         add_size_chart(items, chart_stats)
-        if find_existing_offer_ids(it["offer_id"] for it in items):
+        t = clock()
+        exists = find_existing_offer_ids(it["offer_id"] for it in items)
+        times["check"] += clock() - t
+        if exists:
             return None, "offer_id already exists on Ozon"
         ids = [it["offer_id"] for it in items]
         if len(set(ids)) != len(ids):
@@ -1934,9 +2044,16 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
         if deadline is None or clock() < deadline:
             return False
         if "build_stopped" not in report:
-            report["build_stopped"] = {"reason": "run_time_limit", "at": datetime.now().strftime("%H:%M:%S")}
-            log(f"  ! building stopped: the run is {hm_limit_text(BUILD_UNTIL_S)} old (task time limit "
-                f"{RUN_LIMIT_TEXT}); the upload goes ahead with what is built")
+            mark = remaining.get("build_mark") or "build_until"
+            report["build_stopped"] = {"reason": "run_time_limit", "at": datetime.now().strftime("%H:%M:%S"),
+                                       "mark": mark}
+            if mark == "run_end":
+                log(f"  ! building stopped: {UPLOAD_TAIL_RESERVE_S // 60} min before the run end "
+                    f"({hm_limit_text(RUN_END_S)} after the start, task time limit {RUN_LIMIT_TEXT}), kept for the "
+                    f"upload; the upload goes ahead with what is built")
+            else:
+                log(f"  ! building stopped: the run is {hm_limit_text(BUILD_UNTIL_S)} old (task time limit "
+                    f"{RUN_LIMIT_TEXT}); the upload goes ahead with what is built")
         return True
 
     try:
@@ -2157,6 +2274,7 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
     marks count from the task's start; None = now."""
     today = today or job_day()
     started = started or datetime.now()
+    _RUN_END.update(at=None, text="")
     day_started = not seconds_until_day(today)   # False: a 00:10 start, the Ozon day begins at 03:00 local
     report = {"date": today, "dry_run": dry_run, "started_at": started.isoformat(timespec="seconds"),
               "state": "running", "ms_found": {}, "hm_found": {}, "created": {}, "failed": {}}
@@ -2250,8 +2368,15 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
 
 
     log("Picking whole products and building Ozon items...")
-    remaining["build_deadline"] = time.monotonic() + (started.timestamp() + BUILD_UNTIL_S - time.time())
+    # task #473: the build stops at the BUILD_UNTIL_S mark, or earlier when the run end less the upload's
+    # reserve comes first (equal with today's constants); everything after the build is cut at RUN_END_S
+    build_mark = time.monotonic() + (started.timestamp() + BUILD_UNTIL_S - time.time())
+    tail_mark = set_run_end(started) - UPLOAD_TAIL_RESERVE_S
+    remaining["build_deadline"] = min(build_mark, tail_mark)
+    remaining["build_mark"] = "run_end" if tail_mark < build_mark else "build_until"
+    t_build = time.monotonic()
     chosen, spares = pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, report)
+    note_step_time(report, "build", t_build)
     if test_products and len(chosen) > test_products:
         # test runs: exactly N products (best priority first); the rest stay spare for failed imports
         chosen.sort(key=lambda e: -_weight(remaining, e[0], e[1]))
@@ -2274,6 +2399,7 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
     if not items:
         report["state"] = "nothing_found"
         return report
+    t_between = time.monotonic()
     if not day_started:
         # a 00:10 start: the offers are for Ozon day `today`; wait for it, then read its real quota
         wait = seconds_until_day(today)
@@ -2305,26 +2431,41 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
 
     sent, imported_ids = [], set()
 
-    def send(entries):
+    def send(entries, step="upload"):
         its = [it for (_b, _l, x, _s) in entries for it in x]
         sent.extend(entries)
         urls = {s for b, _l, _i, s in entries if b == "M&S"}
-        save_ms_rows([p for lst in ms_found.values() for p in lst if p["url"] in urls])
+        t0 = time.monotonic()
         log_new_items(its, today)
+        note_step_time(report, f"{step}: new_items_submitted.json", t0)
         log(f"Uploading {len(its)} new offer(s)...")
-        st, er = wait_for_import(upload(its))
+        t0 = time.monotonic()
+        tids = upload(its)
+        note_step_time(report, step, t0)
+        # task #473: products.csv (read and rewritten whole, slow on a big file) after the upload, not before
+        t0 = time.monotonic()
+        try:
+            save_ms_rows([p for lst in ms_found.values() for p in lst if p["url"] in urls])
+        except Exception as e:
+            log(f"  WARNING: M&S rows not saved to products.csv: {type(e).__name__}: {str(e)[:200]}")
+        note_step_time(report, f"{step}: products.csv", t0)
+        t0 = time.monotonic()
+        budget, cut = wait_budget(report, f"{step}: import wait", IMPORT_WAIT_S)
+        st, er = wait_for_import(tids, max_wait_s=budget) if cut else wait_for_import(tids)
+        note_step_time(report, f"{step}: import wait", t0)
         imported_ids.update(o for o, v in st.items() if v == "imported")
         return its, st, er
 
+    note_step_time(report, "before the upload (Ozon day, quota)", t_between)
     items, status, errors = send(chosen)
     ok = [it for it in items if status.get(it["offer_id"]) == "imported"]
     bad = [it for it in items if status.get(it["offer_id"]) != "imported"]
     # Reserve, step 2: replace offers Ozon did not import with spare products (once).
-    if bad and spares:
+    if bad and spares and may_run(report, "reserve upload for offers not imported", RESERVE_UPLOAD_MIN_S):
         extra = take_spares(spares, len(bad))
         if extra:
             log(f"{len(bad)} offer(s) not imported -- uploading {sum(len(e[2]) for e in extra)} reserve offer(s) instead")
-            x_items, x_status, x_errors = send(extra)
+            x_items, x_status, x_errors = send(extra, "reserve upload")
             status.update(x_status)
             errors.update(x_errors)
             items += x_items
@@ -2343,9 +2484,16 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
 
     def push_stock(its):
         import update_stocks as us
+        if not may_run(report, "stock push", STOCK_PUSH_MIN_S):
+            report.setdefault("stock_not_pushed_run_end", []).extend(it["offer_id"] for it in its)
+            return
+        t0 = time.monotonic()
         # Real run 2026-11-27: the push ran 1 s after a fast import, Ozon had no prices yet, the
         # warehouse routing skipped 499 of 500 offers and none got stock. Wait for the prices first.
-        priced = wait_for_prices([it["offer_id"] for it in its])
+        budget, cut = wait_budget(report, "price wait", PRICE_WAIT_S)
+        ids = [it["offer_id"] for it in its]
+        priced = wait_for_prices(ids, timeout=budget) if cut else wait_for_prices(ids)
+        note_step_time(report, "price wait", t0)
         updates = [{"offer_id": it["offer_id"], "stock": it["_stock"]} for it in its if it["offer_id"] in priced]
         missing = [it["offer_id"] for it in its if it["offer_id"] not in priced]
         if missing:
@@ -2354,7 +2502,9 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
         if not updates:
             return
         log(f"Pushing stock for the {len(updates)} new offer(s) only...")
+        t0 = time.monotonic()
         res = us.push_stock_updates_for(updates)
+        note_step_time(report, "stock push", t0)
         report["stock_pushed"] = report.get("stock_pushed", 0) + len(updates)
         if isinstance(res, tuple) and res[1]:
             report["stock_push_failed_rows"] = report.get("stock_push_failed_rows", 0) + res[1]
@@ -2377,12 +2527,19 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
         # Real run 2026-11-27: two SPU_ALREADY_EXISTS refusals came ~1 min after the check ran.
         wait = imported_at + REJECT_CHECK_DELAY_S - time.time()
         if wait > 0:
-            log(f"Waiting {int(wait)} s for Ozon moderation before checking for refused cards...")
-            time.sleep(wait)
+            left = time_left_s()
+            if left is not None and left - REJECT_CHECK_MIN_S < wait:
+                wait = max(0.0, left - REJECT_CHECK_MIN_S)
+                run_end_note(report, "moderation wait before the reject check", "shortened" if wait else "skipped")
+            if wait > 0:
+                log(f"Waiting {int(wait)} s for Ozon moderation before checking for refused cards...")
+                time.sleep(wait)
         # Reserve, step 3 (added 2026-11-26, real test 2): an offer can be imported and still be
         # refused at moderation (e.g. SPU_ALREADY_EXISTS_IN_ANOTHER_ACCOUNT). Those never go on
         # sale, so they don't count as created and are replaced with spare products once.
-        rej = count_rejected(ok)
+        t0 = time.monotonic()
+        rej = count_rejected(ok) if may_run(report, "reject check", REJECT_CHECK_MIN_S) else {}
+        note_step_time(report, "reject check", t0)
         if rej:
             log(f"{len(rej)} imported offer(s) rejected by Ozon after moderation: "
                 f"{sorted({c for v in rej.values() for c in v})}")
@@ -2390,7 +2547,7 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
             # BR_hashtags_symbols_validation): send the same cards again without hashtags.
             tag_only = [it for it in ok if it["offer_id"] in rej and all(is_hashtag_error(c)
                                                                          for c in rej[it["offer_id"]])]
-            if tag_only:
+            if tag_only and may_run(report, "re-send without hashtags", RESERVE_UPLOAD_MIN_S):
                 fixed = resend_without_hashtags(tag_only)
                 for it in tag_only:
                     if it["offer_id"] in fixed:
@@ -2401,10 +2558,11 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
                         rej.pop(it["offer_id"])
                 report["hashtags_removed"] = sorted(fixed)
                 log(f"  {len(fixed)} of {len(tag_only)} card(s) sent again without hashtags")
-            extra = take_spares(spares, len(rej)) if rej else []
+            extra = take_spares(spares, len(rej)) if rej and may_run(
+                report, "reserve upload for refused cards", RESERVE_UPLOAD_MIN_S) else []
             if extra:
                 log(f"Uploading {sum(len(e[2]) for e in extra)} reserve offer(s) instead")
-                x_items, x_status, _x_errors = send(extra)
+                x_items, x_status, _x_errors = send(extra, "reserve upload")
                 x_ok = [it for it in x_items if x_status.get(it["offer_id"]) == "imported"]
                 for it in x_ok:
                     k = (f"{daily_plan.brand_for_offer_id(it['offer_id'])}/"
@@ -2417,14 +2575,19 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
         # Real test 3, 2026-11-27: Ozon could not download some H&M photos for 50 of 100 cards
         # (pics_http_error; a test 4 h earlier had none). Send those cards' photos once more.
         live = [it for it in ok if it["offer_id"] not in (report.get("rejected") or {})]
-        retried = retry_failed_images(live)
+        t0 = time.monotonic()
+        retried = retry_failed_images(live) if may_run(report, "photo re-send", RESERVE_UPLOAD_MIN_S) else []
+        note_step_time(report, "photo re-send", t0)
         if retried:
             report["images_resent"] = retried
             log(f"  photos sent again for {len(retried)} card(s) Ozon could not download them for")
     if db_keys:
         # task #441: the created products are on Ozon in the database too (never in a dry run: not reached)
+        t0 = time.monotonic()
         db_mark_created(report, sent, imported_ids - set(report.get("rejected") or {}), db_keys)
-    bad_any = bad or report.get("rejected") or report.get("stock_not_pushed")
+        note_step_time(report, "product database update", t0)
+    bad_any = bad or report.get("rejected") or report.get("stock_not_pushed") \
+        or report.get("stock_not_pushed_run_end")
     report["state"] = "completed" if not bad_any else "completed_with_errors"
     return report
 
@@ -2744,6 +2907,7 @@ def main(argv=None):
         note_interrupted_run()
     report = {"date": a.date or job_day(), "dry_run": a.dry_run}
     rc = 0
+    _RUN_END.update(at=None, text="")
     try:
         began = datetime.now()
         if a.product_list and not a.dry_run:
@@ -2765,11 +2929,14 @@ def main(argv=None):
         write_json(DRYRUN_FILE, report)
         log(f"Dry run report: {DRYRUN_FILE} (state {report.get('state')})")
     else:
+        # task #473: no Telegram once the run end is reached (decided before the history line is written,
+        # so the line says so)
+        send_tg = report.get("state") not in ("nothing_planned",) and may_run(report, "Telegram", TELEGRAM_MIN_S)
         write_json(STATUS_FILE, report)
         with open(HISTORY_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps({k: v for k, v in report.items() if k not in ("traceback", "selected_products")},
                                ensure_ascii=False, default=str) + "\n")
-        if report.get("state") not in ("nothing_planned",):
+        if send_tg:
             text = (("TEST " if (a.test or a.test_offers) else "") + f"Ozon new products {report['date']}: {report.get('state')}\n"
                     + created_text(report) +
                     f"\nnot imported: {len(report.get('failed') or {})}")
@@ -2796,6 +2963,11 @@ def main(argv=None):
                          f"{rs.get('used_for_failed_imports', 0)} for failed imports")
             if report.get("error"):
                 text += f"\nerror: {report['error'][:300]}"
+            rer = report.get("run_end_reached")
+            if isinstance(rer, dict):
+                text += (f"\nrun end {rer.get('end')} reached: skipped "
+                         f"{', '.join(rer.get('skipped') or []) or '-'}; shortened "
+                         f"{', '.join(rer.get('shortened') or []) or '-'}")
             telegram(text)
     if rc == 0:
         print(done_line(report, a.dry_run), flush=True)

@@ -189,6 +189,8 @@ def _no_moderation_wait(monkeypatch, tmp_path):
     except Exception:
         return
     monkeypatch.setattr(run_new_products, "REJECT_CHECK_DELAY_S", 0)
+    # task #473: the run end of an earlier test's run() never leaks into the next test
+    monkeypatch.setitem(run_new_products._RUN_END, "at", None)
     # owner 2026-12-16: the slow H&M read rests 20-30 s between pages and 20-30 min between groups, and a
     # run started before the Ozon day waits for it; never in tests (their own tests set these again)
     monkeypatch.setattr(run_new_products, "HM_PAGE_GAP_S", (0, 0))

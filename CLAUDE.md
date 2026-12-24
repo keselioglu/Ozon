@@ -535,6 +535,34 @@ Rules shared by the jobs (2026-11-30):
     prices / stock for the upload. 5. `pick_and_build` until `BUILD_UNTIL_S` (24000 = 06:50,
     `remaining["build_deadline"]`; then `report["build_stopped"]` and the upload goes ahead with what is built).
     6. upload, import wait, stock push, reject check.
+  - **Hard end** (task #473; 2026-12-24 a slow night ran to 08:26 and Task Scheduler stopped the task at 08:00,
+    result 0x41306: the DB refresh took 89 min, the build 4h11m for ~90 products, the upload tail 95 min, the
+    product list step hit its 60 min timeout on 3 hung H&M listing pages). `RUN_END_S` (27000 = 07:40 for a 00:10
+    start, 20 min under the 7h50m limit). The build stops at min(`BUILD_UNTIL_S`, `RUN_END_S` -
+    `UPLOAD_TAIL_RESERVE_S` 3000) (equal today; `build_stopped.mark` "build_until" | "run_end", additive). After
+    the build every wait is cut at the run end (`time_left_s()`, `wait_budget()`, `may_run()`): the import waits
+    and the price wait are shortened (`wait_for_import(..., max_wait_s=)`, `wait_for_prices(..., timeout=)`, only
+    passed when cut), the moderation wait before the reject check too; the stock push (`STOCK_PUSH_MIN_S` 120),
+    the reject check (60), the reserve re-uploads, the re-send without hashtags and the photo re-send
+    (`RESERVE_UPLOAD_MIN_S` 900) and Telegram (`TELEGRAM_MIN_S` 60, decided before the history line) are skipped
+    when they don't fit. The first upload itself always goes out. Each cut is one line `! run end 07:40 reached:
+    <step> skipped|shortened (...; the 08:30 new products stock job pushes stock for new M&S offers still at 0)`;
+    the status / history line, the Done line and exit 0 still come. Report / history keys (additive):
+    `run_end_reached` {at, end, skipped [steps], shortened [steps]} (only when a step was cut),
+    `stock_not_pushed_run_end` [offer_ids] (stock push skipped; the state is then completed_with_errors),
+    `step_seconds` {step: s} (DB refresh, build, "before the upload (Ozon day, quota)", upload, "upload:
+    new_items_submitted.json", "upload: products.csv", "upload: import wait", price wait, stock push, reject check,
+    photo re-send, product database update, and the reserve upload's). Log lines `  step time: <step> took N min M
+    s` and `  slow product: <brand>/<label> <url|article> took N s (translation a s, Ozon offer-id check b s, build
+    c s)` for a build over `SLOW_PRODUCT_S` (60), `  slow product: <brand>/<key> refresh took N s (...)` for a DB
+    refresh. products.csv (`save_ms_rows`, read and rewritten whole) is now written right after the upload, not
+    before it; a failure there is a WARNING line. The Telegram message adds "run end HH:MM reached: skipped ...;
+    shortened ..." and `new-products-day-filled`'s summary line "; run end 07:40 reached (...)". A product-list
+    timeout logs "site_products.py did not finish within 60 min -- the job goes on without a fresh list".
+    **H&M page limit**: `hm_site.JS_FETCH_NEXT` races the whole in-page read against a `FETCH_GUARD_MS` (35 s)
+    timer (answers {status 0, error timeout}, no extra request) and `HMBrowser._next` gives a page at most
+    `PAGE_LIMIT_S` (90 s) with its retries and tab reload (`limit_s=`; "page given up after N s, limit 90 s");
+    every H&M user of `_next` gets it (a normal read is unchanged). Tests: `tests/test_new_products_run_end.py`.
   - **The Ozon day**: Ozon's daily_create limit and `daily_plan`'s dates follow the UTC day (03:00 local).
     `job_day()` = the UTC date 3 h ahead (`OZON_DAY_LOOKAHEAD_H`), so a 00:10 start works for the day that begins
     at 03:00: `targets_for_today(..., day_started=False)` plans with the full daily limit (the quota shown then is

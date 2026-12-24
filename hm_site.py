@@ -146,7 +146,14 @@ def minimize_window(page, log=print):
             except Exception:
                 pass
 
+# Task #473: 2026-12-24 three H&M listing pages hung about 14 min each inside page.evaluate (Playwright's
+# evaluate has no timeout of its own). The whole read (fetch, body, parse) now races a timer: after
+# FETCH_GUARD_MS the evaluate answers {status: 0, error: 'timeout'} (no extra request), and _next gives a
+# page at most PAGE_LIMIT_S in all (its retries and the tab reload included).
+FETCH_GUARD_MS = 35000
+PAGE_LIMIT_S = 90
 JS_FETCH_NEXT = """async (u) => {
+  const work = (async () => {
   const c = new AbortController(); setTimeout(() => c.abort(), 30000);
   const r = await fetch(u, {credentials: 'include', signal: c.signal});
   if (r.status !== 200) return {status: r.status};
@@ -157,6 +164,9 @@ JS_FETCH_NEXT = """async (u) => {
   const t = h.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);
   return {status: 200, error: 'no __NEXT_DATA__',
           title: t ? t[1].replace(/\\s+/g, ' ').trim().slice(0, 80) : '', size: h.length};
+  })();
+  const guard = new Promise((res) => setTimeout(() => res({status: 0, error: 'timeout'}), 35000));
+  return await Promise.race([work, guard]);
 }"""
 
 
@@ -404,9 +414,16 @@ class HMBrowser:
         self.home_state = state
         return state
 
-    def _next(self, url, retries=2, retry_challenge=True):
+    def _next(self, url, retries=2, retry_challenge=True, limit_s=None):
+        """limit_s (task #473, None = PAGE_LIMIT_S): no further try of this page once another evaluate
+        (FETCH_GUARD_MS) would end past it; the tab reload is bounded by what is left too."""
         last = None
+        limit = PAGE_LIMIT_S if limit_s is None else limit_s
+        t0 = time.monotonic()
         for attempt in range(retries + 1):
+            if attempt and time.monotonic() - t0 + FETCH_GUARD_MS / 1000 > limit:
+                raise HMError(f"{url}: {last} (page given up after {int(time.monotonic() - t0)} s, "
+                              f"limit {int(limit)} s)")
             try:
                 r = self.page.evaluate(JS_FETCH_NEXT, url)
             except Exception as e:
@@ -425,9 +442,12 @@ class HMBrowser:
             time.sleep(2 + 3 * attempt)
             if r.get("status") == 0 and attempt < retries:
                 # an aborted in-page fetch (2026-11-27 03:10) leaves the tab stuck: reload it first
+                left_ms = int((limit - (time.monotonic() - t0)) * 1000) - FETCH_GUARD_MS
                 try:
+                    if left_ms <= 1000:
+                        raise HMError("no time left for the tab reload")
                     self.page.goto("https://www2.hm.com/tr_tr/index.html", wait_until="domcontentloaded",
-                                   timeout=60000)
+                                   timeout=min(60000, left_ms))
                     self.page.wait_for_timeout(3000)
                 except Exception:
                     pass

@@ -146,6 +146,10 @@ def check(rec, day, min_share=MIN_SHARE):
         dropped = db.get("dropped_at_refresh") if isinstance(db.get("dropped_at_refresh"), dict) else {}
         line += (f"; from the product database (picked {_int(db.get('picked')):,}, dropped "
                  f"{sum(_int(n) for n in dropped.values()):,} at refresh)")
+    rer = rec.get("run_end_reached") if isinstance(rec.get("run_end_reached"), dict) else {}
+    if rer:   # task #473: the run reached its hard end; these steps were skipped or cut short
+        line += (f"; run end {rer.get('end') or '?'} reached (skipped {', '.join(rer.get('skipped') or []) or '-'}"
+                 f"; shortened {', '.join(rer.get('shortened') or []) or '-'})")
     problems = []
     out_texts, out_gap = ran_out(rec)
     if total and created < min_share * total and out_texts and out_gap >= total - created:
