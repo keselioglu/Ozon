@@ -153,7 +153,7 @@
   {
    "id": "ms-stock-coverage",
    "name": "M&S stock job (01:00) read its pages within its time limit",
-   "why": "Task #471: 2026-12-24 a slow night kept refresh_live_stock.py reading for 10+ hours; Task Scheduler stopped it at PT5H and no M&S stock reached Ozon. The job now stops reading after 255 min, pushes what it read and carries the rest to the next night (their offers keep their Ozon stock). Fails when the last run left more than 20% of its pages unread (M&S stock on Ozon then lags the site by a day or more for those products); a smaller share is a note.",
+   "why": "Task #471: 2026-12-24 a slow night kept refresh_live_stock.py reading for 10+ hours; Task Scheduler stopped it at PT5H and no M&S stock reached Ozon. The job now stops reading after 255 min, pushes what it read and carries the rest to the next night (their offers keep their Ozon stock). Fails when the last run left more than 20% of its pages unread (M&S stock on Ozon then lags the site by a day or more for those products); a smaller share is a note. Task #472: also fails when there was no run today or yesterday, or the last two runs both stopped at the limit (pages left unread night after night).",
    "run": "python health_ms_stock_coverage_check.py",
    "timeout_s": 60
   },

@@ -860,6 +860,13 @@ Rules shared by the jobs (2026-11-30):
   `--max-read-minutes N` for a manual run (0 = no limit); `--compare` has no limit unless given. The task's PT5H is
   unchanged. Check `ms-stock-coverage` (`health_ms_stock_coverage_check.py`: over 20% of the pages not read is a
   problem, fewer a note). Tests: `tests/test_ms_stock_time_limit.py`; conftest points `UNREAD_PAGES_FILE` at tmp.
+  Task #472 (health check `log-ms-stock` the same morning: no `Done. N updated` line) adds on top, all additive:
+  history keys `read_stopped` (bool), `pages_not_read` (= `pages_not_read_time_limit`), `pages_planned` (pages
+  queued, colour moves included) and `read_budget_s` (null = no limit); `ms_stock_last_run.json` keys
+  `pages_not_read` (URLs, queue order) and `offers_not_read` ({url: offers}). `ms-stock-coverage` also fails when the
+  last line is dated before yesterday (no run) or the last two runs both stopped at the limit; a line from before
+  the read limit is a note (`--date`, `--history`). `log-ms-stock` is unchanged: a cut-short run ends with `Done.`
+  and exit 0. Tests: `tests/test_stock_read_budget.py`.
 - **A job cut off by a restart or sign-out is not re-run** (owner 2026-12-15; the resumer of tasks #351/#353
   was removed). Its log has no end line and its `log-*` check fails that day; the next scheduled run picks up.
   `task_status` still shows last result 0x40010004 as "Stopped by a restart or sign-out".
@@ -1945,8 +1952,9 @@ What the Ozon checks cover:
   wording can't quietly make the check pass.
 - `ms-stock-coverage` (task #471, not pre_merge: live data): `health_ms_stock_coverage_check.py` (stdlib, read-only;
   `--stock-history`) reads the last valid line of `stock_update_history.jsonl`: `pages_not_read_time_limit` above 20%
-  of (`pages_checked` + it) is a PROBLEM, above 0 a note, a missing key 0, no line a PROBLEM. Ends `M&S stock coverage
-  OK` or `M&S stock coverage: N problem(s)`.
+  of (`pages_checked` + it) is a PROBLEM, above 0 a note, a missing key 0, no line a PROBLEM; task #472: the last
+  line dated before yesterday (`--date`) or the last two runs both stopped at the read limit is a PROBLEM. Ends `M&S
+  stock coverage OK` or `M&S stock coverage: N problem(s)`.
 - `stock-levels` (task #394, not pre_merge: it reads live data): `health_stock_levels_check.py` (stdlib,
   read-only, no Ozon, M&S or H&M call, no writes) reads the last valid line of `stock_update_history.jsonl`
   (M&S) and `hm_stock_update_history.jsonl` (H&M); `--ms-history PATH` / `--hm-history PATH` override them.

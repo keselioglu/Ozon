@@ -1015,10 +1015,11 @@ def _sorted_ids(ids):
 
 
 def ms_last_run_payload(pages, stock, pushed, failed_push=(), routing_skipped=(), unverifiable=(),
-                        wrong_url=(), unmatched=(), started_at=None, now=None):
+                        wrong_url=(), unmatched=(), started_at=None, now=None, not_read=None):
     """MS_LAST_RUN_FILE content (task #400). pages: {url: {"offers", "warning", "read_failed"}}; stock:
     {offer_id: the capped stock sent to the push} (routing-skipped offers left out); pushed: the push step
-    ran."""
+    ran. not_read (task #472): {url: offers} of the pages the read budget left out, in queue order ->
+    `pages_not_read` (URLs) and `offers_not_read` (additive keys)."""
     now = now if isinstance(now, datetime) else datetime.now()
     skipped = set(_sorted_ids(routing_skipped))
     return {"version": MS_LAST_RUN_VERSION, "date": now.strftime("%Y-%m-%d"), "started_at": started_at,
@@ -1027,7 +1028,9 @@ def ms_last_run_payload(pages, stock, pushed, failed_push=(), routing_skipped=()
             "stock": {o: s for o, s in sorted((stock or {}).items()) if o not in skipped},
             "failed_push": _sorted_ids(failed_push), "routing_skipped": sorted(skipped),
             "unverifiable": _sorted_ids(unverifiable), "wrong_url": _sorted_ids(wrong_url),
-            "unmatched": _sorted_ids(unmatched)}
+            "unmatched": _sorted_ids(unmatched),
+            "pages_not_read": list((not_read or {}).keys()),
+            "offers_not_read": {u: _sorted_ids(ids) for u, ids in (not_read or {}).items()}}
 
 
 def write_ms_last_run(payload, path=None):
@@ -1194,6 +1197,10 @@ def main(compare=False, max_read_minutes=None):
         elif page_records[url].get("not_read"):
             page_records[url]["offers"] = sorted(set(page_records[url]["offers"]) | set(ids))
     unread_offer_count = len({o for _u, ids in unread_entries for o in ids})
+    not_read_offers = {}   # task #472: url -> offers, queue order, for ms_stock_last_run.json
+    for url, ids in unread_entries:
+        not_read_offers.setdefault(url, set()).update(ids)
+    pages_planned = len(queue)
     read_urls = {e[0] for e in queue[:i]}
     pages_read_orig = len([u for u in offer_ids_by_url if u in read_urls])
     limit_text = (time_limit_line(int(max_read_minutes), len(unread_urls), unread_offer_count)
@@ -1273,6 +1280,11 @@ def main(compare=False, max_read_minutes=None):
             "read_minutes": read_minutes,
             "read_limit_minutes": int(max_read_minutes) if limit_s is not None else None,
             "pages_read_carried_over": min(carried_count, pages_read_orig),
+            # task #472: the same read budget in the words of that task (additive)
+            "read_stopped": bool(stopped_at_limit),
+            "pages_not_read": len(unread_urls),
+            "pages_planned": pages_planned,
+            "read_budget_s": int(max_read_minutes * 60) if limit_s is not None else None,
             **push,
             **urgency,
         }
@@ -1287,7 +1299,8 @@ def main(compare=False, max_read_minutes=None):
         # Task #400: the products list still learns which pages were read (nothing pushed).
         update_products_list(ms_last_run_payload(
             page_records, {}, pushed=False, unverifiable=unverifiable_ids, wrong_url=all_wrong_url,
-            unmatched=all_unmatched, started_at=live_read_at))
+            unmatched=all_unmatched, started_at=live_read_at,
+        not_read=not_read_offers))
         return None
 
     # Task #394: 2 or more on the M&S page -> 2, 1 -> 1, 0 -> 0; the comparison and examples use these.
@@ -1336,7 +1349,8 @@ def main(compare=False, max_read_minutes=None):
     update_products_list(ms_last_run_payload(
         page_records, offer_id_to_stock, pushed=True, failed_push=FAILED_OFFER_IDS,
         routing_skipped=skipped_ids, unverifiable=unverifiable_ids, wrong_url=all_wrong_url,
-        unmatched=all_unmatched, started_at=live_read_at))
+        unmatched=all_unmatched, started_at=live_read_at,
+        not_read=not_read_offers))
 
 
 def colour_line():

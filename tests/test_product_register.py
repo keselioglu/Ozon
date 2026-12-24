@@ -584,7 +584,8 @@ def test_refresh_live_stock_writes_ms_stock_last_run_and_the_products_list(tmp_p
     assert rls.MS_LAST_RUN_FILE == str(tmp_path / "ms_stock_last_run.json")
     last = json.loads((tmp_path / "ms_stock_last_run.json").read_text(encoding="utf-8"))
     assert set(last) == {"version", "date", "started_at", "finished_at", "pushed", "pages", "stock", "failed_push",
-                         "routing_skipped", "unverifiable", "wrong_url", "unmatched"}
+                         "routing_skipped", "unverifiable", "wrong_url", "unmatched", "pages_not_read",
+                         "offers_not_read"}  # task #472: additive keys
     assert last["version"] == 1 and last["pushed"] is True
     assert last["pages"] == {MS_URL: {"offers": sorted(MS_IDS), "warning": None, "read_failed": False}}
     assert last["stock"] == {"MS-T61004100-SIYAH-36": 0, "MS-T61004100-SIYAH-38": 1, "MS-T61004100-SIYAH-40": 2,
