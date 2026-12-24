@@ -151,7 +151,7 @@ def test_a_slow_build_stops_at_the_run_end_less_the_reserve(builds, monkeypatch)
     assert any("before the run end" in m for m in builds["log"])
     # every product over SLOW_PRODUCT_S has its own line
     slow = [m for m in builds["log"] if m.strip().startswith("slow product:")]
-    assert slow and "translation" in slow[0] and "Ozon offer-id check" in slow[0]
+    assert slow and "translation" in slow[0] and "build" in slow[0]   # task #475: no per-product Ozon check
 
 
 # --- (b) + (c): the waits after the build are cut at the run end ---------------------------------------------

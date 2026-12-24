@@ -150,6 +150,14 @@ def check(rec, day, min_share=MIN_SHARE):
     if rer:   # task #473: the run reached its hard end; these steps were skipped or cut short
         line += (f"; run end {rer.get('end') or '?'} reached (skipped {', '.join(rer.get('skipped') or []) or '-'}"
                  f"; shortened {', '.join(rer.get('shortened') or []) or '-'})")
+    bt = rec.get("build_timing") if isinstance(rec.get("build_timing"), dict) else {}
+    if bt:   # task #475: where the build time went (summary text only; the rules below are unchanged)
+        try:
+            line += (f"; build {_int(bt.get('products')):,} product(s) in {float(bt.get('minutes') or 0):.0f} min "
+                     f"(translations {float(bt.get('translation_wait_min') or 0):.0f} min, size charts "
+                     f"{float(bt.get('chart_min') or 0):.0f} min, other {float(bt.get('other_min') or 0):.0f} min)")
+        except (TypeError, ValueError):
+            pass
     problems = []
     out_texts, out_gap = ran_out(rec)
     if total and created < min_share * total and out_texts and out_gap >= total - created:

@@ -69,6 +69,7 @@ import subprocess
 import sys
 import threading
 import time
+from time import perf_counter as _perf_counter
 import traceback
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -178,6 +179,11 @@ TRANSLATE_WORKERS = 4
 TRANSLATE_AHEAD = 8
 _TRANSLATION_LOCK = threading.Lock()   # ozon_translations.py is read and rewritten whole by every append
 _CLIENT_LOCK = threading.Lock()        # one Anthropic client per run, shared by the translation threads
+# Task #475 (2026-12-24: 66 products built in 4h11m on a slow-network night): one translation call may take at most
+# this long (the SDK default is 600 s with 2 retries), so one hung call costs one product, not the build window.
+TRANSLATE_TIMEOUT_S = 120
+TRANSLATE_MAX_RETRIES = 1
+BUILD_PROGRESS_EVERY = 50              # a "  build: ..." progress line every N products tried
 
 
 def log(msg=""):
@@ -283,13 +289,32 @@ def note_step_time(report, name, t0):
     return sec
 
 
-def refresh_product_list(now=None, run=subprocess.run):
+def kill_process_tree(pid):
+    """Task #475: ends a process and every process it started (Windows: taskkill /PID <pid> /T /F; elsewhere
+    the process itself). Only that pid's own tree: an H&M Chrome another job started is not in it. -> True when
+    the kill command ran without an error. Never raises."""
+    try:
+        if os.name == "nt":
+            r = subprocess.run(["taskkill", "/PID", str(int(pid)), "/T", "/F"], capture_output=True, timeout=60,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return r.returncode == 0
+        import signal
+        os.kill(int(pid), signal.SIGKILL)
+        return True
+    except Exception:
+        return False
+
+
+def refresh_product_list(now=None, run=None, popen=subprocess.Popen):
     """--product-list (the 00:10 task, owner 2026-12-16): build the local product list (site_products.py: the
     M&S and H&M listing pages, about 45-60 min, H&M cut at
     PRODUCT_LIST_MAX_MINUTES) as the job's first step, so it never reads H&M at the same time as
     a separate product-list task. A list built less than PRODUCT_LIST_MAX_AGE_H ago is kept. Output goes to
     product_list_<local date>.log with the lines the log-product-list check needs. -> "fresh" | "built" |
-    "failed"; never raises (a failed list only means scan_listings() falls back to an older list or its own read)."""
+    "failed"; never raises (a failed list only means scan_listings() falls back to an older list or its own read).
+    Task #475: on a timeout site_products.py and everything it started (its H&M Chrome) are killed
+    (kill_process_tree); on 2026-12-24 a timed-out list's Chrome still ran 11 h later on an 8 GB PC.
+    run: a subprocess.run-like stand-in (tests; no tree kill then, the pid is not known); popen: Popen's."""
     try:
         import site_products
         if site_products.listing_is_fresh(max_age_hours=PRODUCT_LIST_MAX_AGE_H):
@@ -307,13 +332,36 @@ def refresh_product_list(now=None, run=subprocess.run):
             f.write(f"[{now:%d/%m/%Y %H:%M:%S}] Starting product list (first step of the new products job)\n")
             f.flush()
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            r = run([sys.executable, "-u", os.path.join(HERE, "site_products.py"),
-                     "--max-minutes", str(PRODUCT_LIST_MAX_MINUTES)], cwd=HERE, stdout=f,
-                    stderr=subprocess.STDOUT, timeout=PRODUCT_LIST_TIMEOUT_S, creationflags=flags,
-                    env=dict(os.environ, PYTHONUTF8="1"))
-            f.write(f"[{datetime.now():%d/%m/%Y %H:%M:%S}] Finished with exit code {r.returncode}\n")
-        log(f"Product list: finished with exit code {r.returncode}")
-        return "built" if r.returncode == 0 else "failed"
+            cmd = [sys.executable, "-u", os.path.join(HERE, "site_products.py"),
+                   "--max-minutes", str(PRODUCT_LIST_MAX_MINUTES)]
+            kw = dict(cwd=HERE, stdout=f, stderr=subprocess.STDOUT, creationflags=flags,
+                      env=dict(os.environ, PYTHONUTF8="1"))
+            if run is not None:
+                rc = run(cmd, timeout=PRODUCT_LIST_TIMEOUT_S, **kw).returncode
+            else:
+                proc = popen(cmd, **kw)
+                try:
+                    rc = proc.wait(timeout=PRODUCT_LIST_TIMEOUT_S)
+                except subprocess.TimeoutExpired:
+                    killed = kill_process_tree(proc.pid)
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=30)
+                    except Exception:
+                        pass
+                    mins = round(PRODUCT_LIST_TIMEOUT_S / 60)
+                    f.write(f"[{datetime.now():%d/%m/%Y %H:%M:%S}] Timed out after {mins} min - stopped it and "
+                            f"its browser
+")
+                    log(f"Product list: timed out after {mins} min - stopped it and its browser"
+                        + ("" if killed else " (taskkill reported an error)"))
+                    log(f"! Product list not built: site_products.py did not finish within {mins} min "
+                        f"-- the job goes on without a fresh list (the saved list or its own site read)")
+                    return "failed"
+            f.write(f"[{datetime.now():%d/%m/%Y %H:%M:%S}] Finished with exit code {rc}
+")
+        log(f"Product list: finished with exit code {rc}")
+        return "built" if rc == 0 else "failed"
     except subprocess.TimeoutExpired:
         log(f"! Product list not built: site_products.py did not finish within {PRODUCT_LIST_TIMEOUT_S // 60} min "
             f"-- the job goes on without a fresh list (the saved list or its own site read)")
@@ -1806,7 +1854,8 @@ def anthropic_client(client_box):
         if "c" not in client_box:
             import jiter_fallback  # noqa: F401  (Windows Smart App Control may block the jiter DLL, task #470)
             import anthropic
-            client_box["c"] = anthropic.Anthropic()
+            # task #475: bounded (a slow network night must not hang the build on one call)
+            client_box["c"] = anthropic.Anthropic(timeout=TRANSLATE_TIMEOUT_S, max_retries=TRANSLATE_MAX_RETRIES)
         return client_box["c"]
 
 
@@ -1938,8 +1987,59 @@ class Translations:
         return out
 
 
+def account_offer_ids_for_build():
+    """Task #475: every offer_id on the account, archived ones too, read ONCE before the build (it was one
+    /v3/product/list call per product: on the slow night of 2026-12-24 the build made 66 products in 4h11m).
+    -> set, or None when Ozon can't be read (then only run()'s batched check before the upload catches them)."""
+    try:
+        t0 = time.time()
+        ids = set(ozon_offer_ids_incl_archived())
+        log(f"Ozon: {len(ids):,} offer_id(s) on the account (archived included), read in "
+            f"{time.time() - t0:.0f} s for the build's 'already exists' check")
+        return ids
+    except Exception as e:
+        log(f"! Ozon offer list (with archived) not read for the build: {type(e).__name__}: {str(e)[:200]} -- "
+            "the batched check before the upload still runs")
+        return None
+
+
+def drop_existing_before_upload(chosen, spares, report, find=None):
+    """Task #475: ONE batched /v3/product/list check (upload_to_ozon.find_existing_offer_ids) over every chosen
+    and spare offer_id, right before the upload, for offers created since the build's account list was read.
+    A product with a hit is dropped whole ("offer_id already exists on Ozon" in skipped_at_build) and the chosen
+    ones are replaced from the spares (take_spares). A failing check is one line; everything is kept (Ozon
+    refuses a duplicate offer_id at import anyway). -> (chosen, spares, dropped products). Never raises."""
+    try:
+        if find is None:
+            from upload_to_ozon import find_existing_offer_ids as find
+        ids = [it["offer_id"] for (_b, _l, its, _s) in list(chosen) + list(spares) for it in its]
+        if not ids:
+            return chosen, spares, 0
+        hits = set(find(ids) or ())
+    except Exception as e:
+        log(f"! 'already exists' check before the upload failed ({type(e).__name__}: {str(e)[:200]}) -- "
+            "uploading as built")
+        return chosen, spares, 0
+    if not hits:
+        return chosen, spares, 0
+    has_hit = lambda e: any(it["offer_id"] in hits for it in e[2])   # noqa: E731
+    gone = [e for e in chosen if has_hit(e)]
+    spares = [e for e in spares if not has_hit(e)]
+    chosen = [e for e in chosen if not has_hit(e)]
+    n_gone = sum(len(e[2]) for e in gone)
+    extra = take_spares(spares, n_gone) if n_gone else []
+    chosen += extra
+    skipped = report.setdefault("skipped_at_build", {})
+    if isinstance(skipped, dict):
+        skipped["offer_id already exists on Ozon"] = skipped.get("offer_id already exists on Ozon", 0) + len(gone)
+    log(f"Check before the upload: {len(hits)} offer_id(s) already on Ozon -- {len(gone)} product(s) "
+        f"({n_gone} offer(s)) dropped, {sum(len(e[2]) for e in extra)} spare offer(s) of {len(extra)} product(s) "
+        "take their place")
+    return chosen, spares, len(gone)
+
+
 def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, report, deadline=None,
-                   clock=time.monotonic):
+                   clock=time.monotonic, account_ids=None):
     """Whole products, category by category, in priority order, until each category's
     allocation (and the day's total) is covered. Products past a category's allocation are
     built as the reserve (daily_plan.reserve_for, 100% of the day since 2026-12-18) -- kept separate
@@ -1952,12 +2052,18 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
     report["build_stopped"] says so.
     Task #413: the next TRANSLATE_AHEAD products' translations run in the background, TRANSLATE_WORKERS at a
     time (Translations; report["translations"]); the products are still built one by one, in this order.
+    Task #475: no Ozon call per product: the 'already exists' check is against account_ids (every offer_id on
+    the account, archived included; None = account_offer_ids_for_build() reads it once here), and run() makes
+    one batched check before the upload (drop_existing_before_upload). The build's time is logged ("Build: ...")
+    and kept in report["build_timing"].
     -> (chosen, spares), both lists of (brand, label, items, source)."""
     import hm_catalog as hc
     import ru_size_rules
     import upload_to_ozon as u
     import variant_aspects as va
-    from upload_to_ozon import find_existing_offer_ids
+    if account_ids is None:
+        account_ids = account_offer_ids_for_build()
+    account_ids = set(account_ids or ())
     if deadline is None:
         deadline = remaining.get("build_deadline")
     total_left = remaining["total"]
@@ -1988,51 +2094,71 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
         if not (per_left.get((brand, label)) is None and brand not in open_brands):
             flat.extend((brand, label, p) for p in products)
 
+    timing = {"products": 0, "total": 0.0, "translation": 0.0, "chart": 0.0, "slowest_s": 0.0, "slowest": None}
+    timer = _perf_counter   # its own clock: tests replace the module's `time`
+    build_t0 = timer()
+
     def build(brand, label, p):
         """-> (entry, None) or (None, reason). Task #473: a product over SLOW_PRODUCT_S gets a line naming
-        where its time went (translation, Ozon offer-id check, the rest of the build)."""
-        times = {"translation": 0.0, "check": 0.0}
-        t0 = clock()
+        where its time went (translation, the rest of the build). Task #475: timed (report["build_timing"]);
+        no Ozon call per product any more (the account list read once)."""
+        times = {"translation": 0.0}
+        t0, c0 = timer(), clock()
         try:
             return _build(brand, label, p, times)
         finally:
-            sec = clock() - t0
+            dt = timer() - t0
+            timing["products"] += 1
+            timing["total"] += dt
+            if dt > timing["slowest_s"]:
+                timing["slowest_s"] = dt
+                try:
+                    timing["slowest"] = f"{brand} {p.get('url') or p.get('rec', {}).get('article')}"[:120]
+                except Exception:
+                    timing["slowest"] = brand
+            sec = clock() - c0
             if sec > SLOW_PRODUCT_S:
                 key = p.get("url") or (p.get("rec") or {}).get("article") or "?"
                 log(f"  slow product: {brand}/{label} {key} took {int(sec)} s (translation "
-                    f"{int(times['translation'])} s, Ozon offer-id check {int(times['check'])} s, build "
-                    f"{int(max(0.0, sec - times['translation'] - times['check']))} s)")
+                    f"{int(times['translation'])} s, build {int(max(0.0, sec - times['translation']))} s)")
+            if BUILD_PROGRESS_EVERY and timing["products"] % BUILD_PROGRESS_EVERY == 0:
+                log(f"  build: {timing['products']} product(s) in {(timer() - build_t0) / 60:.1f} min "
+                    f"(translations waited {timing['translation'] / 60:.1f} min, charts {timing['chart'] / 60:.1f} min)")
+
+    def _translation(brand, p, times):
+        t0, c0 = timer(), clock()
+        try:
+            return translations.get(brand, p)
+        finally:
+            timing["translation"] += timer() - t0
+            times["translation"] += clock() - c0
 
     def _build(brand, label, p, times):
         if brand == "M&S":
             art = p["rows"][0].get("ms_article_code")
-            t = clock()
-            tr, err = translations.get("M&S", p)
-            times["translation"] += clock() - t
+            tr, err = _translation("M&S", p, times)
             if not tr:
                 return None, f"translation: {err}"[:80]
             items, why = ms_items_for(p, {art: tr}, dry_run, dup_checks)
         else:
             rec, det = p["rec"], p["detail"]
-            t = clock()
-            tr, err = translations.get("H&M", p)
-            times["translation"] += clock() - t
+            tr, err = _translation("H&M", p, times)
             if not tr:
                 return None, f"translation: {err}"[:80]
             items = hc.build_items(rec, det, tr, u.TRY_TO_USD_RATE, u.package_dimensions(rec["title"]))
             why = None if items else "no image/colour/size"
         if why:
             return None, why
+        t0 = timer()
         # Russian sizes by the rules of 2026-12-19 (ru_size_rules.py): a no-op until the owner's go
         # (ru_size_rules.NEW_PRODUCTS_LIVE); never raises, never drops an offer. Before the clash check below,
         # which compares the Russian sizes.
         ru_size_rules.apply_to_new_items(items, log=log)
         # task #441: the size chart photo as the last image; the same switch (a no-op until the owner's go)
         add_size_chart(items, chart_stats)
-        t = clock()
-        exists = find_existing_offer_ids(it["offer_id"] for it in items)
-        times["check"] += clock() - t
-        if exists:
+        timing["chart"] += timer() - t0
+        # task #475: against the account list read once (no Ozon call per product)
+        if any(it["offer_id"] in account_ids for it in items):
             return None, "offer_id already exists on Ozon"
         ids = [it["offer_id"] for it in items]
         if len(set(ids)) != len(ids):
@@ -2128,6 +2254,19 @@ def pick_and_build(ms_found, hm_found, want, open_brands, remaining, dry_run, re
                 reserve_left -= n
     finally:
         translations.finish()
+        try:
+            wall = timer() - build_t0
+            other = max(0.0, timing["total"] - timing["translation"] - timing["chart"])
+            report["build_timing"] = {"products": timing["products"], "minutes": round(wall / 60, 1),
+                                      "translation_wait_min": round(timing["translation"] / 60, 1),
+                                      "chart_min": round(timing["chart"] / 60, 1),
+                                      "other_min": round(other / 60, 1),
+                                      "slowest_s": round(timing["slowest_s"], 1)}
+            log(f"Build: {timing['products']} product(s) in {wall / 60:.1f} min; waited for translations "
+                f"{timing['translation'] / 60:.1f} min, size charts {timing['chart'] / 60:.1f} min, other "
+                f"{other / 60:.1f} min; slowest product {timing['slowest'] or '-'} {timing['slowest_s']:.0f} s")
+        except Exception:
+            pass
     if overflow:
         skipped["does not fit in what is left of the plan"] += len(overflow)
     report["skipped_at_build"] = dict(skipped)
@@ -2436,6 +2575,22 @@ def run(dry_run=False, today=None, test_products=None, test_offers=None, started
             if not items:
                 report["state"] = "nothing_found"
                 return report
+
+    # Task #475: the build checked 'already exists' against the account list read before it; ONE batched check
+    # now catches offers created since then (whole products dropped, spares take their place).
+    chosen, spares, n_gone = drop_existing_before_upload(chosen, spares, report)
+    if n_gone:
+        items = [it for (_b, _l, its, _s) in chosen for it in its]
+        sel = Counter()
+        for b, l, its, _s in chosen:
+            sel[f"{b}/{l}"] += len(its)
+        report["selected"] = dict(sel)
+        report["selected_products"] = [{"brand": b, "category": l, "source": s,
+                                        "offers": [i["offer_id"] for i in its], "price_usd": its[0]["price"],
+                                        "name": its[0]["name"]} for b, l, its, s in chosen]
+        if not items:
+            report["state"] = "nothing_found"
+            return report
 
     sent, imported_ids = [], set()
 

@@ -634,6 +634,24 @@ Rules shared by the jobs (2026-11-30):
     image, never on a children's-size product, never at 15 photos, a missing chart never drops a product.
     `new-products-day-filled`: on a `product_db` line a shortfall whose whole gap is explained by `ran_out_detail` is a
     NOTE naming the categories; any other shortfall under 85% stays a PROBLEM. Tests: `tests/test_new_products_from_db.py`.
+  - **No Ozon call per product in the build** (task #475; health check `new-products-day-filled` 2026-12-24: 284
+    of 1,995 created, the build made 66 products in 4h11m on a slow-network night, 12-23 made 392 in 9 min, while
+    564 ready products were waiting). `pick_and_build` checks "offer_id already exists on Ozon" against the
+    account's offer_ids read ONCE before the build (`account_offer_ids_for_build()` = `ozon_offer_ids_incl_archived`,
+    ALL + ARCHIVED; a failed read is one line, conftest stubs it to an empty set); it was one
+    `find_existing_offer_ids` call per product. `run()` makes ONE batched `find_existing_offer_ids` over the chosen
+    and spare offer_ids right before the upload (`drop_existing_before_upload`, after `trim_to_quota`): a product with
+    a hit is dropped whole (same skip reason in `skipped_at_build`) and spares take its place; a failing check is one
+    line and everything is uploaded (Ozon refuses a duplicate offer_id at import). The Anthropic client is
+    `Anthropic(timeout=TRANSLATE_TIMEOUT_S 120, max_retries=1)` (was the SDK's 600 s and 2 retries). Build time:
+    a progress line `  build: N product(s) in M min (...)` every `BUILD_PROGRESS_EVERY` (50) products, then `Build:
+    N product(s) in M min; waited for translations X min, size charts Y min, other Z min; slowest product <key> S s`
+    and the additive report/history key `build_timing` {products, minutes, translation_wait_min, chart_min,
+    other_min, slowest_s}, which `new-products-day-filled` adds to its summary line (its rules unchanged). A product
+    list that times out (`PRODUCT_LIST_TIMEOUT_S`, 100 min since task #474) is ended with its whole process tree (`kill_process_tree`: `taskkill /PID <pid> /T
+    /F`, so its H&M Chrome goes too; another job's Chrome is not in that tree): log `Product list: timed out after
+    N min - stopped it and its browser`. The #473 "slow product" line now names translation and build only
+    (there is no per-product Ozon check any more). Tests: `tests/test_new_products_build_speed.py`.
   - **H&M stock job quiet hours** are 00:05-05:00 (were 02:30-06:00); the 177 groups planned in 00:05-02:30
     were re-planned once on 2026-12-16.
   - A translation answer cut off mid-text or empty is asked for once more with `RETRY_MAX_TOKENS` (3000);

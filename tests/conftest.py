@@ -209,6 +209,10 @@ def _no_moderation_wait(monkeypatch, tmp_path):
     if not hasattr(run_new_products, "_real_live_offer_ids_now"):
         run_new_products._real_live_offer_ids_now = run_new_products.live_offer_ids_now
     monkeypatch.setattr(run_new_products, "live_offer_ids_now", lambda: None)   # no Ozon paging
+    # task #475: the build reads the account's offer_ids once (Ozon paging); never in tests
+    if not hasattr(run_new_products, "_real_account_offer_ids_for_build"):
+        run_new_products._real_account_offer_ids_for_build = run_new_products.account_offer_ids_for_build
+    monkeypatch.setattr(run_new_products, "account_offer_ids_for_build", lambda: set())
     # 2026-12-14: step 0 reads the M&S and H&M all-products pages; never in tests (its own tests use the
     # saved original)
     if not hasattr(run_new_products, "_real_scan_listings"):
