@@ -764,7 +764,8 @@ def import_ms_checks(products, ms, cfg):
     """Stock checks from ms_stock_last_run.json into the M&S URL rows -> how many rows got one. Per page:
     a fetch error or no data -> not_readable; only offers without an identifier on the page (unverifiable)
     -> not_readable (stock unchanged); otherwise from the pushed stocks: any 2 -> in_stock, any 1 ->
-    few_left, else sold_out. Offers whose push failed (or that weren't routed) keep their earlier
+    few_left, else sold_out. A page marked not_read (task #471: the run's time limit) imports nothing, so the
+    row keeps its last check. Offers whose push failed (or that weren't routed) keep their earlier
     ozon_stock and make pushed false. Only checks newer than the row's are imported."""
     if not isinstance(ms, dict) or not isinstance(ms.get("pages"), dict):
         return 0
@@ -783,6 +784,8 @@ def import_ms_checks(products, ms, cfg):
         row = products.get("M&S:" + str(url))
         if not isinstance(row, dict) or not isinstance(page, dict) or not _newer(row, last_at):
             continue
+        if page.get("not_read") is True:
+            continue   # task #471: not read (time limit): the row keeps its last check
         offers = [o for o in (page.get("offers") or []) if isinstance(o, str)]
         warning = page.get("warning") if isinstance(page.get("warning"), str) else ""
         read_failed = bool(page.get("read_failed")) or warning.startswith(MS_FETCH_ERROR_PREFIX) \

@@ -275,6 +275,8 @@ def _no_real_unverifiable_files(monkeypatch, tmp_path):
     # Task #466: the page prices the stock job saves for the 05:00 price refresh (and the refresh reads).
     monkeypatch.setattr(refresh_live_stock, "PAGE_PRICES_FILE", str(tmp_path / "ms_page_prices_today.json"))
     monkeypatch.setattr(refresh_live_stock, "PAGE_PRICES", {})
+    # Task #471: the pages a time-limited run did not read (read first next run).
+    monkeypatch.setattr(refresh_live_stock, "UNREAD_PAGES_FILE", str(tmp_path / "ms_stock_unread_pages.json"))
     try:
         import refresh_prices as rp
     except Exception:

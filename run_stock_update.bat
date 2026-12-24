@@ -5,6 +5,8 @@ REM 2) refresh_live_stock.py - re-reads live M&S stock, pushes it to Ozon (0, 1 
 REM    Colour check (owner 2026-12-22, refresh_live_stock.COLOUR_CHECK): each offer is read on its OWN colour's
 REM    page; a size M&S shows only in another colour counts as 0; a page whose colour data can't be read pushes
 REM    nothing for its offers (they keep their Ozon stock).
+REM    Read budget (task #471): stops reading after 255 min, pushes what it read; pages not read keep their
+REM    Ozon stock and are read first the next night (ms_stock_unread_pages.json).
 REM Both write to refresh_live_stock_daily_YYYY-MM-DD.log (UTF-8).
 cd /d "%~dp0"
 set PYTHONUTF8=1

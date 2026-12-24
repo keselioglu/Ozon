@@ -151,6 +151,13 @@
    "timeout_s": 120
   },
   {
+   "id": "ms-stock-coverage",
+   "name": "M&S stock job (01:00) read its pages within its time limit",
+   "why": "Task #471: 2026-12-24 a slow night kept refresh_live_stock.py reading for 10+ hours; Task Scheduler stopped it at PT5H and no M&S stock reached Ozon. The job now stops reading after 255 min, pushes what it read and carries the rest to the next night (their offers keep their Ozon stock). Fails when the last run left more than 20% of its pages unread (M&S stock on Ozon then lags the site by a day or more for those products); a smaller share is a note.",
+   "run": "python health_ms_stock_coverage_check.py",
+   "timeout_s": 60
+  },
+  {
    "id": "price-ladder",
    "name": "Prices are lowered on time (14 calendar days)",
    "why": "Owner 2026-12-14: \"don't be late reducing prices, it is important\". An offer in stock its step's calendar days without a sale (7 / 5 / 5, on Elastic Boosting 7 / 7 / 5; owner 2026-12-17) must drop to the next step at that day's price run; fails when the latest run left such in-stock offers unlowered.",

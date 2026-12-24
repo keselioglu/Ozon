@@ -103,6 +103,8 @@ ms_stock_last_run.json.tmp
 # task #466: the M&S stock job's page prices, reused by the 05:00 price refresh
 ms_page_prices_today.json
 ms_page_prices_today.json.tmp
+ms_stock_unread_pages.json
+ms_stock_unread_pages.json.tmp
 # hm_rolling_stock.py (task #401): the category-page cursor, the run lock and the daily log
 # (its history hm_rolling_stock_history.jsonl is covered by *.jsonl)
 hm_rolling_state.json

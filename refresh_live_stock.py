@@ -77,6 +77,11 @@ unmatched}, then rebuilds the products list (product_register.
 refresh_from_local) from the local files. Any error there is one "WARNING:
 products list not updated: ..." line; the Done line, the exit code and the
 history line are unchanged.
+
+Read budget (task #471): main() stops reading new pages MAX_READ_MINUTES (255) after its start, pushes what it
+read, leaves the offers of the pages not read at their Ozon stock and saves those URLs to UNREAD_PAGES_FILE, read
+first by the next run. History keys pages_not_read_time_limit / read_minutes / read_limit_minutes /
+pages_read_carried_over. `--max-read-minutes N` (0 = no limit).
 """
 import json
 import os
@@ -152,6 +157,80 @@ PAGE_PRICES_FILE = "ms_page_prices_today.json"
 PAGE_PRICES_VERSION = 1
 PAGE_PRICES_SAVE_EVERY = 200
 PAGE_PRICES = {}   # url -> {read_at, article_code, parent_sku, code_source, price, currency}
+
+# Task #471 (health check job-ms-stock 2026-12-24: the task ended 0x41306): on a slow-network night the job read
+# pages for 10+ hours and Task Scheduler stopped it at its PT5H limit before anything was pushed. main() now
+# stops reading new pages MAX_READ_MINUTES after its start (time.monotonic), pushes what it read and leaves the
+# offers of the pages not read at their Ozon stock (never zeroed). Those pages are saved to UNREAD_PAGES_FILE
+# (gitignored) and read first the next run. 255 min leaves ~45 min of the PT5H for the push, the history line and
+# the products list. `--max-read-minutes N` overrides it for a manual run (0 = no limit); --compare has no limit
+# unless the flag is given.
+MAX_READ_MINUTES = 255
+UNREAD_PAGES_FILE = "ms_stock_unread_pages.json"
+UNREAD_PAGES_VERSION = 1
+UNREAD_PAGES_MAX_AGE_DAYS = 3
+NOT_READ_WARNING = "not read: time limit"
+
+
+def _now_s():
+    """The clock the read budget uses (tests replace it)."""
+    return time.monotonic()
+
+
+def load_unread_pages(path=None, now=None):
+    """(urls in their saved order, the file's date) from UNREAD_PAGES_FILE; ([], None) for a missing, corrupt,
+    malformed or more than UNREAD_PAGES_MAX_AGE_DAYS old file. Never raises."""
+    try:
+        with open(path or UNREAD_PAGES_FILE, encoding="utf-8") as f:
+            doc = json.load(f)
+        if not isinstance(doc, dict) or not isinstance(doc.get("pages"), list):
+            return [], None
+        day = datetime.strptime(str(doc.get("date")), "%Y-%m-%d")
+        now = now if isinstance(now, datetime) else datetime.now()
+        age = (now.date() - day.date()).days
+        if age < 0 or age > UNREAD_PAGES_MAX_AGE_DAYS:
+            return [], None
+        seen, urls = set(), []
+        for u in doc["pages"]:
+            if isinstance(u, str) and u and u not in seen:
+                seen.add(u)
+                urls.append(u)
+        return urls, doc.get("date")
+    except Exception:
+        return [], None
+
+
+def write_unread_pages(urls, run_started_at=None, path=None, now=None):
+    """Writes UNREAD_PAGES_FILE atomically (.tmp, then os.replace); an empty list on a full run. Returns True
+    when written; a failure is one WARNING line, never raises."""
+    target = path or UNREAD_PAGES_FILE
+    try:
+        now = now if isinstance(now, datetime) else datetime.now()
+        payload = {"version": UNREAD_PAGES_VERSION, "date": now.strftime("%Y-%m-%d"),
+                   "run_started_at": run_started_at, "pages": list(urls or [])}
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, target)
+        return True
+    except Exception as e:
+        print(f"WARNING: could not write {os.path.basename(str(target))}: {type(e).__name__}: {e}")
+        return False
+
+
+def carried_over_first(offer_ids_by_url, carried):
+    """offer_ids_by_url reordered: the carried-over URLs it holds first (in their saved order), then the rest in
+    their own order. -> (new dict, how many were moved to the front)."""
+    front = [u for u in carried if u in offer_ids_by_url]
+    front_set = set(front)
+    out = {u: offer_ids_by_url[u] for u in front}
+    out.update((u, ids) for u, ids in offer_ids_by_url.items() if u not in front_set)
+    return out, len(front)
+
+
+def time_limit_line(minutes, pages_not_read, offers_not_read):
+    return (f"Time limit: stopped reading after {minutes} min (MAX_READ_MINUTES), {pages_not_read} page(s) not read "
+            f"({offers_not_read} offer(s) keep their Ozon stock) - read first next run.")
 
 
 def _json_value(value):
@@ -976,12 +1055,16 @@ def update_products_list(payload):
         print(f"WARNING: products list not updated: {type(e).__name__}: {e}")
 
 
-def main(compare=False):
-    """compare=True (`--compare`, owner 2026-12-22): read every page with the colour check, push NOTHING, write no
+def main(compare=False, max_read_minutes=None):
+    """max_read_minutes: the read budget (task #471); None = MAX_READ_MINUTES (no limit with --compare), 0 = no
+    limit. compare=True (`--compare`, owner 2026-12-22): read every page with the colour check, push NOTHING, write no
     run file or log the app reads; compare the decided stock with the last real run (ms_stock_last_run.json) and
     write COMPARE_FILE."""
     global UNVERIFIABLE_REFETCHES
     global COLOUR_CHECK
+    run_start_s = _now_s()   # task #471: the read budget counts from here
+    if max_read_minutes is None:
+        max_read_minutes = 0 if compare else MAX_READ_MINUTES
     if compare:
         COLOUR_CHECK = True   # this run only (the process ends after it)
     SIZE_BY_OFFER_ID.clear()
@@ -1028,6 +1111,14 @@ def main(compare=False):
 
     print(f"{len(offer_ids_by_url)} distinct product page(s) to re-fetch.\n")
 
+    # Task #471: pages the last run did not read (time limit) are read first.
+    carried_count = 0
+    if not compare:
+        carried, carried_date = load_unread_pages()
+        if carried:
+            offer_ids_by_url, carried_count = carried_over_first(offer_ids_by_url, carried)
+            print(f"{carried_count} page(s) not read in the last run ({carried_date}) - reading them first.\n")
+
     all_updates = []
     all_unmatched = []
     all_wrong_url = []
@@ -1039,7 +1130,12 @@ def main(compare=False):
     queue = [[url, list(ids)] for url, ids in offer_ids_by_url.items()]
     waiting = {entry[0]: entry for entry in queue}
     i = 0
+    limit_s = max_read_minutes * 60 if max_read_minutes and max_read_minutes > 0 else None
+    stopped_at_limit = False
     while i < len(queue):
+        if limit_s is not None and _now_s() - run_start_s >= limit_s:
+            stopped_at_limit = True
+            break
         url, offer_ids = queue[i]
         i += 1
         waiting.pop(url, None)
@@ -1086,8 +1182,28 @@ def main(compare=False):
             save_page_prices(started_at=live_read_at)   # task #466: a run still going at 05:00 has saved most
         time.sleep(1.2)  # be polite to M&S, same pacing as crawler.py
 
+    read_minutes = round((_now_s() - run_start_s) / 60, 1)
+    unread_entries = queue[i:] if stopped_at_limit else []
+    unread_urls = []
+    for url, ids in unread_entries:
+        if url not in unread_urls:
+            unread_urls.append(url)
+        if url not in page_records:
+            page_records[url] = {"offers": sorted(ids), "warning": NOT_READ_WARNING, "read_failed": False,
+                                 "not_read": True}
+        elif page_records[url].get("not_read"):
+            page_records[url]["offers"] = sorted(set(page_records[url]["offers"]) | set(ids))
+    unread_offer_count = len({o for _u, ids in unread_entries for o in ids})
+    read_urls = {e[0] for e in queue[:i]}
+    pages_read_orig = len([u for u in offer_ids_by_url if u in read_urls])
+    limit_text = (time_limit_line(int(max_read_minutes), len(unread_urls), unread_offer_count)
+                  if stopped_at_limit else "")
+    if limit_text:
+        print(f"\n{limit_text}")
+
     if not compare:
         save_page_prices(started_at=live_read_at)   # task #466: today's page prices for refresh_prices.py
+        write_unread_pages(unread_urls, run_started_at=live_read_at)   # task #471: read first next run
 
     print(f"\n{len(all_updates)} stock update(s) ready to push ({fetch_failures} page(s) failed to fetch entirely).\n")
     print(colour_line())
@@ -1141,7 +1257,7 @@ def main(compare=False):
         task #394 stock-level keys."""
         return {
             "date": datetime.now().strftime("%Y-%m-%d"),
-            "pages_checked": len(offer_ids_by_url),
+            "pages_checked": pages_read_orig,
             "pages_failed": pages_failed,
             "products_checked": len(known_offer_ids),
             "products_untouched_no_url": unknown_count,
@@ -1152,6 +1268,11 @@ def main(compare=False):
             # owner 2026-12-22: the colour check's counts (additive; health check ms-stock-colour)
             "colour_check": {"on": bool(COLOUR_CHECK), "zeroed": len(COLOUR_ZEROED), "moved": len(COLOUR_MOVED),
                              "not_pushed": len(COLOUR_SKIPPED)},
+            # task #471: the read budget (additive; health check ms-stock-coverage)
+            "pages_not_read_time_limit": len(unread_urls),
+            "read_minutes": read_minutes,
+            "read_limit_minutes": int(max_read_minutes) if limit_s is not None else None,
+            "pages_read_carried_over": min(carried_count, pages_read_orig),
             **push,
             **urgency,
         }
@@ -1189,6 +1310,8 @@ def main(compare=False):
     total_ok, total_failed = push_stock_updates(routed_updates)
     left_unchanged = (f", {len(unverifiable_ids)} left unchanged (no article code on the page)"
                       if unverifiable_ids else "")
+    if limit_text:
+        print(f"\n{limit_text}")
     print(f"\nDone. {total_ok} updated, {total_failed} failed, {unknown_count} skipped (no known URL)"
           f"{left_unchanged}.")
 
@@ -1288,4 +1411,10 @@ def compare_text(report):
 
 
 if __name__ == "__main__":
-    main(compare="--compare" in sys.argv[1:])
+    import argparse
+    _ap = argparse.ArgumentParser(description="Daily M&S stock refresh")
+    _ap.add_argument("--compare", action="store_true", help="read with the colour check, push nothing")
+    _ap.add_argument("--max-read-minutes", type=float, default=None, metavar="N",
+                     help=f"stop reading pages after N min (default {MAX_READ_MINUTES}; 0 = no limit)")
+    _args = _ap.parse_args()
+    main(compare=_args.compare, max_read_minutes=_args.max_read_minutes)

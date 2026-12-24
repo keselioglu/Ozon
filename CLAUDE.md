@@ -27,7 +27,7 @@ start-when-available, no parallel instance):
 | Time | Task | Launcher | What |
 |---|---|---|---|
 | (00:15, retired 2026-12-16) | `OzonSales_ProductList` | `run_product_list.bat` (manual use only) | **Task removed 2026-12-16**: the local product list (`site_products.py`, see "Local product list") is now the first step of the 00:10 new products job. Log `product_list_YYYY-MM-DD.log`, last line `Done. Product list <date>: ...` |
-| 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock; then writes `ms_stock_last_run.json` and rebuilds the products list (task #400, see "Product list"); also saves each page's price + identity to `ms_page_prices_today.json` for the 05:00 price refresh (task #466, see "M&S prices from the stock job's reads") |
+| 01:00 | `OzonSales_DailyStockUpdate` | `run_stock_update.bat` | `stock_preflight.py` + `refresh_live_stock.py`: M&S stock; then writes `ms_stock_last_run.json` and rebuilds the products list (task #400, see "Product list"); also saves each page's price + identity to `ms_page_prices_today.json` for the 05:00 price refresh (task #466, see "M&S prices from the stock job's reads"); stops reading after 255 min and pushes what it read, the rest is read first the next night (task #471, see "M&S stock read budget") |
 | 02:00 (retired at go-live, task #401) | `OzonSales_DailyHMStockUpdate` | `run_hm_stock_update.bat` | **Disabled by `python install_hm_rolling_task.py --go-live`** (until then it still runs nightly); now a manual full read. `refresh_hm_stock.py --apply`: H&M stock 2/1/0, H&M cost capture, and (task #397) the H&M page facts for the content job's descriptions in `hm_product_facts.json`, from the pages it already reads (no extra H&M request; log line `H&M product facts saved for N article(s) (M with attributes) -> hm_product_facts.json`); then `product_register.py` rebuilds the products list (task #400; the end line keeps refresh_hm_stock.py's exit code) |
 | every 30 min, 24 h (00:05, 00:35, ...) | `OzonSales_HMRollingStock` | `hidden_launch.pyw` -> `run_hm_rolling_stock.bat [dryrun\|apply]` | `hm_rolling_stock.py` (task #401): H&M stock around the clock, every live H&M product at least once every 72 h, nothing on screen. Each run reads its share of H&M's women's category pages (all of them every 24 h, ~6 pages) and product pages only for products still unseen at their 72 h deadline (max 20 a run, 20 min); pushes 2/1/0 for what it read (no 20% abort), writes H&M cost rows with `at` and the products list's checks. Registered in dry-run mode by `python install_hm_rolling_task.py` (pushes nothing; `--cross-check 3`), with `--apply` after `--go-live`. Log `hm_rolling_stock_YYYY-MM-DD.log`, last line `Done. H&M rolling stock check YYYY-MM-DD HH:MM: due G, via category page S, via product page R, not read N; pushed K offer(s).` (see "H&M stock around the clock") |
 | every 30 min, 24 h (00:20, 00:50, ...) | `OzonSales_ProductDetails` | `hidden_launch.pyw` -> `run_product_details.bat` | `product_details_reader.py` (task #438, epic #435 phase 3): the product pages of products NOT on Ozon yet are read slowly into `product_db.sqlite` (sizes + stock, colours, price, photos, description facts, composition, care, attributes), urgent categories first, "never" categories skipped. M&S up to 300 pages / 12 min a run, not 00:05-07:00; H&M one group of at most 15 pages a run, 20-30 s apart, not 00:05-05:00, a 403 ends the group. No Ozon call, nothing on screen. Registered automatically by the H&M rolling job's launcher (`run_hm_rolling_stock.bat` -> `ensure_scheduled_tasks.py` -> `install_product_details_task.py` when the task is missing; no owner action). Log `product_details_YYYY-MM-DD.log`, last line `Done. Product details YYYY-MM-DD HH:MM: M&S read a (failed b), H&M read c (failed d, blocked yes/no); still waiting: M&S x, H&M y.` (see "Product details reader") |
@@ -824,6 +824,24 @@ Rules shared by the jobs (2026-11-30):
     its token matches no colour name is still read on a sister colour's page (as before the check).
   - Check `ms-stock-colour` (`health_ms_colour_check.py`). Tests: `tests/test_stock_colour_check.py`,
     `tests/test_health_ms_colour_check.py`.
+- **M&S stock read budget** (task #471, health check `job-ms-stock` 2026-12-24: 0x41306). On a slow-network night
+  (12-24 about 00:30-08:00, M&S / H&M / Oysho all slow) `refresh_live_stock.py` read 20-100 pages an hour, ran 10+ h
+  and Task Scheduler stopped `OzonSales_DailyStockUpdate` at its PT5H limit before the push (python kept running; a
+  normal night is already ~4h10 for ~5,300 pages read twice for the colour check). Now `main()` stops reading new
+  pages `MAX_READ_MINUTES` (255) after its own start (`_now_s()`, monotonic), then pushes, writes the history line,
+  `ms_stock_last_run.json` and the products list as usual. Offers of pages not read get NO update (never zeroed, like
+  unverifiable ones). Log `Time limit: stopped reading after 255 min (MAX_READ_MINUTES), K page(s) not read (M offer(s)
+  keep their Ozon stock) - read first next run.` (at the stop and again before the unchanged `Done.` line). The URLs
+  not read (colour-move entries included) go to gitignored `ms_stock_unread_pages.json` (`{version 1, date,
+  run_started_at, pages [...]}`, atomic; an empty list after a full run); the next run moves those still in its page
+  map to the front in their saved order (`N page(s) not read in the last run (<date>) - reading them first.`; a
+  missing, corrupt or over 3 days old file is ignored). `ms_stock_last_run.json` marks such a page `{warning "not
+  read: time limit", read_failed false, not_read true}` and `product_register.import_ms_checks` skips it (the row keeps
+  its last check). History keys (additive): `pages_not_read_time_limit`, `read_minutes`, `read_limit_minutes` (null =
+  no limit), `pages_read_carried_over`; `pages_checked` is now the pages actually read (= all on a full run).
+  `--max-read-minutes N` for a manual run (0 = no limit); `--compare` has no limit unless given. The task's PT5H is
+  unchanged. Check `ms-stock-coverage` (`health_ms_stock_coverage_check.py`: over 20% of the pages not read is a
+  problem, fewer a note). Tests: `tests/test_ms_stock_time_limit.py`; conftest points `UNREAD_PAGES_FILE` at tmp.
 - **A job cut off by a restart or sign-out is not re-run** (owner 2026-12-15; the resumer of tasks #351/#353
   was removed). Its log has no end line and its `log-*` check fails that day; the next scheduled run picks up.
   `task_status` still shows last result 0x40010004 as "Stopped by a restart or sign-out".
@@ -1907,6 +1925,10 @@ What the Ozon checks cover:
   2026-12-09 had 1,817. It reads the log, not the history, so a run still going at 11:00 counts too.
   A test runs `hm_candidates` over the real `_next` and counts its log output, so a change to the log
   wording can't quietly make the check pass.
+- `ms-stock-coverage` (task #471, not pre_merge: live data): `health_ms_stock_coverage_check.py` (stdlib, read-only;
+  `--stock-history`) reads the last valid line of `stock_update_history.jsonl`: `pages_not_read_time_limit` above 20%
+  of (`pages_checked` + it) is a PROBLEM, above 0 a note, a missing key 0, no line a PROBLEM. Ends `M&S stock coverage
+  OK` or `M&S stock coverage: N problem(s)`.
 - `stock-levels` (task #394, not pre_merge: it reads live data): `health_stock_levels_check.py` (stdlib,
   read-only, no Ozon, M&S or H&M call, no writes) reads the last valid line of `stock_update_history.jsonl`
   (M&S) and `hm_stock_update_history.jsonl` (H&M); `--ms-history PATH` / `--hm-history PATH` override them.
