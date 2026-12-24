@@ -214,3 +214,146 @@ def test_filter_and_sort_category_rows():
     assert f(rows, lv, sort_col="category") [0] == "Shoes/H&M/Boots"
     assert f(rows, lv, sort_col="priority")[0] == "M&S/T-Shirt"
     assert f(None, {}) == []
+
+
+# --- task #474: the list always saves what it read --------------------------------------------------------
+
+def _fake_build(monkeypatch, tmp_path, read_hm):
+    import ozon_client
+    monkeypatch.setattr(ozon_client, "call", lambda *a, **k: {})
+    monkeypatch.setattr(sp, "ozon_ids", lambda call, vis: ["MS-T1-BLACK-40"] if vis == "ALL" else [])
+    monkeypatch.setattr(sp, "read_ms", lambda log: ([{"url": "u1", "name": "Pijama"}],
+                                                     {"pages_read": 1, "total_pages": 1, "complete": True,
+                                                      "stopped": None}))
+    monkeypatch.setattr(sp, "ms_products", lambda cards: [{"brand": "M&S", "key": "u1", "url": "u1"}])
+    monkeypatch.setattr(sp, "ms_candidates", lambda *a, **k: ([{"url": "u1"}], {}))
+    monkeypatch.setattr(sp, "read_hm", read_hm)
+    monkeypatch.setattr(sp, "hm_products", lambda hits: [{"brand": "H&M", "key": a, "women_all": True}
+                                                         for a in hits])
+    monkeypatch.setattr(sp, "hm_candidates", lambda hm, ids: ([{"article": p["key"]} for p in hm], {}))
+    monkeypatch.setattr(sp, "ozon_live_by_type", lambda *a: {})
+    monkeypatch.setattr(sp, "table_rows", lambda products, lbt: [{"n": len(products)}])
+    monkeypatch.setattr(sp, "colour_check", lambda products: {})
+    monkeypatch.setattr(sp, "_sync_product_db", lambda *a, **k: None)
+    old = {"M&S": {"read_at": "2026-12-23T00:10:00", "candidates": []},
+           "H&M": {"read_at": "2026-12-23T00:10:00", "complete": True, "candidates": [{"article": "old"}]}}
+    with open(tmp_path / pr.LISTING_FILE, "w", encoding="utf-8") as f:
+        json.dump(old, f)
+
+
+def test_a_failing_hm_read_still_saves_a_fresh_ms_entry_and_keeps_the_old_hm_one(monkeypatch, tmp_path):
+    seen = {}
+
+    def read_hm(log, **kw):
+        seen["ms_saved_before_hm"] = pr.load_listing(str(tmp_path))["M&S"]["read_at"]
+        raise RuntimeError("H&M Chrome hung")
+    _fake_build(monkeypatch, tmp_path, read_hm)
+    started = datetime.now().replace(microsecond=0)
+    summary = sp.build(str(tmp_path), log=lambda m="": None)
+    listing = pr.load_listing(str(tmp_path))
+    assert datetime.fromisoformat(listing["M&S"]["read_at"]) >= started
+    assert seen["ms_saved_before_hm"] == listing["M&S"]["read_at"]   # saved as soon as M&S was read
+    assert listing["H&M"]["read_at"] == "2026-12-23T00:10:00"
+    assert (tmp_path / sp.LIST_FILE).exists()
+    assert summary["M&S"] == (1, 1) and summary["H&M"] is None
+    assert sp.done_line(summary).startswith("Done. Product list ")
+
+
+def test_an_hm_read_past_its_time_limit_writes_a_partial_hm_entry(monkeypatch, tmp_path):
+    def read_hm(log, deadline=None, max_minutes=None, clock=None):
+        assert deadline is not None and max_minutes == 70
+        src = {"brand": "H&M", "pages_read": 117, "total_pages": 277, "products": 4000, "complete": False,
+               "stopped": "time limit (70 min)"}
+        return ({"1234567001": ({}, [sp.HM_WOMEN_ALL])}, {sp.HM_WOMEN_ALL: {1: [{}]}}, {sp.HM_WOMEN_ALL: 277},
+                {sp.HM_BASE + sp.HM_WOMEN_ALL: src})
+    _fake_build(monkeypatch, tmp_path, read_hm)
+    summary = sp.build(str(tmp_path), log=lambda m="": None, max_minutes=70)
+    hm = pr.load_listing(str(tmp_path))["H&M"]
+    assert hm["stopped"].startswith("time limit") and hm["complete"] is False and hm["pages_read"] == 117
+    assert hm["read_at"] != "2026-12-23T00:10:00"
+    assert summary["H&M"] == (1, 1) and (tmp_path / sp.LIST_FILE).exists()
+
+
+class _FakeHM:
+    def __init__(self, script, clock=None):
+        self.script, self.calls, self.fresh, self.clock = script, [], 0, clock
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def listing(self, path, page):
+        self.calls.append((path, page))
+        if self.clock is not None:
+            self.clock[0] += 60
+        out = self.script(path, page, len(self.calls))
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    def fresh_session(self, log=print):
+        self.fresh += 1
+        return {"status": 200, "title": "", "blocked": False}
+
+
+def _patch_hm(monkeypatch, fake):
+    import hm_site
+    monkeypatch.setattr(hm_site, "HMBrowser", lambda **kw: fake)
+
+
+def test_read_hm_stops_at_the_deadline_and_marks_the_later_sources(monkeypatch):
+    clock = [0.0]
+    fake = _FakeHM(lambda path, page, n: ([{"articleCode": f"{path}-{page}"}], 10), clock)
+    _patch_hm(monkeypatch, fake)
+    lines = []
+    hits, pages, total, sources = sp.read_hm(lines.append, paths=sp.SOURCES_HM[:3], deadline=300,
+                                             max_minutes=5, clock=lambda: clock[0])
+    assert len(fake.calls) == 5 and len(hits) == 5
+    first = sources[sp.HM_BASE + sp.SOURCES_HM[0]]
+    assert first["pages_read"] == 5 and first["complete"] is False and first["stopped"] == "time limit (5 min)"
+    for path in sp.SOURCES_HM[1:3]:
+        assert sources[sp.HM_BASE + path]["stopped"] == "time limit (5 min)"
+    assert any("stopping the listing read" in line for line in lines)
+    assert pages[sp.HM_WOMEN_ALL] and total[sp.HM_WOMEN_ALL] == 10
+
+
+def test_read_hm_retries_a_stuck_page_once_after_a_fresh_session(monkeypatch):
+    import hm_site
+
+    def script(path, page, n):
+        if page == 2 and n == 2:
+            return hm_site.HMError(f"{path}?page=2: {{'status': 0, 'error': 'Error: AbortError'}}")
+        return ([{"articleCode": f"a{page}"}], 3)
+    fake = _FakeHM(script)
+    _patch_hm(monkeypatch, fake)
+    hits, _, _, sources = sp.read_hm(lambda m="": None, paths=[sp.HM_WOMEN_ALL])
+    assert fake.fresh == 1 and fake.calls == [(sp.HM_WOMEN_ALL, 1), (sp.HM_WOMEN_ALL, 2), (sp.HM_WOMEN_ALL, 2),
+                                              (sp.HM_WOMEN_ALL, 3)]
+    assert set(hits) == {"a1", "a2", "a3"} and sources[sp.HM_BASE + sp.HM_WOMEN_ALL]["complete"] is True
+
+
+def test_read_hm_never_retries_a_blocked_page_and_retries_a_stuck_page_only_once(monkeypatch):
+    import hm_site
+
+    def script(path, page, n):
+        if page == 2:
+            return hm_site.HMError(f"{path}?page=2: {{'status': 0, 'error': 'x'}}")
+        if page == 3:
+            return hm_site.HMBlocked(f"{path}?page=3: {{'status': 403}}", 403)
+        return ([{"articleCode": f"a{page}"}], 4)
+    fake = _FakeHM(script)
+    _patch_hm(monkeypatch, fake)
+    sp.read_hm(lambda m="": None, paths=[sp.HM_WOMEN_ALL])
+    assert fake.fresh == 1
+    assert [c[1] for c in fake.calls] == [1, 2, 2, 3, 4]
+
+
+def test_main_passes_max_minutes(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(sp, "build", lambda repo, max_minutes=None: seen.setdefault("m", max_minutes) and {
+        "M&S": (1, 0), "H&M": (1, 0), "errors": [], "rows": 1})
+    monkeypatch.chdir(tmp_path)
+    assert sp.main(["--repo", str(tmp_path), "--max-minutes", "42"]) == 0
+    assert seen["m"] == 42

@@ -343,7 +343,7 @@ def _fake_sites(monkeypatch, hm_fails=False):
     monkeypatch.setattr(sp, "read_ms", lambda log=None: (cards, {"pages_read": 1, "total_pages": 1,
                                                                    "complete": True, "stopped": None}))
 
-    def read_hm(log=None, paths=None):
+    def read_hm(log=None, paths=None, **kw):
         if hm_fails:
             raise RuntimeError("H&M Chrome did not start")
         return ({"1234567001": 1}, {}, {},

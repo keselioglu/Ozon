@@ -59,6 +59,11 @@ SOURCES_HM = [HM_WOMEN_ALL,
               "/tr_tr/erkek/aksesuar/hepsini-incele.html"]
 HM_MAX_PAGES = 400
 HM_BLOCK_STOP = 10
+# Task #474 (2026-12-24: H&M view-all pages 118/125/127 hung 8-14 min each, the parent killed the step at 60 min
+# and nothing was saved, M&S included). The list stops reading H&M SITE_LIST_MAX_MINUTES after it started and
+# still saves everything; run_new_products.PRODUCT_LIST_TIMEOUT_S stays well above it.
+SITE_LIST_MAX_MINUTES = 70
+HM_STUCK_RETRIES = 5      # listing pages per run that get one fresh session + one retry after a stuck tab
 FRESH_HOURS = 30          # the 03:00 job uses the list when it was built at most this long ago
 
 
@@ -184,26 +189,57 @@ def ms_products(cards):
     return out
 
 
-def read_hm(log=log, paths=SOURCES_HM):
+def _stuck_tab(e, blocked_cls):
+    """A listing read that failed because the tab got stuck (status 0: AbortError, "Execution context was
+    destroyed", a timeout), not a block and not a page without a listing."""
+    if isinstance(e, blocked_cls):
+        return False
+    text = str(e)
+    if "no product listing" in text:
+        return False
+    return "'status': 0" in text or not text.startswith("/")
+
+
+def read_hm(log=log, paths=SOURCES_HM, deadline=None, max_minutes=None, clock=time.monotonic):
     """-> (hits {article: (hit, [paths])} in first-seen order, the JOB_PATHS pages {path: {page: hits}}, their
-    total pages {path: n}, sources {url: stats})."""
+    total pages {path: n}, sources {url: stats}).
+    deadline: a clock() value; past it no further listing page is read, the current source and every later one
+    get stopped "time limit (N min)" and what was read is returned (task #474). A page that fails with a stuck
+    tab (status 0) gets one fresh session and one retry, at most HM_STUCK_RETRIES times a run."""
     from hm_site import HMBrowser, HMBlocked
     hits, women_pages, women_total, sources = {}, {}, {}, {}
+    limit_text = f"time limit ({max_minutes} min)" if max_minutes else "time limit"
     with HMBrowser(hidden=True) as hm:
-        streak, fresh_used, stop = 0, False, False
-        for path in paths:
+        streak, fresh_used, stop, stuck_used = 0, False, False, 0
+        for i, path in enumerate(paths):
             st = {"brand": "H&M", "pages_read": 0, "total_pages": None, "products": 0, "complete": False,
                   "stopped": None}
             sources[HM_BASE + path] = st
             if stop:
-                st["stopped"] = "H&M blocked an earlier page"
+                st["stopped"] = stop if stop == limit_text else "H&M blocked an earlier page"
                 continue
-            page, total = 1, 1
+            page, total, retried = 1, 1, False
             while page <= min(total, HM_MAX_PAGES):
+                if deadline is not None and clock() >= deadline:
+                    st["stopped"] = stop = limit_text
+                    log(f"  H&M: stopping the listing read, the product list has run {max_minutes or '?'} min "
+                        f"(limit {max_minutes or '?'} min); {len(paths) - i} source(s) not finished")
+                    break
                 try:
                     page_hits, total = hm.listing(path, page)
                 except Exception as e:
                     log(f"  ! H&M {path} page {page}: {str(e)[:160]}")
+                    if not retried and stuck_used < HM_STUCK_RETRIES and _stuck_tab(e, HMBlocked):
+                        stuck_used += 1
+                        retried = True
+                        log(f"  H&M: the tab got stuck - fresh session and one retry of page {page} "
+                            f"({stuck_used}/{HM_STUCK_RETRIES})")
+                        try:
+                            hm.fresh_session()
+                        except Exception as e2:
+                            log(f"  H&M: fresh session failed: {type(e2).__name__}: {str(e2)[:120]}")
+                        continue
+                    retried = False
                     if isinstance(e, HMBlocked):
                         streak += 1
                         if streak >= HM_BLOCK_STOP:
@@ -218,7 +254,7 @@ def read_hm(log=log, paths=SOURCES_HM):
                         break
                     page += 1
                     continue
-                streak = 0
+                streak, retried = 0, False
                 if not page_hits and not total:
                     st["stopped"] = "no product listing"
                     break
@@ -391,11 +427,14 @@ def table_rows(products, live_by_type):
 
 # --- run --------------------------------------------------------------------------------------------------
 
-def build(repo=None, log=log):
-    """Read the sites and Ozon, save the list, the H&M pages and the job's listing. -> summary dict."""
+def build(repo=None, log=log, max_minutes=SITE_LIST_MAX_MINUTES, clock=time.monotonic):
+    """Read the sites and Ozon, save the list, the H&M pages and the job's listing. -> summary dict.
+    max_minutes (task #474): the H&M listing read stops that long after the build started (None = no limit);
+    the M&S entry of new_products_listing.json is saved as soon as M&S has been read."""
     import product_rules as pr
     from ozon_client import call
     started = datetime.now()
+    deadline = clock() + max_minutes * 60 if max_minutes else None
     old = load(repo)
     old_products = old.get("products") or []
     summary = {"M&S": None, "H&M": None, "errors": []}
@@ -423,6 +462,11 @@ def build(repo=None, log=log):
         products += ms
         summary["M&S"] = (len(ms), len(cands))
         log(f"M&S: {len(ms):,} products, {len(cands):,} candidates; skipped {skips}")
+        try:   # task #474: a later H&M stall or kill no longer loses the M&S read
+            pr.save_listing({"M&S": brands_listing["M&S"]}, repo or HERE)
+            log("M&S listing saved (new_products_listing.json)")
+        except Exception as e:
+            log(f"WARNING: M&S listing not saved early: {type(e).__name__}: {str(e)[:200]}")
     except Exception as e:
         log(f"! M&S not read: {type(e).__name__}: {str(e)[:200]} -- keeping the last saved M&S products")
         summary["errors"].append(f"M&S: {type(e).__name__}: {str(e)[:200]}")
@@ -431,7 +475,8 @@ def build(repo=None, log=log):
     try:
         log("H&M: reading the 6 all-products pages ...")
         t0 = time.time()
-        hits, women_pages, women_total, hm_sources = read_hm(log)
+        hits, women_pages, women_total, hm_sources = read_hm(log, deadline=deadline, max_minutes=max_minutes,
+                                                             clock=clock)
         sources.update(hm_sources)
         if not hits:
             raise RuntimeError("no product read")
@@ -628,6 +673,9 @@ def main(argv=None):
                     help="table and the job's candidates again from the saved list (no M&S / H&M read)")
     ap.add_argument("--repo", default=HERE)
     ap.add_argument("--excel", metavar="PATH", help="write the saved table as an .xlsx (no site / Ozon call)")
+    ap.add_argument("--max-minutes", type=int, default=SITE_LIST_MAX_MINUTES,
+                    help=f"stop reading H&M listing pages this many minutes after the start and save what was "
+                         f"read (default {SITE_LIST_MAX_MINUTES}; 0 = no limit)")
     a = ap.parse_args(argv)
     sys.path.insert(0, a.repo)
     os.chdir(a.repo)
@@ -642,7 +690,7 @@ def main(argv=None):
         n = rebuild_table(a.repo)
         print(f"Done. Product list table rebuilt: {n} rows.")
         return 0
-    summary = build(a.repo)
+    summary = build(a.repo, max_minutes=a.max_minutes or None)
     print(done_line(summary), flush=True)
     return 1 if summary["M&S"] is None and summary["H&M"] is None else 0
 

@@ -528,7 +528,8 @@ Rules shared by the jobs (2026-11-30):
     install_new_products_task.py` (`--dry-run` prints the XML). `run_new_products.bat` runs `run_new_products.py
     --product-list`. `LOCK_STALE_S` 9 h. `OzonSales_ProductList` (00:15) was deleted.
   - **Order and marks** (seconds from the start; `main()` passes its own start, before the list step):
-    1. `refresh_product_list()`: `site_products.py` as a subprocess (about 25 min, timeout 60 min) into
+    1. `refresh_product_list()`: `site_products.py --max-minutes 70` as a subprocess (about 45-60 min; timeout 100 min,
+    `PRODUCT_LIST_TIMEOUT_S` = `PRODUCT_LIST_MAX_MINUTES` + 30 min, task #474) into
     `product_list_<local date>.log` with the lines `log-product-list` needs; a list built under 3 h ago is kept; a
     failure only means `scan_listings()` falls back. 2. H&M product pages through `SlowHM` until `HM_READ_UNTIL_S`
     (15600 = 04:30). 3. `ms_top_up()`. 4. M&S product pages until `MS_READ_UNTIL_S` (18000 = 05:10), fresh
@@ -958,6 +959,15 @@ medium / never, and "make a list of products and keep local so daily job doesnt 
   (`_regrid_categories`), nothing is rebuilt. Never go back to one widget per cell.
 - **CLI**: `python site_products.py` (the job), `--table` (table again from the saved products, no site / Ozon
   call, after a `RULES` change), `--excel PATH` (the table as .xlsx with the priorities, clickable URLs).
+- **Always saves what it read** (task #474; 2026-12-24 H&M view-all pages 118/125/127 hung 8-14 min each, the
+  parent killed the step at its 60 min timeout and nothing was saved, M&S included, so `new-products-all-products`
+  failed with both brands 35 h old): the M&S entry of `new_products_listing.json` is saved as soon as M&S is read
+  ("M&S listing saved (new_products_listing.json)"); `read_hm(deadline=)` reads no H&M listing page once the build is
+  `--max-minutes` old (`SITE_LIST_MAX_MINUTES` 70, 0 = no limit): the current and later sources get stopped "time
+  limit (70 min)" ("  H&M: stopping the listing read, ..."), complete false (nothing marked gone), and the build still
+  writes every file, syncs the database and prints its Done line; a listing page that fails with a stuck tab (status
+  0, AbortError, not a block) gets one `fresh_session()` and one retry, at most `HM_STUCK_RETRIES` (5) a run. A cut
+  H&M read still fails the check that day, with "only partly (stopped: time limit)" instead of a stale date.
 - **Task**: none since 2026-12-16 (`OzonSales_ProductList`, 00:15, was deleted): the 00:10 new products job builds the list as its first step. Manual: `run_product_list.bat` / `python site_products.py`; `install_product_list_task.py` would register the old task again (not wanted). Was: daily 00:15 (hidden, PT2H, IgnoreNew, start when available), `python
   install_product_list_task.py` (`--dry-run`); undo `schtasks /delete /tn OzonSales_ProductList /f`. A missing list only means the 03:00 job reads the sites itself. Checks `job-product-list`, `log-product-list`, `new-products-all-products`.
 - **Product database** (task #436): `build()` ends by syncing `product_db.sqlite` from the list it just saved (only

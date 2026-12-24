@@ -96,7 +96,7 @@ OVERSHOOT = 1.5            # look at this many more offers than needed (checks d
 MS_OVERSHOOT = 1.5
 MAX_MS_PAGES_PER_LABEL = 400  # product pages fetched per M&S category at most (was 60 with the section walk)
 # Owner 2026-12-16 ("start the job at 00.10 and run till 08:00 and check HM site slowly so it doesnt block"):
-# the task starts at 00:10 with a 7h50m limit. Marks from the run's start: the product list (about 25 min),
+# the task starts at 00:10 with a 7h50m limit. Marks from the run's start: the product list (about 45-60 min, at most 70),
 # H&M product pages slowly until HM_READ_UNTIL_S (04:30), then the M&S product pages (they also make up what
 # H&M did not deliver) until MS_READ_UNTIL_S (05:10), building / translating until BUILD_UNTIL_S (06:50), then
 # the upload, which never starts before the new Ozon day (03:00 local = 00:00 UTC, see job_day()).
@@ -116,7 +116,11 @@ TELEGRAM_MIN_S = 60
 SLOW_PRODUCT_S = 60           # a product whose build (or refresh) takes longer gets a "slow product" line
 NO_STOCK_LATER = "the 08:30 new products stock job pushes stock for new M&S offers still at 0"
 PRODUCT_LIST_MAX_AGE_H = 3    # --product-list: a list built less than this long ago is not read again
-PRODUCT_LIST_TIMEOUT_S = 3600
+# Task #474: site_products.py stops reading H&M after PRODUCT_LIST_MAX_MINUTES and still saves; the subprocess
+# timeout stays 30 min above it so the step is never killed while it saves (2026-12-24: killed at 60 min, nothing
+# saved). The list step takes about 45-60 min now (H&M's listing pages are slower than in 2026-12).
+PRODUCT_LIST_MAX_MINUTES = 70
+PRODUCT_LIST_TIMEOUT_S = (PRODUCT_LIST_MAX_MINUTES + 30) * 60
 OZON_DAY_LOOKAHEAD_H = 3      # a run started in the last 3 h of the UTC day works for the next UTC day
 UPLOAD_NOT_BEFORE_S = 300     # ... and uploads only once that day is 5 minutes old (03:05 local)
 MS_SCAN_MAX_S = 2700          # the M&S all-products read stops after 45 min (normally ~10 min)
@@ -281,7 +285,8 @@ def note_step_time(report, name, t0):
 
 def refresh_product_list(now=None, run=subprocess.run):
     """--product-list (the 00:10 task, owner 2026-12-16): build the local product list (site_products.py: the
-    M&S and H&M listing pages, about 25 min) as the job's first step, so it never reads H&M at the same time as
+    M&S and H&M listing pages, about 45-60 min, H&M cut at
+    PRODUCT_LIST_MAX_MINUTES) as the job's first step, so it never reads H&M at the same time as
     a separate product-list task. A list built less than PRODUCT_LIST_MAX_AGE_H ago is kept. Output goes to
     product_list_<local date>.log with the lines the log-product-list check needs. -> "fresh" | "built" |
     "failed"; never raises (a failed list only means scan_listings() falls back to an older list or its own read)."""
@@ -294,14 +299,16 @@ def refresh_product_list(now=None, run=subprocess.run):
         log(f"  (product list age not known: {type(e).__name__}: {e})")
     now = now or datetime.now()
     path = os.path.join(HERE, f"product_list_{now:%Y-%m-%d}.log")
-    log(f"Product list: reading the M&S and H&M listing pages (site_products.py, about 25 min; log "
+    log(f"Product list: reading the M&S and H&M listing pages (site_products.py, about 45-60 min, at most "
+        f"{PRODUCT_LIST_MAX_MINUTES} min; log "
         f"{os.path.basename(path)})...")
     try:
         with open(path, "a", encoding="utf-8") as f:
             f.write(f"[{now:%d/%m/%Y %H:%M:%S}] Starting product list (first step of the new products job)\n")
             f.flush()
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            r = run([sys.executable, "-u", os.path.join(HERE, "site_products.py")], cwd=HERE, stdout=f,
+            r = run([sys.executable, "-u", os.path.join(HERE, "site_products.py"),
+                     "--max-minutes", str(PRODUCT_LIST_MAX_MINUTES)], cwd=HERE, stdout=f,
                     stderr=subprocess.STDOUT, timeout=PRODUCT_LIST_TIMEOUT_S, creationflags=flags,
                     env=dict(os.environ, PYTHONUTF8="1"))
             f.write(f"[{datetime.now():%d/%m/%Y %H:%M:%S}] Finished with exit code {r.returncode}\n")

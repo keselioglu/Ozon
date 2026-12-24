@@ -530,8 +530,10 @@ def test_refresh_product_list_runs_site_products_into_the_days_log(monkeypatch, 
         return types.SimpleNamespace(returncode=0)
     monkeypatch.setattr(site_products, "listing_is_fresh", lambda **kw: kw == {"max_age_hours": 99})
     assert rnp.refresh_product_list(now=datetime(2026, 12, 17, 0, 10, 5), run=run) == "built"
-    assert calls == [([sys.executable, "-u", str(tmp_path / "site_products.py")], rnp.PRODUCT_LIST_TIMEOUT_S,
-                      str(tmp_path))]
+    assert calls == [([sys.executable, "-u", str(tmp_path / "site_products.py"), "--max-minutes",
+                       str(rnp.PRODUCT_LIST_MAX_MINUTES)], rnp.PRODUCT_LIST_TIMEOUT_S, str(tmp_path))]
+    # task #474: the parent never kills the step before its own time limit lets it save
+    assert rnp.PRODUCT_LIST_TIMEOUT_S >= rnp.PRODUCT_LIST_MAX_MINUTES * 60 + 15 * 60
     text = (tmp_path / "product_list_2026-12-17.log").read_text(encoding="utf-8")
     lines = text.splitlines()
     assert lines[0] == "[17/12/2026 00:10:05] Starting product list (first step of the new products job)"
