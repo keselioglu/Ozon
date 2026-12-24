@@ -559,7 +559,7 @@ Rules shared by the jobs (2026-11-30):
     refresh. products.csv (`save_ms_rows`, read and rewritten whole) is now written right after the upload, not
     before it; a failure there is a WARNING line. The Telegram message adds "run end HH:MM reached: skipped ...;
     shortened ..." and `new-products-day-filled`'s summary line "; run end 07:40 reached (...)". A product-list
-    timeout logs "site_products.py did not finish within 60 min -- the job goes on without a fresh list".
+    timeout logs "site_products.py did not finish within 100 min -- the job goes on without a fresh list" (`PRODUCT_LIST_TIMEOUT_S`).
     **H&M page limit**: `hm_site.JS_FETCH_NEXT` races the whole in-page read against a `FETCH_GUARD_MS` (35 s)
     timer (answers {status 0, error timeout}, no extra request) and `HMBrowser._next` gives a page at most
     `PAGE_LIMIT_S` (90 s) with its retries and tab reload (`limit_s=`; "page given up after N s, limit 90 s");

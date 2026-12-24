@@ -1300,7 +1300,7 @@ def main(compare=False, max_read_minutes=None):
         update_products_list(ms_last_run_payload(
             page_records, {}, pushed=False, unverifiable=unverifiable_ids, wrong_url=all_wrong_url,
             unmatched=all_unmatched, started_at=live_read_at,
-        not_read=not_read_offers))
+            not_read=not_read_offers))
         return None
 
     # Task #394: 2 or more on the M&S page -> 2, 1 -> 1, 0 -> 0; the comparison and examples use these.
