@@ -351,15 +351,13 @@ def refresh_product_list(now=None, run=None, popen=subprocess.Popen):
                         pass
                     mins = round(PRODUCT_LIST_TIMEOUT_S / 60)
                     f.write(f"[{datetime.now():%d/%m/%Y %H:%M:%S}] Timed out after {mins} min - stopped it and "
-                            f"its browser
-")
+                            f"its browser\n")
                     log(f"Product list: timed out after {mins} min - stopped it and its browser"
                         + ("" if killed else " (taskkill reported an error)"))
                     log(f"! Product list not built: site_products.py did not finish within {mins} min "
                         f"-- the job goes on without a fresh list (the saved list or its own site read)")
                     return "failed"
-            f.write(f"[{datetime.now():%d/%m/%Y %H:%M:%S}] Finished with exit code {rc}
-")
+            f.write(f"[{datetime.now():%d/%m/%Y %H:%M:%S}] Finished with exit code {rc}\n")
         log(f"Product list: finished with exit code {rc}")
         return "built" if rc == 0 else "failed"
     except subprocess.TimeoutExpired:

@@ -279,7 +279,7 @@ def test_a_product_list_timeout_says_the_job_goes_on(monkeypatch, tmp_path):
     def run(*a, **k):
         raise subprocess.TimeoutExpired(a[0], k.get("timeout"))
     assert rnp.refresh_product_list(run=run) == "failed"
-    assert any("did not finish within 60 min" in m and "goes on without a fresh list" in m for m in logs)
+    assert any(f"did not finish within {rnp.PRODUCT_LIST_TIMEOUT_S // 60} min" in m and "goes on without a fresh list" in m for m in logs)
 
 
 # --- hm_site: a page whose evaluate never comes back -----------------------------------------------------------
